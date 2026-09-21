@@ -11,7 +11,7 @@
 
 ## Status
 
-3/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, and retained ACP translation coverage are green. ACP client/session tests are deferred to U2; this U1 slice is ready for the next apply work unit.
+4/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, retained ACP translation coverage, and U2 ACP launch/protocol are green. U3–U6 remain pending.
 
 ## Completed U1 Tasks
 
@@ -98,7 +98,65 @@
 
 ## Remaining Work
 
-- [ ] U2 — ACP launch/protocol GREEN implementation and client/session tests.
 - [ ] U3–U6 — bundles, supervision/IPC, persistence/output/recovery, and regression gates.
 
-**Next recommended phase**: `apply` for U2.
+**Next recommended phase**: `apply` for U3.
+
+## U2 — ACP launch/protocol
+
+**Task**: 2.1 is complete. U3–U6 were not started.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Attempt binding**: `sha256:d1d6755b53bf98beb4614a9834a9460fad01668cf5069708b4553a1453ac1fe5`
+**Slice boundary**: U2 only — direct ACP launch, JSON-RPC stdio framing, managed session lifecycle, and fail-closed provider boundaries.
+
+### Completed U2 Task
+
+- [x] 2.1 Strict ACP launch and managed-session protocol.
+
+### U2 Files
+
+- `internal/project/config.go` — requires direct `executable` for `acp-generic`, rejects legacy binary configuration and invalid environment keys.
+- `internal/adapter/factory/factory.go` — registers `acp-generic` with its executable, ordered argv, explicit environment, and permission-capable core negotiation.
+- `internal/adapter/acp/adapter.go` — validates executable semantics, starts one direct subprocess, negotiates capabilities once, and creates sessions only after initialization.
+- `internal/adapter/acp/client.go` — implements bounded Content-Length JSON-RPC framing, request correlation, inbound update/permission dispatch, explicit environment construction, and provider-death fail-closed handling.
+- `internal/adapter/acp/session.go` — implements `session/new`, `session/prompt`, `session/update`, `session/cancel`, permission callback routing, monotonic update validation, and transport identity.
+- `internal/adapter/acp/client_test.go` — real executable fixtures cover ordered direct launch, one initialize, update/cancel, negotiated permission, malformed/oversized framing, provider death, unsupported traffic, disguised paths, and inherited-secret rejection.
+- `internal/adapter/factory/acp_test.go` — real factory fixture proves `acp-generic` registration, ordered argv, and configured-only environment.
+
+### RED Evidence Before U2 Production Change
+
+- Command: `systemd-run --user --scope -q -u haro-u2-red-acp-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/project ./internal/adapter/... -run "TestACPManagedSessionCycleUsesDirectLaunchAndInitializesOnce|TestACPRejectsMalformedAndOversizedFraming|TestACPProviderDeathIsUncertainAndProducesNoSession|TestACPProbeRejectsDisguisedAndNonExecutablePaths|TestFactoryRegistersACPGenericFromDirectLaunchConfig" -count=1'`
+- Result: exit 1 with a compiling test suite and behavioral failures: ACP initialization returned `acp client not implemented`, and the factory did not expose `acp-generic` as an available direct-launch adapter. No test compile failure was used as RED evidence.
+
+### GREEN Evidence After U2 Production Change
+
+- Focused selector: `systemd-run --user --scope -q -u haro-u2-final-focused -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/project ./internal/adapter/...'` → exit 0; project plus all adapter packages passed, including ACP and factory fixtures.
+- Build: `systemd-run --user --scope -q -u haro-u2-final-build -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go build -p=1 ./...'` → exit 0.
+- Vet: `systemd-run --user --scope -q -u haro-u2-final-vet -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go vet -p=1 ./...'` → exit 0.
+- Whole tree: `systemd-run --user --scope -q -u haro-u2-final-test-all -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./...'` → exit 0; all packages passed.
+
+### U2 Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u2-final-focused -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/project ./internal/adapter/...'` → exit 0; project and adapter packages passed, including ACP lifecycle, permission, framing, death, boundary, and factory tests. |
+| Runtime harness | Real executable shell fixtures were launched through `exec.Command` with fixed argv and explicit environment; tests observed ACP request order, one initialize, session update, permission response, cancel, and no ambient secret. Exit 0. No PTY or terminal path was used. |
+| Rollback boundary | Revert only U2 implementation/tests in `internal/project/config.go`, `internal/adapter/factory/factory.go`, `internal/adapter/factory/acp_test.go`, and `internal/adapter/acp/{adapter.go,client.go,session.go,client_test.go}`, plus the U2 task/progress entries. U1 workflow, CLI, headless adapter, broker, store, and IPC behavior remain outside this boundary. |
+
+### U2 Changed-Line Accounting
+
+The U2 slice authored 1,461 changed lines: 1,365 additions in the five new Go files, 30 source additions/deletions in the existing project/factory files, 2 task checklist delta lines, 59 appended progress-artifact lines, and 5 cumulative status/remaining-work lines. This remains within the 1,800-line slice bound and the approved `size:exception` delivery path.
+
+## Status
+
+4/11 change tasks are checked off. U1 and U2 are green; U3–U6 remain pending.
+
+## Remaining Work
+
+- [ ] U3 — bundles and persistence.
+- [ ] U4 — fenced supervisor and IPC.
+- [ ] U5 — CAS, output, timers, and orphan recovery.
+- [ ] U6 — regression and final gates.
+
+**Next recommended phase**: `apply` for U3.

@@ -101,6 +101,14 @@ func (c *Config) NormalizeHarnesses() error {
 }
 
 func validateHarnessLaunch(name string, hc HarnessConfig) error {
+	if name == "acp-generic" {
+		if hc.Binary != "" {
+			return fmt.Errorf("harness %q: acp-generic requires executable, not binary", name)
+		}
+		if hc.Executable == "" {
+			return fmt.Errorf("harness %q: executable is required", name)
+		}
+	}
 	if hc.Executable != "" && hc.Binary != "" {
 		return fmt.Errorf("harness %q: executable and binary are mutually exclusive", name)
 	}
@@ -123,6 +131,9 @@ func validateHarnessLaunch(name string, hc HarnessConfig) error {
 		}
 	}
 	for key, value := range hc.Env {
+		if key == "" || strings.ContainsAny(key, "\x00=") {
+			return fmt.Errorf("harness %q: env key %q is invalid", name, key)
+		}
 		if err := validateDirectValue(fmt.Sprintf("env.%s", key), value, false); err != nil {
 			return fmt.Errorf("harness %q: %w", name, err)
 		}

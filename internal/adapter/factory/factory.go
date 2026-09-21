@@ -1,9 +1,6 @@
 // Package factory builds the CLI-direct adapter manager for one CLI
-// invocation. OpenCode and Claude are registered now that their sessions are
-// real; ACP remains unregistered until it implements a real session
-// contract. The subpackage exists to confine provider wiring without forcing
-// the parent adapter package to import provider adapters (import cycle) and
-// to keep provider literals confined to internal/adapter.
+// invocation. Provider wiring stays here so provider literals do not leak
+// into the parent adapter package.
 package factory
 
 import (
@@ -13,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HectorCortes/haro/internal/adapter"
+	"github.com/HectorCortes/haro/internal/adapter/acp"
 	"github.com/HectorCortes/haro/internal/adapter/claude"
 	"github.com/HectorCortes/haro/internal/adapter/opencode"
 	"github.com/HectorCortes/haro/internal/project"
@@ -54,13 +52,14 @@ func ResolveClaudeBinary(configured string) string {
 	return claude.DefaultBinary
 }
 
-// buildAdapter maps one enabled harness record to its adapter. An enabled
-// key named exactly "claude" or "claudecode" gets the Claude adapter; every
-// other enabled key keeps the OpenCode adapter so existing arbitrary
-// OpenCode names are preserved. No ACP adapter is built.
+// buildAdapter maps one enabled harness record to its adapter. ACP is selected
+// only by the exact acp-generic key; existing arbitrary names retain their
+// OpenCode behavior.
 func buildAdapter(name string, hc project.HarnessConfig) adapter.Adapter {
 	timeout := time.Duration(hc.TimeoutSeconds) * time.Second
 	switch name {
+	case "acp-generic":
+		return acp.NewAdapter(hc.Executable, hc.Argv, hc.Env, timeout)
 	case "claude", "claudecode":
 		return claude.NewAdapter(ResolveClaudeBinary(hc.Binary), hc.Env, timeout)
 	default:
@@ -86,7 +85,7 @@ func NewManager(ctx context.Context, cfg *project.Config) (*adapter.Manager, err
 	if err != nil {
 		return nil, fmt.Errorf("probe harnesses: %w", err)
 	}
-	core := adapter.Capabilities{ProtocolVersion: opencode.ProtocolVersion}
+	core := adapter.Capabilities{ProtocolVersion: opencode.ProtocolVersion, Permission: true}
 	for name, pr := range probes {
 		if !pr.Available {
 			continue
