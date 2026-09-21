@@ -104,6 +104,44 @@ func migrationStatements() []string {
 		`CREATE INDEX IF NOT EXISTS idx_path_claims_active ON path_claims(project_id, logical_path) WHERE released_at IS NULL;`,
 		`CREATE TABLE IF NOT EXISTS leases (execution_id TEXT NOT NULL, step_id TEXT NOT NULL, holder TEXT NOT NULL, fencing_token INTEGER NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (execution_id, step_id));`,
 		`CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolved')), decision TEXT, idempotency_key TEXT NOT NULL, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key));`,
+		`CREATE TABLE IF NOT EXISTS bundles (
+			id TEXT PRIMARY KEY,
+			manifest_sha256 TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			total_bytes INTEGER NOT NULL CHECK (total_bytes >= 0),
+			admitted_at TEXT,
+			receipt_json TEXT
+		);`,
+		`CREATE TABLE IF NOT EXISTS bundle_entries (
+			bundle_id TEXT NOT NULL REFERENCES bundles(id),
+			ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+			category TEXT NOT NULL,
+			logical_path TEXT NOT NULL,
+			source_path INTEGER NOT NULL DEFAULT 0 CHECK (source_path IN (0, 1)),
+			sha256 TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+			bytes BLOB NOT NULL,
+			PRIMARY KEY (bundle_id, ordinal)
+		);`,
+		`CREATE TABLE IF NOT EXISTS managed_sessions (
+			id TEXT PRIMARY KEY,
+			attempt_id TEXT NOT NULL REFERENCES attempts(id),
+			bundle_id TEXT NOT NULL REFERENCES bundles(id),
+			adapter_name TEXT NOT NULL,
+			native_session_id TEXT NOT NULL,
+			protocol_version INTEGER NOT NULL,
+			transport_extra TEXT NOT NULL DEFAULT '{}',
+			state TEXT NOT NULL CHECK (state IN ('starting','ready','running','awaiting_interaction','cancelling','completed','failed','cancelled','orphaned')),
+			endpoint_generation INTEGER NOT NULL,
+			lease_holder TEXT NOT NULL,
+			fencing_token INTEGER NOT NULL,
+			lease_acquired_at TEXT NOT NULL,
+			lease_expires_at TEXT NOT NULL,
+			heartbeat_at TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			ended_at TEXT
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_managed_sessions_state ON managed_sessions(state);`,
 	}
 }
 

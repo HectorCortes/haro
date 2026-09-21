@@ -29,6 +29,8 @@ type FakeStore struct {
 	leases                   map[string]*Lease
 	interactions             map[string]*Interaction
 	interactionsByAttemptKey map[string]string // key: attemptID + "\x00" + idempotencyKey -> interaction ID
+	bundles                  map[string]*Bundle
+	managedSessions          map[string]*ManagedSession
 }
 
 // NewFakeStore creates a new fake store.
@@ -46,6 +48,8 @@ func NewFakeStore() *FakeStore {
 		leases:                   make(map[string]*Lease),
 		interactions:             make(map[string]*Interaction),
 		interactionsByAttemptKey: make(map[string]string),
+		bundles:                  make(map[string]*Bundle),
+		managedSessions:          make(map[string]*ManagedSession),
 	}
 }
 
@@ -176,6 +180,12 @@ func (s *FakeStore) clone() *FakeStore {
 	for k, v := range s.interactionsByAttemptKey {
 		c.interactionsByAttemptKey[k] = v
 	}
+	for k, v := range s.bundles {
+		c.bundles[k] = cloneBundle(v)
+	}
+	for k, v := range s.managedSessions {
+		c.managedSessions[k] = cloneManagedSession(v)
+	}
 	return c
 }
 
@@ -190,7 +200,11 @@ func (s *FakeStore) Transport() TransportRepository      { return &fakeTransport
 func (s *FakeStore) PathClaims() PathClaimRepository     { return &fakePathClaimRepo{s: s} }
 func (s *FakeStore) Leases() LeaseRepository             { return &fakeLeasesRepo{s: s} }
 func (s *FakeStore) Interactions() InteractionRepository { return &fakeInteractionsRepo{s: s} }
-func (s *FakeStore) Close() error                        { return nil }
+func (s *FakeStore) Bundles() BundleRepository           { return &fakeBundlesRepo{s: s} }
+func (s *FakeStore) ManagedSessions() ManagedSessionRepository {
+	return &fakeManagedSessionsRepo{s: s}
+}
+func (s *FakeStore) Close() error { return nil }
 
 func (s *FakeStore) WithTx(ctx context.Context, fn func(Store) error) error {
 	if s.inTx {
@@ -218,6 +232,8 @@ func (s *FakeStore) WithTx(ctx context.Context, fn func(Store) error) error {
 	s.leases = clone.leases
 	s.interactions = clone.interactions
 	s.interactionsByAttemptKey = clone.interactionsByAttemptKey
+	s.bundles = clone.bundles
+	s.managedSessions = clone.managedSessions
 	return nil
 }
 

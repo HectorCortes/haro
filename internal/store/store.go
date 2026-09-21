@@ -126,6 +126,84 @@ type Attempt struct {
 	ResultDigest      *string
 }
 
+// BundleEntry is one frozen, ordered input to a managed session. Bytes are
+// persisted with the entry so admission never needs to trust the source path.
+type BundleEntry struct {
+	Ordinal    int
+	Category   string
+	Path       string
+	SourcePath bool
+	SHA256     string
+	Size       int64
+	Bytes      []byte
+}
+
+// BundleEntryReceipt is the byte identity recorded at admission time.
+type BundleEntryReceipt struct {
+	Ordinal    int
+	Category   string
+	Path       string
+	SourcePath bool
+	SHA256     string
+	Size       int64
+}
+
+// BundleReceipt proves the exact frozen bundle admitted before provider work.
+type BundleReceipt struct {
+	BundleID       string
+	ManifestSHA256 string
+	Entries        []BundleEntryReceipt
+	AdmittedAt     string
+}
+
+// Bundle is an immutable set of session inputs and its admission evidence.
+type Bundle struct {
+	ID             string
+	ManifestSHA256 string
+	CreatedAt      string
+	TotalBytes     int64
+	Entries        []BundleEntry
+	Admission      *BundleReceipt
+}
+
+// BundleRepository persists frozen bundle bytes and admission receipts.
+type BundleRepository interface {
+	Put(ctx context.Context, b *Bundle) error
+	Get(ctx context.Context, id string) (*Bundle, error)
+	Admit(ctx context.Context, receipt *BundleReceipt) error
+	Prune(ctx context.Context, now time.Time, policy RetentionPolicy) (int, error)
+}
+
+// ManagedSession is the durable identity and lease state of one ACP session.
+type ManagedSession struct {
+	ID                 string
+	AttemptID          string
+	BundleID           string
+	AdapterName        string
+	NativeSessionID    string
+	ProtocolVersion    int
+	TransportExtra     string
+	State              string
+	EndpointGeneration int64
+	LeaseHolder        string
+	FencingToken       int64
+	LeaseAcquiredAt    string
+	LeaseExpiresAt     string
+	HeartbeatAt        string
+	CreatedAt          string
+	EndedAt            *string
+}
+
+// ManagedSessionRepository persists managed-session lifecycle identities.
+type ManagedSessionRepository interface {
+	Create(ctx context.Context, s *ManagedSession) error
+	Get(ctx context.Context, id string) (*ManagedSession, error)
+	UpdateState(ctx context.Context, id, state string, endedAt *string) error
+	SetLease(ctx context.Context, id, holder string, fencingToken int64, acquiredAt, expiresAt string) error
+	Heartbeat(ctx context.Context, id, holder string, fencingToken int64, heartbeatAt string) error
+	ListByState(ctx context.Context, state string) ([]*ManagedSession, error)
+}
+
 // StepTransitionEvent is an audited transition.
 type StepTransitionEvent struct {
 	ID          int64
@@ -269,6 +347,8 @@ type Store interface {
 	PathClaims() PathClaimRepository
 	Leases() LeaseRepository
 	Interactions() InteractionRepository
+	Bundles() BundleRepository
+	ManagedSessions() ManagedSessionRepository
 	WithTx(ctx context.Context, fn func(Store) error) error
 	Close() error
 }
@@ -353,6 +433,14 @@ func (s *SQLiteStore) Leases() LeaseRepository { return &leasesRepo{store: s} }
 
 // Interactions returns interactions repo.
 func (s *SQLiteStore) Interactions() InteractionRepository { return &interactionsRepo{store: s} }
+
+// Bundles returns the immutable bundle repository.
+func (s *SQLiteStore) Bundles() BundleRepository { return &bundlesRepo{store: s} }
+
+// ManagedSessions returns the managed-session repository.
+func (s *SQLiteStore) ManagedSessions() ManagedSessionRepository {
+	return &managedSessionsRepo{store: s}
+}
 
 // WithTx executes fn in a transaction. Nested calls reuse the outer transaction.
 func (s *SQLiteStore) WithTx(ctx context.Context, fn func(Store) error) error {

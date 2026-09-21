@@ -34,7 +34,7 @@ Chained PRs recommended: No
 ## Phase 2
 
 - [x] 2.1 GREEN `internal/project/config.go`, `internal/adapter/factory/factory.go`, `internal/adapter/acp/{adapter.go,client.go,session.go}`: executable+ordered argv+allowed env; no shell/PTY; initialize once, ACP cycle, fail-closed payloads (`v2-adapter/F-01,F-04,U-03,v2-ipc/U-04`; `go test ./internal/project ./internal/adapter/...`).
-- [ ] 2.2 RED→GREEN `internal/store/{store.go,migrations.go,bundles.go,managed_sessions.go,fake.go,bundles_test.go,managed_sessions_test.go}` and `internal/execution/bundle.go`: contained order, SHA-256 receipt, identities/states/leases, orphan-protected configurable retention defaults 30 days/256 MiB (`v2-no-regresion/F-08,F-09`; `go test ./internal/store ./internal/execution`).
+- [x] 2.2 RED→GREEN `internal/store/{store.go,migrations.go,bundles.go,managed_sessions.go,fake.go,bundles_test.go,managed_sessions_test.go}` and `internal/execution/bundle.go`: contained order, SHA-256 receipt, identities/states/leases, orphan-protected configurable retention defaults 30 days/256 MiB (`v2-no-regresion/F-08,F-09`; `go test ./internal/store ./internal/execution`).
 
 ## Phase 3
 

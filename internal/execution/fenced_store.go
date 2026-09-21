@@ -100,6 +100,14 @@ func (s *FencedStore) Interactions() store.InteractionRepository {
 	return fencedInteractions{base: s.base.Interactions(), guard: s.guard}
 }
 
+func (s *FencedStore) Bundles() store.BundleRepository {
+	return fencedBundles{base: s.base.Bundles(), guard: s.guard}
+}
+
+func (s *FencedStore) ManagedSessions() store.ManagedSessionRepository {
+	return fencedManagedSessions{base: s.base.ManagedSessions(), guard: s.guard}
+}
+
 func (s *FencedStore) WithTx(ctx context.Context, fn func(store.Store) error) error {
 	if err := s.validate(ctx); err != nil {
 		return err
@@ -289,6 +297,54 @@ func (r fencedLeases) Get(ctx context.Context, executionID, stepID string) (*sto
 type fencedInteractions struct {
 	base  store.InteractionRepository
 	guard fencedGuard
+}
+
+type fencedBundles struct {
+	base  store.BundleRepository
+	guard fencedGuard
+}
+
+func (r fencedBundles) Put(ctx context.Context, bundle *store.Bundle) error {
+	return r.guard(ctx, func() error { return r.base.Put(ctx, bundle) })
+}
+func (r fencedBundles) Get(ctx context.Context, id string) (*store.Bundle, error) {
+	return r.base.Get(ctx, id)
+}
+func (r fencedBundles) Admit(ctx context.Context, receipt *store.BundleReceipt) error {
+	return r.guard(ctx, func() error { return r.base.Admit(ctx, receipt) })
+}
+func (r fencedBundles) Prune(ctx context.Context, now time.Time, policy store.RetentionPolicy) (int, error) {
+	var removed int
+	err := r.guard(ctx, func() error {
+		var err error
+		removed, err = r.base.Prune(ctx, now, policy)
+		return err
+	})
+	return removed, err
+}
+
+type fencedManagedSessions struct {
+	base  store.ManagedSessionRepository
+	guard fencedGuard
+}
+
+func (r fencedManagedSessions) Create(ctx context.Context, session *store.ManagedSession) error {
+	return r.guard(ctx, func() error { return r.base.Create(ctx, session) })
+}
+func (r fencedManagedSessions) Get(ctx context.Context, id string) (*store.ManagedSession, error) {
+	return r.base.Get(ctx, id)
+}
+func (r fencedManagedSessions) UpdateState(ctx context.Context, id, state string, endedAt *string) error {
+	return r.guard(ctx, func() error { return r.base.UpdateState(ctx, id, state, endedAt) })
+}
+func (r fencedManagedSessions) SetLease(ctx context.Context, id, holder string, token int64, acquiredAt, expiresAt string) error {
+	return r.guard(ctx, func() error { return r.base.SetLease(ctx, id, holder, token, acquiredAt, expiresAt) })
+}
+func (r fencedManagedSessions) Heartbeat(ctx context.Context, id, holder string, token int64, heartbeatAt string) error {
+	return r.guard(ctx, func() error { return r.base.Heartbeat(ctx, id, holder, token, heartbeatAt) })
+}
+func (r fencedManagedSessions) ListByState(ctx context.Context, state string) ([]*store.ManagedSession, error) {
+	return r.base.ListByState(ctx, state)
 }
 
 func (r fencedInteractions) Create(ctx context.Context, interaction *store.Interaction) error {

@@ -17,8 +17,8 @@ func TestMigrationsExactReferenceSchema(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 
-	// Verify all 11 reference tables exist
-	expected := []string{"projects", "executions", "execution_steps", "generations", "attempts", "attempt_transport", "leases", "step_transition_events", "attempt_events", "interactions", "path_claims"}
+	// Verify all reference tables plus the additive U3 bundle/session tables exist.
+	expected := []string{"projects", "executions", "execution_steps", "generations", "attempts", "attempt_transport", "leases", "step_transition_events", "attempt_events", "interactions", "path_claims", "bundles", "bundle_entries", "managed_sessions"}
 	rows, err := s.db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
 	if err != nil {
 		t.Fatalf("query tables: %v", err)
@@ -45,7 +45,8 @@ func TestMigrationsExactReferenceSchema(t *testing.T) {
 		}
 	}
 	if len(got) != len(expected) {
-		// Allow extra sqlite internal tables not in expected, but at least verify expected present; strict check for exact 11 ignoring sqlite_sequence
+		// Allow extra sqlite internal tables not in expected, but keep the
+		// application schema exact for the current additive migration set.
 		filtered := []string{}
 		for _, g := range got {
 			if g == "sqlite_sequence" {

@@ -11,7 +11,7 @@
 
 ## Status
 
-4/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, retained ACP translation coverage, and U2 ACP launch/protocol are green. U3–U6 remain pending.
+5/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, retained ACP translation coverage, U2 ACP launch/protocol, and U3 bundles/persistence are green. U4–U6 remain pending.
 
 ## Completed U1 Tasks
 
@@ -98,13 +98,13 @@
 
 ## Remaining Work
 
-- [ ] U3–U6 — bundles, supervision/IPC, persistence/output/recovery, and regression gates.
+- [ ] U4–U6 — supervision/IPC, persistence/output/recovery, and regression gates.
 
 **Next recommended phase**: `apply` for U3.
 
 ## U2 — ACP launch/protocol
 
-**Task**: 2.1 is complete. U3–U6 were not started.
+**Task**: 2.1 is complete. U3 was the next unit at the time; U4–U6 remain pending.
 **Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
 **Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
 **Attempt binding**: `sha256:d1d6755b53bf98beb4614a9834a9460fad01668cf5069708b4553a1453ac1fe5`
@@ -148,15 +148,67 @@
 
 The U2 slice authored 1,461 changed lines: 1,365 additions in the five new Go files, 30 source additions/deletions in the existing project/factory files, 2 task checklist delta lines, 59 appended progress-artifact lines, and 5 cumulative status/remaining-work lines. This remains within the 1,800-line slice bound and the approved `size:exception` delivery path.
 
+## U3 — Bundles and persistence
+
+**Task**: 2.2 is complete. U4–U6 were not started.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Attempt binding**: `sha256:18935ef8092804bed37fb6dce760d965640e762c8aa1dcd30d35c505293b872e`
+**Slice boundary**: U3 only — immutable bundle admission, managed-session persistence, leases/heartbeat fields, and retention.
+
+### Completed U3 Task
+
+- [x] 2.2 Immutable bundles and managed-session persistence.
+
+### U3 Files
+
+- `internal/execution/bundle.go` — freezes inline and contained source bytes in semantic order, rejects escaping symlinks, computes entry and manifest SHA-256 identities, verifies receipts/source drift, and provides persist-and-admit composition.
+- `internal/store/store.go` — adds bundle, receipt, retention, and managed-session domain types plus repository accessors.
+- `internal/store/migrations.go` — adds idempotent `bundles`, `bundle_entries`, and `managed_sessions` tables and the managed-session state index without rewriting existing DDL.
+- `internal/store/bundles.go` — implements SQLite/fake bundle persistence, exact admission checks, deterministic retention, default limits, and orphan/reference protection.
+- `internal/store/managed_sessions.go` — implements SQLite/fake identity, state, lease, heartbeat, and state-list persistence with enum validation.
+- `internal/store/fake.go` — extends copy-on-write fake transactions and cloning for the two new repositories.
+- `internal/execution/fenced_store.go` — exposes fenced bundle/session repository views required by the expanded Store contract.
+- `internal/store/bundles_test.go` — covers semantic order, exact digests/receipts, source drift and symlink escape, backend parity, admission persistence, and orphan-protected retention.
+- `internal/store/managed_sessions_test.go` — covers identity/state/lease/heartbeat persistence and invalid-state parity on SQLite and fake backends.
+- `internal/store/migrations_store_test.go` — updates the schema inventory for the additive U3 tables.
+
+### RED Evidence Before U3 Production Change
+
+- Command: `systemd-run --user --scope -q -u haro-u3-red-bundles-persistence -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/store ./internal/execution -run "TestFreezeBundle|TestBundleRepositoryParityAndOrphanProtectedRetention|TestManagedSessionRepositoryPersistsIdentityStateAndLeaseParity" -count=1'`
+- Result: exit 1 with a compiling test suite and behavioral failures from the intentional repository/admission seams: `bundle admission not implemented` and `bundle repository not implemented`. No compile failure was used as RED evidence.
+
+### GREEN Evidence After U3 Production Change
+
+- Focused command: `systemd-run --user --scope -q -u haro-u3-proof-focused-final-retry -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/store ./internal/execution'` → exit 0.
+- Focused selector command: `systemd-run --user --scope -q -u haro-u3-green-source-drift-focused -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/store ./internal/execution -run "TestFreezeBundle|TestBundleRepositoryParityAndOrphanProtectedRetention|TestManagedSessionRepositoryPersistsIdentityStateAndLeaseParity" -count=1'` → exit 0.
+
+### U3 Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u3-proof-focused-final-retry -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/store ./internal/execution'` → exit 0; SQLite and fake store suites plus execution tests passed. |
+| Runtime harness | The focused bundle tests use `t.TempDir()` with real files and an escaping symlink, mutate a source after freezing, and exercise both a file-backed SQLite store and the fake backend; all scenarios passed with exit 0. No broker daemon, ACP subprocess, PTY, IPC, supervisor, timer, or recovery path was started. |
+| Rollback boundary | Revert only U3 changes in `internal/execution/{bundle.go,fenced_store.go}`, `internal/store/{store.go,migrations.go,bundles.go,managed_sessions.go,fake.go,bundles_test.go,managed_sessions_test.go,migrations_store_test.go}`, and the U3 task/progress entries. U1/U2 workflow, CLI, project, adapter, broker, and IPC behavior remains outside this boundary. |
+
+### U3 Final Gate Evidence
+
+- `systemd-run --user --scope -q -u haro-u3-proof-build-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go build -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u3-proof-vet-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go vet -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u3-proof-test-all-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./...'` → exit 0; all packages passed.
+
+### U3 Changed-Line Accounting
+
+The U3 slice authored 1,441 changed lines: 1,168 additions in five new Go files, 203 additions and 4 deletions in existing Go files/tests, 58 additions and 6 deletions in the merged progress artifact, and 1 addition plus 1 deletion in the task checklist. This remains within the 1,600-line native slice bound and the approved `size:exception` delivery path.
+
 ## Status
 
-4/11 change tasks are checked off. U1 and U2 are green; U3–U6 remain pending.
+5/11 change tasks are checked off. U1, U2, and U3 are green; U4–U6 remain pending.
 
 ## Remaining Work
 
-- [ ] U3 — bundles and persistence.
 - [ ] U4 — fenced supervisor and IPC.
 - [ ] U5 — CAS, output, timers, and orphan recovery.
 - [ ] U6 — regression and final gates.
 
-**Next recommended phase**: `apply` for U3.
+**Next recommended phase**: `apply` for U4.
