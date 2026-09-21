@@ -382,3 +382,80 @@ steps:
 		t.Fatalf("fixture invocations = %d, want 1", got)
 	}
 }
+
+func TestWorkflowDiscoveryJSONIncludesValidationDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	workflowDir := filepath.Join(root, ".haro", "workflows")
+	for _, name := range []string{"good", "bad"} {
+		if err := os.MkdirAll(filepath.Join(workflowDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workflowDir, "good", "workflow.yaml"), []byte(`version: 2
+name: good
+steps:
+  - id: start
+    type: agent
+    harness: [acp-generic]
+    instructions: do work
+    mode: supervised
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workflowDir, "bad", "workflow.yaml"), []byte("version: [broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var listOut bytes.Buffer
+	if code := Execute(context.Background(), []string{"workflows", "list", "--json"}, root, &listOut, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("workflows list code = %d, output = %q", code, listOut.String())
+	}
+	var list struct {
+		Workflows []struct {
+			Name   string           `json:"name"`
+			Valid  bool             `json:"valid"`
+			Errors []map[string]any `json:"errors"`
+			Steps  []map[string]any `json:"steps"`
+		} `json:"workflows"`
+	}
+	if err := json.Unmarshal(listOut.Bytes(), &list); err != nil {
+		t.Fatalf("decode list output: %v; output=%q", err, listOut.String())
+	}
+	if len(list.Workflows) != 2 {
+		t.Fatalf("list returned %d workflows, want 2: %s", len(list.Workflows), listOut.String())
+	}
+	var badFound, goodFound bool
+	for _, record := range list.Workflows {
+		switch record.Name {
+		case "good":
+			goodFound = true
+			if !record.Valid || len(record.Errors) != 0 || len(record.Steps) != 1 {
+				t.Fatalf("good record = %+v, want valid with one step", record)
+			}
+		case "bad":
+			badFound = true
+			if record.Valid || len(record.Errors) == 0 {
+				t.Fatalf("bad record = %+v, want diagnostics", record)
+			}
+		}
+	}
+	if !goodFound || !badFound {
+		t.Fatalf("list records missing good/bad entries: %+v", list.Workflows)
+	}
+
+	var describeOut bytes.Buffer
+	if code := Execute(context.Background(), []string{"workflows", "describe", "bad", "--json"}, root, &describeOut, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("workflows describe code = %d, output = %q", code, describeOut.String())
+	}
+	var described struct {
+		Name   string           `json:"name"`
+		Valid  bool             `json:"valid"`
+		Errors []map[string]any `json:"errors"`
+	}
+	if err := json.Unmarshal(describeOut.Bytes(), &described); err != nil {
+		t.Fatalf("decode describe output: %v; output=%q", err, describeOut.String())
+	}
+	if described.Name != "bad" || described.Valid || len(described.Errors) == 0 {
+		t.Fatalf("describe record = %+v, want invalid diagnostics", described)
+	}
+}

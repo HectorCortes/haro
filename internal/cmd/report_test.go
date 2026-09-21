@@ -58,6 +58,11 @@ func TestReportCLI(t *testing.T) {
 	if execID == "" {
 		t.Fatalf("no execution_id")
 	}
+	// Report is a read-only path and must remain unwired: a malformed harness
+	// configuration must not construct or initialize an adapter manager here.
+	if err := os.WriteFile(filepath.Join(repo, ".haro", "config.yaml"), []byte("version: 2\nharnesses:\n  oc:\n    unexpected: true\n"), 0o600); err != nil {
+		t.Fatalf("write malformed harness config: %v", err)
+	}
 	// Test not_found
 	out.Reset()
 	code := Execute(ctx, []string{"report", "nonexistent-id"}, repo, out, &bytes.Buffer{})

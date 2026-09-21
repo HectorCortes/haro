@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -18,7 +19,12 @@ const DefaultHarnessTimeoutSeconds = 300
 // confined to adapters. Unknown record fields are rejected by strict
 // decoding.
 type HarnessConfig struct {
+	// Binary remains for existing headless adapters. New direct-launch records
+	// use Executable and Argv so an executable is never encoded as a shell
+	// command string.
 	Binary         string            `yaml:"binary"`
+	Executable     string            `yaml:"executable"`
+	Argv           []string          `yaml:"argv"`
 	Env            map[string]string `yaml:"env"`
 	TimeoutSeconds int               `yaml:"timeout_seconds"`
 	// Enabled is a pointer so an omitted field (default true) can be
@@ -86,7 +92,53 @@ func (c *Config) NormalizeHarnesses() error {
 		if hc.TimeoutSeconds < 1 || hc.TimeoutSeconds > DefaultHarnessTimeoutSeconds {
 			return fmt.Errorf("harness %q: timeout_seconds %d outside 1..%d", name, hc.TimeoutSeconds, DefaultHarnessTimeoutSeconds)
 		}
+		if err := validateHarnessLaunch(name, hc); err != nil {
+			return err
+		}
 		c.Harnesses[name] = hc
+	}
+	return nil
+}
+
+func validateHarnessLaunch(name string, hc HarnessConfig) error {
+	if hc.Executable != "" && hc.Binary != "" {
+		return fmt.Errorf("harness %q: executable and binary are mutually exclusive", name)
+	}
+	if hc.Executable == "" && len(hc.Argv) > 0 {
+		return fmt.Errorf("harness %q: executable is required when argv is configured", name)
+	}
+	if hc.Executable != "" {
+		if err := validateDirectValue("executable", hc.Executable, true); err != nil {
+			return fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	if hc.Binary != "" {
+		if err := validateDirectValue("binary", hc.Binary, true); err != nil {
+			return fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	for i, arg := range hc.Argv {
+		if err := validateDirectValue(fmt.Sprintf("argv[%d]", i), arg, false); err != nil {
+			return fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	for key, value := range hc.Env {
+		if err := validateDirectValue(fmt.Sprintf("env.%s", key), value, false); err != nil {
+			return fmt.Errorf("harness %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func validateDirectValue(field, value string, executable bool) error {
+	if strings.IndexByte(value, 0) >= 0 {
+		return fmt.Errorf("%s contains NUL byte", field)
+	}
+	if strings.Contains(value, "${") || strings.Contains(value, "$(") {
+		return fmt.Errorf("%s must not contain interpolation", field)
+	}
+	if executable && strings.ContainsAny(value, " \t\r\n;&|<>") {
+		return fmt.Errorf("%s must be a direct executable path, not a shell command", field)
 	}
 	return nil
 }

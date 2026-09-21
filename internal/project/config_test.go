@@ -193,3 +193,89 @@ func TestConfigExternalPaths(t *testing.T) {
 		t.Fatalf("missing file should give empty, got %v", cfg4.ExternalPaths)
 	}
 }
+
+func TestStrictHarnessLaunchConfiguration(t *testing.T) {
+	writeConfig := func(t *testing.T, content string) string {
+		t.Helper()
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".haro"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".haro", "config.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	t.Run("direct executable preserves ordered argv and configured environment", func(t *testing.T) {
+		root := writeConfig(t, `version: 2
+harnesses:
+  acp-generic:
+    executable: /bin/acp-fixture
+    argv: [--first, second]
+    env:
+      SAFE_VALUE: configured
+    enabled: true
+    timeout_seconds: 30
+`)
+		cfg, err := LoadConfig(root)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		harness := cfg.Harnesses["acp-generic"]
+		if harness.Executable != "/bin/acp-fixture" {
+			t.Fatalf("executable = %q", harness.Executable)
+		}
+		if got, want := strings.Join(harness.Argv, "\x00"), "--first\x00second"; got != want {
+			t.Fatalf("argv = %q, want %q", got, want)
+		}
+		if harness.Env["SAFE_VALUE"] != "configured" {
+			t.Fatalf("configured environment = %v", harness.Env)
+		}
+		if _, inherited := harness.Env["PATH"]; inherited {
+			t.Fatal("ambient environment must not be copied into configured environment")
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{
+			name: "shell command string",
+			content: `version: 2
+harnesses:
+  acp-generic:
+    executable: "sh -c 'do-not-run'"
+    argv: []
+`,
+		},
+		{
+			name: "interpolation",
+			content: `version: 2
+harnesses:
+  acp-generic:
+    executable: "${HARO_SECRET}"
+    argv: []
+`,
+		},
+		{
+			name:    "nul executable",
+			content: "version: 2\nharnesses:\n  acp-generic:\n    executable: \"/bin/acp\\0fixture\"\n    argv: []\n",
+		},
+		{
+			name: "legacy shell-shaped binary",
+			content: `version: 2
+harnesses:
+  acp-generic:
+    binary: "sh -c do-not-run"
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := LoadConfig(writeConfig(t, tc.content)); err == nil {
+				t.Fatalf("%s must be rejected", tc.name)
+			}
+		})
+	}
+}

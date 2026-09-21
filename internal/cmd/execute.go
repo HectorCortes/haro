@@ -194,16 +194,9 @@ func handleWorkflowsList(ctx context.Context, args []string, cwd string, out io.
 		return writeErr(err.Error(), "discover_failed")
 	}
 	if jsonOut {
-		type entry struct {
-			Name string `json:"name"`
-			Path string `json:"path"`
-		}
-		var list []entry
+		list := make([]map[string]any, 0, len(discovered))
 		for _, d := range discovered {
-			list = append(list, entry{Name: d.Name, Path: d.Path})
-		}
-		if list == nil {
-			list = []entry{}
+			list = append(list, discoveryRecordJSON(d))
 		}
 		if err := writeJSON(out, map[string]any{"workflows": list}); err != nil && !isEPIPE(err) {
 			return 1
@@ -251,10 +244,9 @@ func handleWorkflowsDescribe(ctx context.Context, args []string, cwd string, out
 		return writeErr(err.Error(), "discover_failed")
 	}
 	for _, d := range discovered {
-		if d.Name == name || d.Workflow.Name == name {
+		if d.Name == name || (d.Workflow != nil && d.Workflow.Name == name) {
 			if jsonOut {
-				// Return workflow details
-				if err := writeJSON(out, map[string]any{"name": d.Name, "path": d.Path, "steps": d.Workflow.Steps}); err != nil && !isEPIPE(err) {
+				if err := writeJSON(out, discoveryRecordJSON(d)); err != nil && !isEPIPE(err) {
 					return 1
 				}
 				return 0
@@ -262,8 +254,11 @@ func handleWorkflowsDescribe(ctx context.Context, args []string, cwd string, out
 			// Human
 			var buf bytes.Buffer
 			fmt.Fprintf(&buf, "name: %s\npath: %s\n", d.Name, d.Path)
-			for _, s := range d.Workflow.Steps {
+			for _, s := range d.Steps {
 				fmt.Fprintf(&buf, "  - %s (%s)\n", s.ID, s.Type)
+			}
+			for _, diagnostic := range d.Errors {
+				fmt.Fprintf(&buf, "  error: %s@%s: %s\n", diagnostic.Code, diagnostic.Field, diagnostic.Message)
 			}
 			if _, err := io.Copy(out, &buf); err != nil && !isEPIPE(err) {
 				return 1
@@ -272,6 +267,24 @@ func handleWorkflowsDescribe(ctx context.Context, args []string, cwd string, out
 		}
 	}
 	return writeErr(fmt.Sprintf("workflow %q not found", name), "not_found")
+}
+
+func discoveryRecordJSON(record workflow.Discovered) map[string]any {
+	errors := record.Errors
+	if errors == nil {
+		errors = []workflow.Diagnostic{}
+	}
+	steps := record.Steps
+	if steps == nil {
+		steps = []workflow.Step{}
+	}
+	return map[string]any{
+		"name":   record.Name,
+		"path":   record.Path,
+		"valid":  record.Valid,
+		"errors": errors,
+		"steps":  steps,
+	}
 }
 
 func handleRun(ctx context.Context, args []string, cwd string, out io.Writer, writeErr func(string, string) int) int {
@@ -873,6 +886,9 @@ func handleBrokerRun(ctx context.Context, name, cwd string, out io.Writer, write
 	var path string
 	for _, entry := range discovered {
 		if entry.Name == name || (entry.Workflow != nil && entry.Workflow.Name == name) {
+			if !entry.Valid {
+				return writeErr(entry.ValidationError().Error(), "workflow_invalid")
+			}
 			path = entry.Path
 			break
 		}

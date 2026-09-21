@@ -12,8 +12,8 @@ import (
 
 // WorkspaceConfig holds workspace isolation settings.
 type WorkspaceConfig struct {
-	Mode              *string `yaml:"mode"`
-	OnLogicalConflict *string `yaml:"on_logical_conflict"`
+	Mode              *string `yaml:"mode" json:"mode,omitempty"`
+	OnLogicalConflict *string `yaml:"on_logical_conflict" json:"on_logical_conflict,omitempty"`
 }
 
 // Input declares a required input for an included workflow.
@@ -40,20 +40,20 @@ type Workflow struct {
 
 // Step is a single workflow step.
 type Step struct {
-	ID             string            `yaml:"id"`
-	Type           string            `yaml:"type"`
-	Run            string            `yaml:"run"`
-	Env            map[string]string `yaml:"env"`
-	TimeoutSeconds *int              `yaml:"timeout_seconds"`
-	DependsOn      []string          `yaml:"depends_on"`
-	Requires       []string          `yaml:"requires"`
-	Produces       []string          `yaml:"produces"`
-	Harness        []string          `yaml:"harness"`
-	Instructions   string            `yaml:"instructions"`
-	Mode           string            `yaml:"mode"`
-	Workspace      *WorkspaceConfig  `yaml:"workspace"`
-	Source         *string           `yaml:"source"`
-	Bindings       map[string]string `yaml:"bindings"`
+	ID             string            `yaml:"id" json:"id"`
+	Type           string            `yaml:"type" json:"type"`
+	Run            string            `yaml:"run" json:"run,omitempty"`
+	Env            map[string]string `yaml:"env" json:"env,omitempty"`
+	TimeoutSeconds *int              `yaml:"timeout_seconds" json:"timeout_seconds,omitempty"`
+	DependsOn      []string          `yaml:"depends_on" json:"depends_on,omitempty"`
+	Requires       []string          `yaml:"requires" json:"requires,omitempty"`
+	Produces       []string          `yaml:"produces" json:"produces,omitempty"`
+	Harness        []string          `yaml:"harness" json:"harness,omitempty"`
+	Instructions   string            `yaml:"instructions" json:"instructions,omitempty"`
+	Mode           string            `yaml:"mode" json:"mode,omitempty"`
+	Workspace      *WorkspaceConfig  `yaml:"workspace" json:"workspace,omitempty"`
+	Source         *string           `yaml:"source" json:"source,omitempty"`
+	Bindings       map[string]string `yaml:"bindings" json:"bindings,omitempty"`
 }
 
 // ResolveWorkspace resolves system→workflow→step inheritance for the given stepID.

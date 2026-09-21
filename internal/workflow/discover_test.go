@@ -3,6 +3,7 @@ package workflow
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,8 +84,95 @@ func TestDiscover_InvalidYAML(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte("::: not yaml :::\n"), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	_, err := Discover(root)
-	if err == nil {
-		t.Fatalf("expected error for invalid YAML, got nil")
+	got, err := Discover(root)
+	if err != nil {
+		t.Fatalf("Discover should return a diagnostic record, got %v", err)
+	}
+	if len(got) != 1 || got[0].Valid || len(got[0].Errors) == 0 {
+		t.Fatalf("invalid record = %+v, want one invalid diagnostic", got)
+	}
+}
+
+func TestDiscover_ReturnsDiagnosticsWithoutHidingValidSiblings(t *testing.T) {
+	root := t.TempDir()
+	writeWorkflow := func(t *testing.T, name, content string) {
+		t.Helper()
+		dir := filepath.Join(root, ".haro", "workflows", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWorkflow(t, "good", "version: 2\nname: good\nsteps:\n  - id: start\n    type: agent\n    harness: [acp-generic]\n    instructions: do work\n    mode: supervised\n")
+	writeWorkflow(t, "bad-yaml", "version: [not valid\n")
+	writeWorkflow(t, "bad-graph", "version: 2\nname: bad-graph\nsteps:\n  - id: only\n    type: command\n    run: true\n    depends_on: [missing]\n")
+
+	got, err := Discover(root)
+	if err != nil {
+		t.Fatalf("Discover should retain per-file diagnostics, got: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("Discover returned %d records, want 3", len(got))
+	}
+	byName := make(map[string]Discovered, len(got))
+	for _, record := range got {
+		byName[record.Name] = record
+	}
+	good := byName["good"]
+	if !good.Valid || len(good.Errors) != 0 {
+		t.Fatalf("valid supervised workflow = %+v, want valid with no errors", good)
+	}
+	if len(good.Steps) != 1 || good.Steps[0].Mode != "supervised" {
+		t.Fatalf("supervised step was not preserved in discovery record: %+v", good.Steps)
+	}
+	for _, name := range []string{"bad-yaml", "bad-graph"} {
+		record := byName[name]
+		if record.Valid {
+			t.Fatalf("%s unexpectedly valid: %+v", name, record)
+		}
+		if len(record.Errors) == 0 {
+			t.Fatalf("%s has no diagnostics", name)
+		}
+	}
+	if got := byName["bad-graph"].Errors[0].Code; got != "contract_violation" {
+		t.Fatalf("bad graph code = %q, want contract_violation", got)
+	}
+	if !strings.Contains(byName["bad-graph"].Errors[0].Message, "missing") {
+		t.Fatalf("bad graph diagnostic = %+v, want missing dependency detail", byName["bad-graph"].Errors[0])
+	}
+}
+
+func TestDiscover_DuplicateWorkflowNamesAreDiagnosed(t *testing.T) {
+	root := t.TempDir()
+	for _, directory := range []string{"first", "second"} {
+		dir := filepath.Join(root, ".haro", "workflows", directory)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "version: 2\nname: duplicate\nsteps:\n  - id: start\n    type: command\n    run: true\n"
+		if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := Discover(root)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, record := range got {
+		if record.Valid {
+			t.Fatalf("duplicate workflow %q unexpectedly valid: %+v", record.Name, record)
+		}
+		found := false
+		for _, diagnostic := range record.Errors {
+			if diagnostic.Code == "duplicate_workflow" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("duplicate diagnostic missing for %q: %+v", record.Name, record.Errors)
+		}
 	}
 }

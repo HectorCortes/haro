@@ -82,7 +82,10 @@ func (e *Engine) CreateExecution(ctx context.Context, workflowName string) (stri
 	var wf *workflow.Workflow
 	var wfPath string
 	for _, d := range discovered {
-		if d.Name == workflowName || d.Workflow.Name == workflowName {
+		if d.Name == workflowName || (d.Workflow != nil && d.Workflow.Name == workflowName) {
+			if !d.Valid {
+				return "", d.ValidationError()
+			}
 			wf = d.Workflow
 			wfPath = d.Path
 			break
