@@ -199,6 +199,37 @@ func TestACPProviderDeathIsUncertainAndProducesNoSession(t *testing.T) {
 	}
 }
 
+func TestACPSessionFailAfterCloseIsSafe(t *testing.T) {
+	// Deterministically drives the provider-death path against an already
+	// closed event channel: fail must not send on the closed channel.
+	s := &session{events: make(chan adapter.SessionEvent, 1)}
+	s.closeEvents()
+	s.fail(errProviderDied)
+	s.fail(errProviderDied)
+	select {
+	case _, ok := <-s.events:
+		if ok {
+			t.Fatal("closed session events must stay closed")
+		}
+	default:
+		t.Fatal("session event channel was not closed")
+	}
+}
+
+func TestACPSessionFailClosesEventsExactlyOnce(t *testing.T) {
+	s := &session{events: make(chan adapter.SessionEvent, 1)}
+	s.fail(errProviderDied)
+	s.fail(errProviderDied)
+	s.closeEvents()
+	var got []adapter.SessionEvent
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+	if len(got) != 1 || got[0].Type != "failed" {
+		t.Fatalf("events = %+v, want exactly one failed event", got)
+	}
+}
+
 func TestACPUnsupportedProviderTrafficFailsClosedBeforeSessionCreation(t *testing.T) {
 	binary := writeACPFixture(t, `
 send() { body=$1; printf 'Content-Length: %s\r\n\r\n%s' "${#body}" "$body"; }

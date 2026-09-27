@@ -19,12 +19,12 @@ type session struct {
 	neg     adapter.Capabilities
 	timeout time.Duration
 
-	events    chan adapter.SessionEvent
-	mu        sync.Mutex
-	cursor    int64
-	closed    bool
-	cancelled bool
-	closeOnce sync.Once
+	events       chan adapter.SessionEvent
+	mu           sync.Mutex
+	cursor       int64
+	closed       bool
+	cancelled    bool
+	eventsClosed bool
 }
 
 func newSession(ctx context.Context, c *client, bundle adapter.SessionBundle, host adapter.SessionHost, neg adapter.Capabilities, timeout time.Duration) (*session, error) {
@@ -142,41 +142,62 @@ func (s *session) update(cursor int64, delta map[string]any) error {
 		s.mu.Unlock()
 		return fmt.Errorf("protocol: invalid update delta: %w", err)
 	}
-	if eventType == "completed" || eventType == "failed" {
+	terminal := eventType == "completed" || eventType == "failed"
+	if terminal {
 		s.closed = true
 	}
-	s.mu.Unlock()
-	select {
-	case s.events <- adapter.SessionEvent{Cursor: cursor, Type: eventType, Payload: payload}:
-	default:
-		return errors.New("protocol: session event buffer exceeded")
+	sent := s.emitLocked(adapter.SessionEvent{Cursor: cursor, Type: eventType, Payload: payload})
+	if terminal {
+		s.closeEventsLocked()
 	}
-	if eventType == "completed" || eventType == "failed" {
-		s.closeEvents()
+	s.mu.Unlock()
+	if !sent {
+		return errors.New("protocol: session event buffer exceeded")
 	}
 	return nil
 }
 
 func (s *session) fail(err error) {
+	payload, _ := json.Marshal(map[string]any{"code": errorCode(err), "message": err.Error()})
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return
 	}
 	s.closed = true
 	s.cursor++
-	cursor := s.cursor
-	s.mu.Unlock()
-	payload, _ := json.Marshal(map[string]any{"code": errorCode(err), "message": err.Error()})
-	select {
-	case s.events <- adapter.SessionEvent{Cursor: cursor, Type: "failed", Payload: payload}:
-	default:
+	s.emitLocked(adapter.SessionEvent{Cursor: s.cursor, Type: "failed", Payload: payload})
+	s.closeEventsLocked()
+}
+
+// emitLocked performs a non-blocking send while callers hold s.mu. The same
+// lock guards closeEventsLocked, so a send can never interleave with the close.
+func (s *session) emitLocked(event adapter.SessionEvent) bool {
+	if s.eventsClosed {
+		return false
 	}
-	s.closeEvents()
+	select {
+	case s.events <- event:
+		return true
+	default:
+		return false
+	}
+}
+
+// closeEventsLocked closes the event channel exactly once. Callers must hold
+// s.mu, which also excludes every send from racing the close.
+func (s *session) closeEventsLocked() {
+	if s.eventsClosed {
+		return
+	}
+	s.eventsClosed = true
+	close(s.events)
 }
 
 func (s *session) closeEvents() {
-	s.closeOnce.Do(func() { close(s.events) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeEventsLocked()
 }
 
 func (s *session) SessionTransport() (adapter.SessionTransport, bool) {
