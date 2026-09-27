@@ -340,6 +340,9 @@ func (r fencedManagedSessions) UpdateState(ctx context.Context, id, state string
 func (r fencedManagedSessions) SetLease(ctx context.Context, id, holder string, token int64, acquiredAt, expiresAt string) error {
 	return r.guard(ctx, func() error { return r.base.SetLease(ctx, id, holder, token, acquiredAt, expiresAt) })
 }
+func (r fencedManagedSessions) SetIdentity(ctx context.Context, id, nativeSessionID string, protocolVersion int, transportExtra string) error {
+	return r.guard(ctx, func() error { return r.base.SetIdentity(ctx, id, nativeSessionID, protocolVersion, transportExtra) })
+}
 func (r fencedManagedSessions) Heartbeat(ctx context.Context, id, holder string, token int64, heartbeatAt string) error {
 	return r.guard(ctx, func() error { return r.base.Heartbeat(ctx, id, holder, token, heartbeatAt) })
 }

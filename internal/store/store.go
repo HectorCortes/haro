@@ -200,6 +200,7 @@ type ManagedSessionRepository interface {
 	Get(ctx context.Context, id string) (*ManagedSession, error)
 	UpdateState(ctx context.Context, id, state string, endedAt *string) error
 	SetLease(ctx context.Context, id, holder string, fencingToken int64, acquiredAt, expiresAt string) error
+	SetIdentity(ctx context.Context, id, nativeSessionID string, protocolVersion int, transportExtra string) error
 	Heartbeat(ctx context.Context, id, holder string, fencingToken int64, heartbeatAt string) error
 	ListByState(ctx context.Context, state string) ([]*ManagedSession, error)
 }

@@ -121,6 +121,17 @@ func (r *managedSessionsRepo) SetLease(ctx context.Context, id, holder string, f
 	return nil
 }
 
+func (r *managedSessionsRepo) SetIdentity(ctx context.Context, id, nativeSessionID string, protocolVersion int, transportExtra string) error {
+	result, err := r.store.exec(ctx, `UPDATE managed_sessions SET native_session_id = ?, protocol_version = ?, transport_extra = ? WHERE id = ?`, nativeSessionID, protocolVersion, transportExtra, id)
+	if err != nil {
+		return normalizeSQLiteError(err)
+	}
+	if count, _ := result.RowsAffected(); count != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *managedSessionsRepo) Heartbeat(ctx context.Context, id, holder string, fencingToken int64, heartbeatAt string) error {
 	result, err := r.store.exec(ctx, `UPDATE managed_sessions SET heartbeat_at = ? WHERE id = ? AND lease_holder = ? AND fencing_token = ?`, heartbeatAt, id, holder, fencingToken)
 	if err != nil {
@@ -218,6 +229,19 @@ func (r *fakeManagedSessionsRepo) SetLease(_ context.Context, id, holder string,
 	}
 	session.LeaseHolder, session.FencingToken = holder, fencingToken
 	session.LeaseAcquiredAt, session.LeaseExpiresAt = acquiredAt, expiresAt
+	return nil
+}
+
+func (r *fakeManagedSessionsRepo) SetIdentity(_ context.Context, id, nativeSessionID string, protocolVersion int, transportExtra string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	session, ok := r.s.managedSessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	session.NativeSessionID = nativeSessionID
+	session.ProtocolVersion = protocolVersion
+	session.TransportExtra = transportExtra
 	return nil
 }
 

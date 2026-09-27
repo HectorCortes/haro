@@ -28,11 +28,24 @@ func (e *Engine) StartStep(ctx context.Context, executionID, stepID, requestedMo
 	if step.Type == "workflow" {
 		return nil, fmt.Errorf("workflow node %q cannot run", stepID)
 	}
-	mode, err := e.stepMode(ctx, executionID, stepID, requestedMode)
+	declaredMode, err := e.stepMode(ctx, executionID, stepID, "")
 	if err != nil {
 		return nil, err
 	}
-	if mode == "supervised" || mode == "terminal" {
+	if declaredMode == "supervised" && requestedMode != "" && requestedMode != "supervised" {
+		return nil, fmt.Errorf("supervised mode not supported: headless downgrade is forbidden")
+	}
+	mode := declaredMode
+	if requestedMode != "" {
+		mode = requestedMode
+	}
+	if mode == "supervised" {
+		if e.supervised == nil {
+			e.supervised = NewSupervisedCoordinator(e)
+		}
+		return e.supervised.Start(ctx, executionID, stepID)
+	}
+	if mode == "terminal" {
 		return nil, fmt.Errorf("%s mode not supported", mode)
 	}
 	if step.Status != "pending" {
@@ -106,6 +119,9 @@ func (e *Engine) StartStep(ctx context.Context, executionID, stepID, requestedMo
 // ExecuteAttempt runs a previously persisted command attempt. It is safe to
 // call from a goroutine owned by the broker; all terminal state is persisted.
 func (e *Engine) ExecuteAttempt(ctx context.Context, attemptID string) error {
+	if e.supervised != nil && e.supervised.Has(attemptID) {
+		return e.supervised.Execute(ctx, attemptID)
+	}
 	attempt, err := e.store.Attempts().Get(ctx, attemptID)
 	if err != nil {
 		return fmt.Errorf("get attempt: %w", err)
@@ -178,6 +194,9 @@ func (e *Engine) ExecuteAttempt(ctx context.Context, attemptID string) error {
 // lease. A terminal attempt is already cancelled from the broker's perspective
 // and is therefore idempotent.
 func (e *Engine) CancelAttempt(ctx context.Context, attemptID string) error {
+	if e.supervised != nil && e.supervised.Has(attemptID) {
+		return e.supervised.Cancel(ctx, attemptID)
+	}
 	attempt, err := e.store.Attempts().Get(ctx, attemptID)
 	if err != nil {
 		return err

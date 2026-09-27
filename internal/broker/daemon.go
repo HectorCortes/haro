@@ -12,9 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HectorCortes/haro/internal/adapter/factory"
 	"github.com/HectorCortes/haro/internal/execution"
 	"github.com/HectorCortes/haro/internal/ipc"
 	"github.com/HectorCortes/haro/internal/ipc/jsonrpc"
+	"github.com/HectorCortes/haro/internal/project"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/google/uuid"
 )
@@ -203,6 +205,19 @@ func (d *Daemon) openStore() error {
 	}
 	d.st = s
 	eng := execution.NewEngine(s, execution.NewRunner(), d.root)
+	if cfg, cfgErr := project.LoadConfig(d.root); cfgErr != nil {
+		_ = s.Close()
+		d.st = nil
+		return fmt.Errorf("harness config: %w", cfgErr)
+	} else if len(cfg.Harnesses) > 0 {
+		mgr, mgrErr := factory.NewManager(context.Background(), cfg)
+		if mgrErr != nil {
+			_ = s.Close()
+			d.st = nil
+			return fmt.Errorf("harness factory: %w", mgrErr)
+		}
+		eng.SetAdapterManager(mgr)
+	}
 	d.engine = eng
 	d.runtime = NewRuntime(s, d.hub)
 	return nil

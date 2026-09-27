@@ -11,7 +11,7 @@
 
 ## Status
 
-5/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, retained ACP translation coverage, U2 ACP launch/protocol, and U3 bundles/persistence are green. U4–U6 remain pending.
+5/11 change tasks are checked off. U1 discovery, CLI wiring, strict project configuration, retained ACP translation coverage, U2 ACP launch/protocol, and U3 bundles/persistence are green. U4–U6 remain pending at this checkpoint.
 
 ## Completed U1 Tasks
 
@@ -100,7 +100,7 @@
 
 - [ ] U4–U6 — supervision/IPC, persistence/output/recovery, and regression gates.
 
-**Next recommended phase**: `apply` for U3.
+**Next recommended phase at U1 checkpoint**: `apply` for U3.
 
 ## U2 — ACP launch/protocol
 
@@ -201,14 +201,70 @@ The U2 slice authored 1,461 changed lines: 1,365 additions in the five new Go fi
 
 The U3 slice authored 1,441 changed lines: 1,168 additions in five new Go files, 203 additions and 4 deletions in existing Go files/tests, 58 additions and 6 deletions in the merged progress artifact, and 1 addition plus 1 deletion in the task checklist. This remains within the 1,600-line native slice bound and the approved `size:exception` delivery path.
 
-## Status
+## Status at U3 checkpoint
 
 5/11 change tasks are checked off. U1, U2, and U3 are green; U4–U6 remain pending.
 
-## Remaining Work
+## Remaining Work at U3 checkpoint
 
 - [ ] U4 — fenced supervisor and IPC.
 - [ ] U5 — CAS, output, timers, and orphan recovery.
 - [ ] U6 — regression and final gates.
 
-**Next recommended phase**: `apply` for U4.
+**Next recommended phase at U3 checkpoint**: `apply` for U4.
+
+## U4 — Fenced supervisor and IPC
+
+**Task**: 3.1 is complete. U5–U6 were not started.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Slice boundary**: U4 only — ready-gated supervised ACP sessions, managed-session fencing, broker worker routing, heartbeat, and independent watchdogs.
+
+### Completed U4 Task
+
+- [x] 3.1 Fenced ready ACP supervision and broker routing.
+
+### U4 Files
+
+- `internal/execution/supervised.go` — admits immutable bundles before provider work, creates one fenced ACP managed session, commits transport identity and `ready`, persists sanitized events, renews leases/heartbeats, applies independent inactivity/decision timers, and settles completed/failed/cancelled/orphaned states without fallback.
+- `internal/execution/async.go` — routes supervised starts, execution, and cancellation through the coordinator while preserving command and terminal behavior.
+- `internal/execution/engine.go` — exposes supervised timeout configuration and synchronous supervised `RunStep` routing.
+- `internal/store/{store.go,managed_sessions.go}`, `internal/execution/fenced_store.go` — add fenced managed-session identity persistence across SQLite and fake backends.
+- `internal/broker/{daemon.go,supervisor.go,steps.go}` — wires the configured adapter manager into broker engines, separates worker execution, and maps incomplete supervised proof to the stable fail-closed RPC guard.
+- `internal/execution/supervised_test.go` — covers ready gating, completion, cancellation, missing proof, and terminal rejection.
+
+### RED Evidence Before U4 Production Change
+
+- Command: `systemd-run --user --scope -q -u haro-u4-red-supervised -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/execution -run "TestSupervised" -count=1'`
+- Result: exit 1 with a compiling test suite; the ready-gated supervised test failed with the pre-existing `supervised mode not supported` guard.
+
+### GREEN Evidence After U4 Production Change
+
+- Focused command: `systemd-run --user --scope -q -u haro-u4-final-focused-guard -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker ./internal/execution -count=1'` → exit 0; broker and execution packages passed.
+- Build: `systemd-run --user --scope -q -u haro-u4-proof-build-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go build -p=1 ./...'` → exit 0.
+- Vet: `systemd-run --user --scope -q -u haro-u4-proof-vet-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go vet -p=1 ./...'` → exit 0.
+- Whole tree: `systemd-run --user --scope -q -u haro-u4-proof-test-all-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./...'` → exit 0; all packages passed.
+- Diff check: `git diff --check` → exit 0.
+
+### U4 Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u4-final-focused-guard -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker ./internal/execution -count=1'` → exit 0; `internal/broker` and `internal/execution` passed. |
+| Runtime harness | `systemd-run --user --scope -q -u haro-u4-runtime-proof-final -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker -run TestLinuxBrokerProcessE2EMatrix -count=1'` → exit 0; real broker-process UDS JSON-RPC framing, guarded `step.run`, worker lifecycle, and preserved terminal/unsupported-mode boundaries passed. The supervised unit harness also exercised ready, completion, cancellation, and fenced persistence through the execution coordinator. |
+| Rollback boundary | Revert only U4 changes in `internal/execution/{async.go,engine.go,supervised.go,supervised_test.go,fenced_store.go}`, `internal/store/{store.go,managed_sessions.go}`, and `internal/broker/{daemon.go,supervisor.go,steps.go}`, plus the U4 task/progress entries. U1–U3 workflow, CLI, project, adapter, bundle, and persistence behavior remains outside this boundary. |
+
+### U4 Changed-Line Accounting
+
+The U4 slice authored approximately 773 changed lines: 685 lines in new Go coordinator, broker worker, and test files, 88 source additions/deletions across existing execution, broker, store, and fencing files, plus the task/progress evidence entries. This remains within the 1,800-line attempt bound and the approved `size:exception` delivery path.
+
+## Status
+
+6/11 change tasks are checked off. U1, U2, U3, and U4 are green; U5–U6 remain pending.
+
+## Remaining Work
+
+- [ ] U5 — CAS, output, timers, and orphan recovery.
+- [ ] U6 — regression and final gates.
+
+**Next recommended phase**: `apply` for U5.

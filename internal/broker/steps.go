@@ -115,12 +115,7 @@ func (d *Daemon) handleStepRun(ctx context.Context, raw json.RawMessage) (any, *
 		defer d.wg.Done()
 		defer cancel()
 		defer d.sessions.Remove(attempt.ID)
-		_ = d.engine.ExecuteAttempt(attemptCtx, attempt.ID)
-		if d.st != nil {
-			if step, err := d.st.Steps().Get(context.WithoutCancel(attemptCtx), attempt.ExecutionID, attempt.StepID); err == nil && step.Status != "running" {
-				d.broadcastStepStatus(context.WithoutCancel(attemptCtx), attempt.ExecutionID, attempt.StepID, "running", step.Status)
-			}
-		}
+		d.executeAttempt(attemptCtx, attempt)
 	}()
 	return stepRunResult{AttemptID: attempt.ID, NextCursor: 0}, nil
 }
@@ -394,6 +389,9 @@ func (d *Daemon) handleStepEvents(ctx context.Context, raw json.RawMessage) (any
 func stepRPCError(err error) *jsonrpc.RPCError {
 	if strings.Contains(err.Error(), "mode not supported") {
 		return &jsonrpc.RPCError{Code: -32003, Message: err.Error()}
+	}
+	if strings.Contains(err.Error(), "supervised proof missing") {
+		return &jsonrpc.RPCError{Code: -32003, Message: "supervised mode not supported"}
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		return &jsonrpc.RPCError{Code: jsonrpc.InvalidParamsCode, Message: "not_found"}

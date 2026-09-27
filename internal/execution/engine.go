@@ -47,11 +47,12 @@ type Engine struct {
 	leaseHolder    string
 	activeLeasesMu sync.Mutex
 	activeLeases   map[string]attemptLease
+	supervised     *SupervisedCoordinator
 }
 
 // NewEngine creates an engine.
 func NewEngine(s store.Store, r CommandRunner, root string) *Engine {
-	return &Engine{
+	e := &Engine{
 		store:        s,
 		runner:       r,
 		root:         root,
@@ -60,11 +61,22 @@ func NewEngine(s store.Store, r CommandRunner, root string) *Engine {
 		leaseHolder:  uuid.NewString(),
 		activeLeases: make(map[string]attemptLease),
 	}
+	e.supervised = NewSupervisedCoordinator(e)
+	return e
 }
 
 // SetAdapterManager sets the adapter manager for agent steps.
 func (e *Engine) SetAdapterManager(m *adapter.Manager) {
 	e.adapterMgr = m
+}
+
+// SetSupervisedTimeouts configures the independent watchdogs for supervised
+// sessions. Zero values restore the 300-second defaults.
+func (e *Engine) SetSupervisedTimeouts(timeouts SupervisedTimeouts) {
+	if e.supervised == nil {
+		e.supervised = NewSupervisedCoordinator(e)
+	}
+	e.supervised.SetTimeouts(timeouts)
 }
 
 // SetWorktreeManager sets the worktree manager (for tests).
@@ -437,6 +449,21 @@ func (e *Engine) RunStep(ctx context.Context, executionID, stepID, feedback stri
 		return &workflow.ValidationError{Code: "workflow_invalid", Field: "steps[" + stepID + "].type", Message: fmt.Sprintf("workflow node %q leaked to runtime", stepID)}
 	}
 	if step.Type == "agent" {
+		mode, modeErr := e.stepMode(ctx, executionID, stepID, "")
+		if modeErr != nil {
+			return modeErr
+		}
+		if mode == "supervised" {
+			attempt, startErr := e.StartStep(ctx, executionID, stepID, "supervised")
+			if startErr != nil {
+				if strings.Contains(startErr.Error(), "supervised mode not supported") {
+					_ = e.transitionStep(ctx, executionID, stepID, "pending", "failed")
+					e.resyncExecution(ctx, executionID)
+				}
+				return startErr
+			}
+			return e.ExecuteAttempt(ctx, attempt.ID)
+		}
 		return e.runAgentStep(ctx, executionID, stepID, feedback)
 	}
 	if step.Type != "command" {
