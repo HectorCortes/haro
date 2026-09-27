@@ -394,12 +394,19 @@ func (c *SupervisedCoordinator) Execute(ctx context.Context, attemptID string) e
 }
 
 func (c *SupervisedCoordinator) persistEvent(ctx context.Context, s store.Store, attemptID string, event adapter.SessionEvent) error {
-	cursor, err := s.Events().NextAttemptCursor(ctx, attemptID)
-	if err != nil {
-		return err
-	}
-	payload := VisibleEvidence(string(event.Payload))
-	return s.Events().CreateAttemptEvent(ctx, &store.AttemptEvent{AttemptID: attemptID, Cursor: cursor, EventType: event.Type, Payload: &payload})
+	return s.WithTx(ctx, func(tx store.Store) error {
+		cursor, err := tx.Events().NextAttemptCursor(ctx, attemptID)
+		if err != nil {
+			return err
+		}
+		payload := VisibleEvidence(string(event.Payload))
+		if event.Type == "output_delta" {
+			if err := tx.Output().Append(ctx, attemptID, payload); err != nil {
+				return err
+			}
+		}
+		return tx.Events().CreateAttemptEvent(ctx, &store.AttemptEvent{AttemptID: attemptID, Cursor: cursor, EventType: event.Type, Payload: &payload})
+	})
 }
 
 func (c *SupervisedCoordinator) settle(ctx context.Context, run *supervisedRun, managedState, attemptState, reason string) error {

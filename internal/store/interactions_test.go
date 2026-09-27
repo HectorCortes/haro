@@ -90,3 +90,42 @@ func TestInteractionCASIdempotent(t *testing.T) {
 		t.Fatalf("Get missing expected ErrNotFound got %v", err)
 	}
 }
+
+func TestInteractionResolutionStatesPersist(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "resolution-states.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if err := s.Projects().Create(ctx, "project-resolution", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Executions().Create(ctx, &Execution{ID: "execution-resolution", ProjectID: "project-resolution", Status: "running", WorkspaceMode: "isolated"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Steps().Create(ctx, &ExecutionStep{ExecutionID: "execution-resolution", StepID: "step", Type: "agent", Status: "running", WorkspaceMode: "isolated"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Generations().Create(ctx, &Generation{ID: "generation-resolution", ExecutionID: "execution-resolution", StepID: "step", Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Attempts().Create(ctx, &Attempt{ID: "attempt-resolution", ExecutionID: "execution-resolution", StepID: "step", GenerationID: "generation-resolution", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, status := range []string{"resolving", "resolution_failed"} {
+		id := "interaction-" + status
+		if err := s.Interactions().Create(ctx, &Interaction{ID: id, AttemptID: "attempt-resolution", Type: "permission", Status: status, IdempotencyKey: id}); err != nil {
+			t.Fatalf("create %s: %v", status, err)
+		}
+		got, err := s.Interactions().Get(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", status, err)
+		}
+		if got.Status != status {
+			t.Fatalf("status=%q, want %q", got.Status, status)
+		}
+	}
+}

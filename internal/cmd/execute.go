@@ -499,6 +499,8 @@ func handleStep(ctx context.Context, args []string, cwd string, out io.Writer, w
 		return handleStepRun(ctx, rest, cwd, out, writeErr)
 	case "events":
 		return handleStepEvents(ctx, rest, cwd, out, writeErr)
+	case "output":
+		return handleStepOutput(ctx, rest, cwd, out, writeErr)
 	case "reopen":
 		return handleStepReopen(ctx, rest, cwd, out, writeErr)
 	case "skip":
@@ -613,6 +615,42 @@ func handleStepEvents(ctx context.Context, args []string, cwd string, out io.Wri
 		return writeErr("step events requires broker mode", "invalid_argument")
 	}
 	return handleBrokerStepEvents(ctx, execID, stepID, since, cwd, out, writeErr, jsonOut)
+}
+
+func handleStepOutput(ctx context.Context, args []string, cwd string, out io.Writer, writeErr func(string, string) int) int {
+	if len(args) < 2 {
+		return writeErr("missing execution and step", "invalid_argument")
+	}
+	execID, stepID := args[0], args[1]
+	fs := flag.NewFlagSet("step output", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var tail int
+	var full, jsonOut bool
+	fs.IntVar(&tail, "tail", 50, "")
+	fs.BoolVar(&full, "full", false, "")
+	fs.BoolVar(&jsonOut, "json", false, "")
+	if err := fs.Parse(args[2:]); err != nil {
+		return writeErr(err.Error(), "invalid_argument")
+	}
+	if fs.NArg() != 0 || tail < 1 {
+		return writeErr("invalid step output arguments", "invalid_argument")
+	}
+	if full && !isTerminalWriter(out) {
+		return writeErr("--full requires terminal output", "invalid_argument")
+	}
+	if runnerOverride != nil {
+		return writeErr("step output requires broker mode", "invalid_argument")
+	}
+	return handleBrokerStepOutput(ctx, execID, stepID, tail, full, isTerminalWriter(out), cwd, out, writeErr, jsonOut)
+}
+
+func isTerminalWriter(out io.Writer) bool {
+	file, ok := out.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func handleStepReopen(ctx context.Context, args []string, cwd string, out io.Writer, writeErr func(string, string) int) int {
@@ -948,6 +986,35 @@ func handleBrokerStepEvents(ctx context.Context, execID, stepID string, since in
 		return writeBrokerCallError(out, writeErr, err, "events_failed")
 	}
 	return writeBrokerResult(out, result, jsonOut, "next_cursor")
+}
+
+func handleBrokerStepOutput(ctx context.Context, execID, stepID string, tail int, full, terminal bool, cwd string, out io.Writer, writeErr func(string, string) int, jsonOut bool) int {
+	result, err := brokerCall(ctx, cwd, "step.output", map[string]any{
+		"execution_id": execID,
+		"step_id":      stepID,
+		"tail":         tail,
+		"full":         full,
+		"terminal":     terminal,
+	})
+	if err != nil {
+		return writeBrokerCallError(out, writeErr, err, "output_failed")
+	}
+	if jsonOut {
+		if err := writeJSON(out, json.RawMessage(result)); err != nil && !isEPIPE(err) {
+			return 1
+		}
+		return 0
+	}
+	var payload struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return writeErr(err.Error(), "output_failed")
+	}
+	if _, err := io.WriteString(out, payload.Output); err != nil && !isEPIPE(err) {
+		return 1
+	}
+	return 0
 }
 
 func handleBrokerStepReopen(ctx context.Context, execID, stepID, feedback, cwd string, out io.Writer, writeErr func(string, string) int, jsonOut bool) int {

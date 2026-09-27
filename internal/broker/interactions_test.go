@@ -101,6 +101,36 @@ func TestStepApproveEnforcesInteractionCASAndAvailableDecisions(t *testing.T) {
 	}
 }
 
+func TestStepApproveFailsClosedForCrashOrphanedResolution(t *testing.T) {
+	d, s, executionID, attemptID := newInteractionDaemon(t)
+	interaction := &store.Interaction{ID: "resolving-interaction", AttemptID: attemptID, Type: "permission", Status: "resolving", IdempotencyKey: "resolving-interaction"}
+	if err := s.Interactions().Create(context.Background(), interaction); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"interaction_id":"resolving-interaction","available_decisions":["allow"],"options":["allow"]}`
+	if err := s.Events().CreateAttemptEvent(context.Background(), &store.AttemptEvent{AttemptID: attemptID, Cursor: 0, EventType: "interaction_required", Payload: &payload}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, rpcErr := d.handleStepApprove(context.Background(), mustJSON(t, map[string]string{
+		"execution_id":    executionID,
+		"step_id":         "one",
+		"interaction_id":  interaction.ID,
+		"decision":        "allow",
+		"idempotency_key": interaction.IdempotencyKey,
+	}))
+	if rpcErr == nil || rpcErr.Code != -32002 {
+		t.Fatalf("approval error=%+v, want fail-closed interaction conflict", rpcErr)
+	}
+	got, err := s.Interactions().Get(context.Background(), interaction.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "resolving" || got.Decision != nil {
+		t.Fatalf("crash-orphan interaction changed after rejected retry: %+v", got)
+	}
+}
+
 func TestBrokerSessionHostPersistsPermissionAndWaitsForApproval(t *testing.T) {
 	d, s, executionID, attemptID := newInteractionDaemon(t)
 	host := NewBrokerSessionHost(s, d.sessions, attemptID)

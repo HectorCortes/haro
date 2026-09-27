@@ -103,7 +103,8 @@ func migrationStatements() []string {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_path_claims_active ON path_claims(project_id, logical_path) WHERE released_at IS NULL;`,
 		`CREATE TABLE IF NOT EXISTS leases (execution_id TEXT NOT NULL, step_id TEXT NOT NULL, holder TEXT NOT NULL, fencing_token INTEGER NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (execution_id, step_id));`,
-		`CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolved')), decision TEXT, idempotency_key TEXT NOT NULL, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key));`,
+		`CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolving','resolved','resolution_failed')), decision TEXT, idempotency_key TEXT NOT NULL, available_decisions TEXT NOT NULL DEFAULT '[]', resolution_error TEXT, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key));`,
+		`CREATE TABLE IF NOT EXISTS attempt_output (attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), content TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)));`,
 		`CREATE TABLE IF NOT EXISTS bundles (
 			id TEXT PRIMARY KEY,
 			manifest_sha256 TEXT NOT NULL,
@@ -189,6 +190,77 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	if err := ensurePendingFeedbackColumn(ctx, db); err != nil {
 		return err
+	}
+	if err := ensureInteractionSchema(ctx, db); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureInteractionSchema upgrades the pre-U5 interaction table without
+// discarding pending decisions. SQLite cannot alter a CHECK constraint, so an
+// old table is rebuilt once and receives the new lifecycle columns.
+func ensureInteractionSchema(ctx context.Context, db *sql.DB) error {
+	var definition string
+	if err := db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='interactions'").Scan(&definition); err != nil {
+		return err
+	}
+	if !strings.Contains(definition, "resolution_failed") {
+		if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+			return err
+		}
+		_, err := db.ExecContext(ctx, `ALTER TABLE interactions RENAME TO interactions_legacy_u5`)
+		if err == nil {
+			_, err = db.ExecContext(ctx, `CREATE TABLE interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolving','resolved','resolution_failed')), decision TEXT, idempotency_key TEXT NOT NULL, available_decisions TEXT NOT NULL DEFAULT '[]', resolution_error TEXT, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key))`)
+		}
+		if err == nil {
+			_, err = db.ExecContext(ctx, `INSERT INTO interactions(id, attempt_id, type, status, decision, idempotency_key, available_decisions, resolution_error, resolved_at)
+				SELECT id, attempt_id, type, status, decision, idempotency_key, '[]', NULL, resolved_at FROM interactions_legacy_u5`)
+		}
+		if err == nil {
+			_, err = db.ExecContext(ctx, "DROP TABLE interactions_legacy_u5")
+		}
+		_, _ = db.ExecContext(ctx, "PRAGMA foreign_keys=ON")
+		if err != nil {
+			return err
+		}
+	}
+	return ensureInteractionColumns(ctx, db)
+}
+
+func ensureInteractionColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info(interactions)")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	hasDecisions, hasError := false, false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		switch name {
+		case "available_decisions":
+			hasDecisions = true
+		case "resolution_error":
+			hasError = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasDecisions {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE interactions ADD COLUMN available_decisions TEXT NOT NULL DEFAULT '[]'"); err != nil && !isDuplicateColumnError(err) {
+			return err
+		}
+	}
+	if !hasError {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE interactions ADD COLUMN resolution_error TEXT"); err != nil && !isDuplicateColumnError(err) {
+			return err
+		}
 	}
 	return nil
 }

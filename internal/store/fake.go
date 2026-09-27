@@ -29,6 +29,7 @@ type FakeStore struct {
 	leases                   map[string]*Lease
 	interactions             map[string]*Interaction
 	interactionsByAttemptKey map[string]string // key: attemptID + "\x00" + idempotencyKey -> interaction ID
+	outputs                  map[string]*RetainedOutput
 	bundles                  map[string]*Bundle
 	managedSessions          map[string]*ManagedSession
 }
@@ -48,6 +49,7 @@ func NewFakeStore() *FakeStore {
 		leases:                   make(map[string]*Lease),
 		interactions:             make(map[string]*Interaction),
 		interactionsByAttemptKey: make(map[string]string),
+		outputs:                  make(map[string]*RetainedOutput),
 		bundles:                  make(map[string]*Bundle),
 		managedSessions:          make(map[string]*ManagedSession),
 	}
@@ -175,10 +177,19 @@ func (s *FakeStore) clone() *FakeStore {
 			ra := *v.ResolvedAt
 			cp.ResolvedAt = &ra
 		}
+		cp.AvailableDecisions = append([]string(nil), v.AvailableDecisions...)
+		if v.ResolutionError != nil {
+			re := *v.ResolutionError
+			cp.ResolutionError = &re
+		}
 		c.interactions[k] = &cp
 	}
 	for k, v := range s.interactionsByAttemptKey {
 		c.interactionsByAttemptKey[k] = v
+	}
+	for k, v := range s.outputs {
+		cp := *v
+		c.outputs[k] = &cp
 	}
 	for k, v := range s.bundles {
 		c.bundles[k] = cloneBundle(v)
@@ -196,6 +207,7 @@ func (s *FakeStore) Steps() StepsRepository              { return &fakeStepsRepo
 func (s *FakeStore) Attempts() AttemptsRepository        { return &fakeAttemptsRepo{s: s} }
 func (s *FakeStore) Generations() GenerationsRepository  { return &fakeGenerationsRepo{s: s} }
 func (s *FakeStore) Events() EventsRepository            { return &fakeEventsRepo{s: s} }
+func (s *FakeStore) Output() OutputRepository            { return &fakeOutputRepo{store: s} }
 func (s *FakeStore) Transport() TransportRepository      { return &fakeTransportRepo{s: s} }
 func (s *FakeStore) PathClaims() PathClaimRepository     { return &fakePathClaimRepo{s: s} }
 func (s *FakeStore) Leases() LeaseRepository             { return &fakeLeasesRepo{s: s} }
@@ -232,6 +244,7 @@ func (s *FakeStore) WithTx(ctx context.Context, fn func(Store) error) error {
 	s.leases = clone.leases
 	s.interactions = clone.interactions
 	s.interactionsByAttemptKey = clone.interactionsByAttemptKey
+	s.outputs = clone.outputs
 	s.bundles = clone.bundles
 	s.managedSessions = clone.managedSessions
 	return nil
@@ -249,8 +262,10 @@ func isValidStepStatus(s string) bool {
 func isValidAttemptStatus(s string) bool {
 	return s == "running" || s == "completed" || s == "failed" || s == "cancelled"
 }
-func isValidInteractionType(t string) bool   { return t == "permission" || t == "question" }
-func isValidInteractionStatus(s string) bool { return s == "pending" || s == "resolved" }
+func isValidInteractionType(t string) bool { return t == "permission" || t == "question" }
+func isValidInteractionStatus(s string) bool {
+	return s == InteractionPending || s == InteractionResolving || s == InteractionResolved || s == InteractionResolutionFailed
+}
 
 // fakeProjectsRepo
 type fakeProjectsRepo struct{ s *FakeStore }
@@ -1079,6 +1094,11 @@ func (r *fakeInteractionsRepo) Create(ctx context.Context, i *Interaction) error
 		ra := *i.ResolvedAt
 		cp.ResolvedAt = &ra
 	}
+	cp.AvailableDecisions = append([]string(nil), i.AvailableDecisions...)
+	if i.ResolutionError != nil {
+		re := *i.ResolutionError
+		cp.ResolutionError = &re
+	}
 	r.s.interactions[i.ID] = &cp
 	r.s.interactionsByAttemptKey[key] = i.ID
 	return nil
@@ -1090,16 +1110,7 @@ func (r *fakeInteractionsRepo) Get(ctx context.Context, id string) (*Interaction
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *it
-	if it.Decision != nil {
-		d := *it.Decision
-		cp.Decision = &d
-	}
-	if it.ResolvedAt != nil {
-		ra := *it.ResolvedAt
-		cp.ResolvedAt = &ra
-	}
-	return &cp, nil
+	return cloneInteraction(it), nil
 }
 func (r *fakeInteractionsRepo) Resolve(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error) {
 	r.s.mu.Lock()
@@ -1111,30 +1122,117 @@ func (r *fakeInteractionsRepo) Resolve(ctx context.Context, id, idempotencyKey, 
 	if it.IdempotencyKey != idempotencyKey {
 		return nil, ErrUniqueViolation
 	}
-	if it.Status == "resolved" {
-		cp := *it
-		if it.Decision != nil {
-			d := *it.Decision
-			cp.Decision = &d
+	if it.Status == InteractionResolved {
+		if it.Decision != nil && *it.Decision == decision {
+			return cloneInteraction(it), nil
 		}
-		if it.ResolvedAt != nil {
-			ra := *it.ResolvedAt
-			cp.ResolvedAt = &ra
-		}
-		return &cp, nil
+		return nil, ErrInteractionAlreadyResolved
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	it.Status = "resolved"
+	if it.Status != InteractionPending || !decisionAnnounced(it.AvailableDecisions, decision) {
+		return nil, ErrInteractionConflict
+	}
+	it.Status = InteractionResolving
 	it.Decision = &decision
+	return completeFakeInteraction(it)
+}
+
+func (r *fakeInteractionsRepo) BeginResolution(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	it, ok := r.s.interactions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if it.IdempotencyKey != idempotencyKey {
+		return nil, ErrUniqueViolation
+	}
+	if !decisionAnnounced(it.AvailableDecisions, decision) {
+		return nil, ErrInteractionConflict
+	}
+	switch it.Status {
+	case InteractionResolved:
+		if it.Decision != nil && *it.Decision == decision {
+			return cloneInteraction(it), nil
+		}
+		return nil, ErrInteractionAlreadyResolved
+	case InteractionResolutionFailed:
+		return nil, ErrInteractionResolutionFailed
+	case InteractionResolving:
+		return nil, ErrInteractionResolving
+	case InteractionPending:
+		it.Status = InteractionResolving
+		it.Decision = stringPtr(decision)
+		it.ResolutionError = nil
+		return cloneInteraction(it), nil
+	default:
+		return nil, ErrInteractionConflict
+	}
+}
+
+func (r *fakeInteractionsRepo) CompleteResolution(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	it, ok := r.s.interactions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if it.IdempotencyKey != idempotencyKey {
+		return nil, ErrUniqueViolation
+	}
+	if it.Status == InteractionResolved && it.Decision != nil && *it.Decision == decision {
+		return cloneInteraction(it), nil
+	}
+	if it.Status != InteractionResolving || it.Decision == nil || *it.Decision != decision {
+		return nil, ErrInteractionConflict
+	}
+	return completeFakeInteraction(it)
+}
+
+func (r *fakeInteractionsRepo) FailResolution(ctx context.Context, id, idempotencyKey, reason string) (*Interaction, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	it, ok := r.s.interactions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if it.Status == InteractionResolutionFailed && it.IdempotencyKey == idempotencyKey {
+		return cloneInteraction(it), nil
+	}
+	if it.IdempotencyKey != idempotencyKey {
+		return nil, ErrUniqueViolation
+	}
+	if it.Status != InteractionResolving {
+		return nil, ErrInteractionConflict
+	}
+	it.Status = InteractionResolutionFailed
+	it.ResolutionError = stringPtr(reason)
+	return cloneInteraction(it), nil
+}
+
+func completeFakeInteraction(it *Interaction) (*Interaction, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	it.Status = InteractionResolved
 	it.ResolvedAt = &now
+	it.ResolutionError = nil
+	return cloneInteraction(it), nil
+}
+
+func cloneInteraction(it *Interaction) *Interaction {
 	cp := *it
+	cp.AvailableDecisions = append([]string(nil), it.AvailableDecisions...)
 	if it.Decision != nil {
 		d := *it.Decision
 		cp.Decision = &d
+	}
+	if it.ResolutionError != nil {
+		re := *it.ResolutionError
+		cp.ResolutionError = &re
 	}
 	if it.ResolvedAt != nil {
 		ra := *it.ResolvedAt
 		cp.ResolvedAt = &ra
 	}
-	return &cp, nil
+	return &cp
 }
+
+func stringPtr(value string) *string { return &value }

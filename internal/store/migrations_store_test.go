@@ -18,7 +18,7 @@ func TestMigrationsExactReferenceSchema(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	// Verify all reference tables plus the additive U3 bundle/session tables exist.
-	expected := []string{"projects", "executions", "execution_steps", "generations", "attempts", "attempt_transport", "leases", "step_transition_events", "attempt_events", "interactions", "path_claims", "bundles", "bundle_entries", "managed_sessions"}
+	expected := []string{"projects", "executions", "execution_steps", "generations", "attempts", "attempt_transport", "leases", "step_transition_events", "attempt_events", "interactions", "attempt_output", "path_claims", "bundles", "bundle_entries", "managed_sessions"}
 	rows, err := s.db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
 	if err != nil {
 		t.Fatalf("query tables: %v", err)
@@ -71,7 +71,7 @@ func TestMigrationsExactReferenceSchema(t *testing.T) {
 		}
 		if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS interactions") {
 			foundInteractions = true
-			if !strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolved')), decision TEXT, idempotency_key TEXT NOT NULL, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key))") {
+			if !strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), type TEXT NOT NULL CHECK (type IN ('permission','question')), status TEXT NOT NULL CHECK (status IN ('pending','resolving','resolved','resolution_failed')), decision TEXT, idempotency_key TEXT NOT NULL, available_decisions TEXT NOT NULL DEFAULT '[]', resolution_error TEXT, resolved_at TEXT, UNIQUE (attempt_id, idempotency_key))") {
 				t.Fatalf("interactions verbatim mismatch: %q", stmt)
 			}
 		}
@@ -120,7 +120,7 @@ func TestMigrationsExactReferenceSchema(t *testing.T) {
 	if !strings.Contains(interSQL, "CHECK (type IN ('permission','question'))") {
 		t.Fatalf("interactions missing type CHECK: %q", interSQL)
 	}
-	if !strings.Contains(interSQL, "CHECK (status IN ('pending','resolved'))") {
+	if !strings.Contains(interSQL, "CHECK (status IN ('pending','resolving','resolved','resolution_failed'))") {
 		t.Fatalf("interactions missing status CHECK: %q", interSQL)
 	}
 	if !strings.Contains(interSQL, "UNIQUE (attempt_id, idempotency_key)") {

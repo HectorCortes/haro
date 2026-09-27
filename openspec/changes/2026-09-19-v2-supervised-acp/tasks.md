@@ -39,8 +39,8 @@ Chained PRs recommended: No
 ## Phase 3
 
 - [x] 3.1 RED→GREEN `internal/execution/{async.go,engine.go,supervised.go,supervised_test.go}` and `internal/broker/{supervisor.go,steps.go,runtime.go,daemon.go}`: ready-only run, fencing/heartbeat, states starting/ready/running/awaiting_interaction/cancelling/completed|failed|cancelled|orphaned, configurable 300s independent timers, no fallback (`v2-ipc/F-03,F-06`; `v2-no-regresion/F-09`; `go test ./internal/execution ./internal/broker`).
-- [ ] 3.2 RED→GREEN `internal/store/{interactions.go,fake.go,interactions_test.go}`, `internal/broker/{steps.go,interactions_test.go}`: pending→resolving→resolved|resolution_failed, announced-decision CAS, crash orphan (`v2-ipc/F-05,U-02`; `v2-no-regresion/F-09,F-11`; `go test ./internal/store ./internal/broker`).
-- [ ] 3.3 RED→GREEN `internal/store/{output.go,output_test.go}`, `internal/broker/{event_sink.go,output.go}`, `internal/cmd/{output.go,execute.go}`: committed cursors, `step output --tail`, path-free output, terminal-only `--full` (`v2-ipc/F-04,U-01,U-03`; `go test ./internal/store ./internal/broker ./internal/cmd`).
+- [x] 3.2 RED→GREEN `internal/store/{interactions.go,fake.go,interactions_test.go}`, `internal/broker/{steps.go,interactions_test.go}`: pending→resolving→resolved|resolution_failed, announced-decision CAS, crash orphan (`v2-ipc/F-05,U-02`; `v2-no-regresion/F-09,F-11`; `go test ./internal/store ./internal/broker`).
+- [x] 3.3 RED→GREEN `internal/store/{output.go,output_test.go}`, `internal/broker/{event_sink.go,output.go}`, `internal/cmd/{output.go,execute.go}`: committed cursors, `step output --tail`, path-free output, terminal-only `--full` (`v2-ipc/F-04,U-01,U-03`; `go test ./internal/store ./internal/broker ./internal/cmd`).
 
 ## Phase 4
 

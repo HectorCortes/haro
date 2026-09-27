@@ -218,7 +218,14 @@ func (h *BrokerSessionHost) RequestPermission(ctx context.Context, req adapter.P
 		return adapter.PermissionDecision{}, err
 	}
 	wait := h.registry.BeginInteraction(interactionID, h.attemptID)
-	interaction := &store.Interaction{ID: interactionID, AttemptID: h.attemptID, Type: "permission", Status: "pending", IdempotencyKey: interactionID}
+	interaction := &store.Interaction{
+		ID:                 interactionID,
+		AttemptID:          h.attemptID,
+		Type:               "permission",
+		Status:             "pending",
+		IdempotencyKey:     interactionID,
+		AvailableDecisions: append([]string(nil), req.Options...),
+	}
 	var eventCursor int
 	sink := h.sink
 	if sink == nil {

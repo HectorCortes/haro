@@ -268,3 +268,67 @@ The U4 slice authored approximately 773 changed lines: 685 lines in new Go coord
 - [ ] U6 — regression and final gates.
 
 **Next recommended phase**: `apply` for U5.
+
+## U5a — Interaction CAS and retained output cursors
+
+**Tasks**: 3.2 and 3.3 are complete. U5b/U6 remain pending.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Attempt binding**: `sha256:a139247ad599d2eff115fd9d90b3ce2344894f0487740e54d8568904e0ed07a7`
+**Slice boundary**: U5a only — interaction resolution CAS, crash fail-closed state, committed retained output, `step output --tail`, and terminal-only `--full`. Timers and restart recovery remain outside this slice.
+
+### Completed U5a Tasks
+
+- [x] 3.2 Interaction resolution lifecycle and announced-decision CAS.
+- [x] 3.3 Retained output repository, committed event/output writes, broker output RPC, and CLI output projection.
+
+### U5a Files
+
+- `internal/store/{store.go,migrations.go,interactions.go,fake.go,output.go}` — extend interaction states and persisted announcements, add SQLite/fake CAS parity, add retained output persistence/tail/prune, and add the `attempt_output` table.
+- `internal/execution/fenced_store.go` — fence output writes and all interaction lifecycle mutations.
+- `internal/execution/supervised.go` — persist sanitized output and its bounded control event in one transaction.
+- `internal/broker/{runtime.go,steps.go,output.go}` — persist announced decisions, reject resolving retries, and expose path-free `step.output`.
+- `internal/cmd/execute.go` — route `step output --tail` and reject `--full` unless output is a terminal.
+- `internal/store/{interactions_test.go,output_test.go,migrations_store_test.go}`, `internal/broker/{interactions_test.go,output_test.go}`, `internal/cmd/output_test.go` — RED/GREEN lifecycle, retention, broker, schema, and CLI coverage.
+
+### RED Evidence Before U5a Production Change
+
+- Command: `systemd-run --user --scope -q -u haro-u5a-red-foundation -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/store ./internal/broker ./internal/cmd -run "TestInteractionResolutionStatesPersist|TestStepApproveFailsClosedForCrashOrphanedResolution|TestAttemptOutputRetentionStoreExists|TestStepOutputHandlerIsRegistered|TestCLIStepOutputUsesBrokerAndTail" -count=1'`
+- Result: exit 1 with a compiling test suite and expected behavioral REDs: legacy interaction CHECK rejected `resolving`, `attempt_output` was absent, `step.output` was unregistered, and the CLI rejected the new subcommand.
+
+### GREEN Evidence After U5a Production Change
+
+- Focused command: `systemd-run --user --scope -q -u haro-u5a-tests-5 -p MemoryMax=2560M -- bash -lc 'go test -p=1 ./internal/store ./internal/broker ./internal/cmd -count=1'` → exit 0; all store, broker, and command tests passed.
+- Build: `systemd-run --user --scope -q -u haro-u5a-build -p MemoryMax=2560M -- go build -p=1 ./...` → exit 0.
+- Vet: `systemd-run --user --scope -q -u haro-u5a-vet -p MemoryMax=2560M -- go vet -p=1 ./...` → exit 0.
+- Whole tree: `systemd-run --user --scope -q -u haro-u5a-all-tests-retry -p MemoryMax=2560M -- go test -p=1 -count=1 ./...` → exit 0; all packages passed.
+- Focused race: `systemd-run --user --scope -q -u haro-u5a-race-focused -p MemoryMax=2560M -- go test -p=1 -race -count=1 ./internal/store ./internal/broker ./internal/cmd` → exit 0.
+- Diff check: `git diff --check` → exit 0.
+
+### U5a Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u5a-tests-5 -p MemoryMax=2560M -- bash -lc 'go test -p=1 ./internal/store ./internal/broker ./internal/cmd -count=1'` → exit 0; `internal/store`, `internal/broker`, and `internal/cmd` passed. |
+| Runtime harness | The focused broker tests used a real SQLite-backed daemon fixture and exercised `step.approve` against a crash-orphaned `resolving` interaction plus `step.output` tail projection. The CLI test exercised the broker RPC seam and `--tail`; exit 0. |
+| Rollback boundary | Revert only U5a changes in `internal/store/{store.go,migrations.go,interactions.go,fake.go,output.go,*_test.go}`, `internal/execution/{fenced_store.go,supervised.go}`, `internal/broker/{runtime.go,steps.go,output.go,*_test.go}`, `internal/cmd/{execute.go,output_test.go}`, and the U5a task/progress entries. U1–U4 behavior and U5b timers/recovery remain outside this boundary. |
+
+### U5a Changed-Line Accounting
+
+The U5a slice authored 1,124 source/test/task changed lines before this progress append: 634 additions and 64 deletions in tracked files, plus 426 additions in new files. This remains within the 1,800-line slice bound and the approved `size:exception` delivery path.
+
+### U5a Deviations and Risks
+
+- Retained output is sanitized before supervised event/output persistence through `execution.VisibleEvidence`; the repository itself remains a storage primitive and does not infer provider semantics.
+- The repository-wide race gate was attempted with `systemd-run --user --scope -q -u haro-u5a-race-retry -p MemoryMax=2560M -- go test -p=1 -race -count=1 ./...` but failed in the pre-existing ACP session close/fail race (`internal/adapter/acp/session.go:172`, including `send on closed channel`). The required non-race whole-tree gate passed; no unrelated adapter fix was included in U5a.
+
+## Status at U5a checkpoint
+
+8/11 change tasks are checked off. U1, U2, U3, U4, and U5a are green; U5b/U6 remain pending.
+
+## Remaining Work at U5a checkpoint
+
+- [ ] 4.1 U5b — restart fencing, negotiated resume, guided orphan recovery, and uncertain cancellation.
+- [ ] 4.2–4.3 U6 — regression proof and final gates, including the existing ACP race defect.
+
+**Next recommended phase**: `apply` for U5b/4.1.

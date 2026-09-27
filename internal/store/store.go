@@ -230,6 +230,16 @@ type AttemptEvent struct {
 	OccurredAt string
 }
 
+// RetainedOutput is the sanitized operational output kept outside
+// attempt_events. Content is never used as an event payload or payload_ref.
+type RetainedOutput struct {
+	AttemptID string
+	Content   string
+	Bytes     int64
+	UpdatedAt string
+	Truncated bool
+}
+
 // ExecutionsRepository manages executions.
 type ExecutionsRepository interface {
 	Create(ctx context.Context, e *Execution) error
@@ -294,6 +304,17 @@ type EventsRepository interface {
 	ListAttemptEvents(ctx context.Context, attemptID string, sinceCursor, limit int) ([]*AttemptEvent, error)
 }
 
+// OutputRepository manages retained operational output independently from the
+// bounded control-event stream. Implementations apply the default retention
+// byte limit and return path-free projections at the broker boundary.
+type OutputRepository interface {
+	Append(ctx context.Context, attemptID, content string) error
+	Get(ctx context.Context, attemptID string) (*RetainedOutput, error)
+	Tail(ctx context.Context, attemptID string, lines int) (*RetainedOutput, error)
+	Full(ctx context.Context, attemptID string) (*RetainedOutput, error)
+	Prune(ctx context.Context, now time.Time, policy RetentionPolicy) (int, error)
+}
+
 // AttemptEventPage is the bounded event projection exposed by step.events.
 type AttemptEventPage struct {
 	Events     []*AttemptEvent
@@ -326,13 +347,20 @@ type Interaction struct {
 	Status         string
 	Decision       *string
 	IdempotencyKey string
-	ResolvedAt     *string
+	// AvailableDecisions is the persisted announcement from the adapter. A
+	// broker must not resolve a decision that is absent from this list.
+	AvailableDecisions []string
+	ResolutionError    *string
+	ResolvedAt         *string
 }
 
 // InteractionRepository manages interactions with CAS.
 type InteractionRepository interface {
 	Create(ctx context.Context, i *Interaction) error
 	Get(ctx context.Context, id string) (*Interaction, error)
+	BeginResolution(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error)
+	CompleteResolution(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error)
+	FailResolution(ctx context.Context, id, idempotencyKey, reason string) (*Interaction, error)
 	Resolve(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error)
 }
 
@@ -344,6 +372,7 @@ type Store interface {
 	Attempts() AttemptsRepository
 	Generations() GenerationsRepository
 	Events() EventsRepository
+	Output() OutputRepository
 	Transport() TransportRepository
 	PathClaims() PathClaimRepository
 	Leases() LeaseRepository
@@ -422,6 +451,9 @@ func (s *SQLiteStore) Generations() GenerationsRepository { return &generationsR
 
 // Events returns events repo.
 func (s *SQLiteStore) Events() EventsRepository { return &eventsRepo{store: s} }
+
+// Output returns the retained-attempt-output repository.
+func (s *SQLiteStore) Output() OutputRepository { return &outputRepo{store: s} }
 
 // Transport returns transport repo.
 func (s *SQLiteStore) Transport() TransportRepository { return &transportRepo{store: s} }

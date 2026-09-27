@@ -79,6 +79,7 @@ func (d *Daemon) registerStepHandlers() {
 	}
 	d.rpc.Dispatcher().Register("step.run", d.handleStepRun)
 	d.rpc.Dispatcher().Register("step.events", d.handleStepEvents)
+	d.rpc.Dispatcher().Register("step.output", d.handleStepOutput)
 	d.rpc.Dispatcher().Register("step.approve", d.handleStepApprove)
 	d.rpc.Dispatcher().Register("step.cancel", d.handleStepCancel)
 	d.rpc.Dispatcher().Register("step.reopen", d.handleStepReopen)

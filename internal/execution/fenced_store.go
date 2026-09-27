@@ -84,6 +84,10 @@ func (s *FencedStore) Events() store.EventsRepository {
 	return fencedEvents{base: s.base.Events(), guard: s.guard}
 }
 
+func (s *FencedStore) Output() store.OutputRepository {
+	return fencedOutput{base: s.base.Output(), guard: s.guard}
+}
+
 func (s *FencedStore) Transport() store.TransportRepository {
 	return fencedTransport{base: s.base.Transport(), guard: s.guard}
 }
@@ -299,6 +303,33 @@ type fencedInteractions struct {
 	guard fencedGuard
 }
 
+type fencedOutput struct {
+	base  store.OutputRepository
+	guard fencedGuard
+}
+
+func (r fencedOutput) Append(ctx context.Context, attemptID, content string) error {
+	return r.guard(ctx, func() error { return r.base.Append(ctx, attemptID, content) })
+}
+func (r fencedOutput) Get(ctx context.Context, attemptID string) (*store.RetainedOutput, error) {
+	return r.base.Get(ctx, attemptID)
+}
+func (r fencedOutput) Tail(ctx context.Context, attemptID string, lines int) (*store.RetainedOutput, error) {
+	return r.base.Tail(ctx, attemptID, lines)
+}
+func (r fencedOutput) Full(ctx context.Context, attemptID string) (*store.RetainedOutput, error) {
+	return r.base.Full(ctx, attemptID)
+}
+func (r fencedOutput) Prune(ctx context.Context, now time.Time, policy store.RetentionPolicy) (int, error) {
+	var removed int
+	err := r.guard(ctx, func() error {
+		var err error
+		removed, err = r.base.Prune(ctx, now, policy)
+		return err
+	})
+	return removed, err
+}
+
 type fencedBundles struct {
 	base  store.BundleRepository
 	guard fencedGuard
@@ -364,4 +395,34 @@ func (r fencedInteractions) Resolve(ctx context.Context, id, idempotencyKey, dec
 		return err
 	})
 	return resolved, err
+}
+
+func (r fencedInteractions) BeginResolution(ctx context.Context, id, idempotencyKey, decision string) (*store.Interaction, error) {
+	var result *store.Interaction
+	err := r.guard(ctx, func() error {
+		var err error
+		result, err = r.base.BeginResolution(ctx, id, idempotencyKey, decision)
+		return err
+	})
+	return result, err
+}
+
+func (r fencedInteractions) CompleteResolution(ctx context.Context, id, idempotencyKey, decision string) (*store.Interaction, error) {
+	var result *store.Interaction
+	err := r.guard(ctx, func() error {
+		var err error
+		result, err = r.base.CompleteResolution(ctx, id, idempotencyKey, decision)
+		return err
+	})
+	return result, err
+}
+
+func (r fencedInteractions) FailResolution(ctx context.Context, id, idempotencyKey, reason string) (*store.Interaction, error) {
+	var result *store.Interaction
+	err := r.guard(ctx, func() error {
+		var err error
+		result, err = r.base.FailResolution(ctx, id, idempotencyKey, reason)
+		return err
+	})
+	return result, err
 }
