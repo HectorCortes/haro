@@ -93,14 +93,17 @@ func (c *Client) Call(ctx context.Context, method string, params any) (json.RawM
 		c.removePending(key)
 		return nil, err
 	}
+	// Closure is delivered through the response channel by Close and
+	// failPending, which delete the pending entry before publishing. Selecting
+	// on c.closed here as well would race an already-buffered response against
+	// the close signal and could discard a completed reply. Waiting only on
+	// response/ctx makes a reply that has arrived win deterministically.
 	select {
 	case reply := <-response:
 		return reply.result, reply.err
 	case <-ctx.Done():
 		c.removePending(key)
 		return nil, ctx.Err()
-	case <-c.closed:
-		return nil, net.ErrClosed
 	}
 }
 
