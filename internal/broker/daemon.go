@@ -117,7 +117,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 		// Another launcher/daemon owns the lock; our bind failed the
 		// exclusivity race only if a broker is live. Otherwise serve.
 		if !errors.Is(err, ErrLockHeld) {
+			// Listen installs the endpoint with an atomic rename, so
+			// listener.Close only unlinks the temp path it bound. Remove the
+			// final endpoint explicitly to avoid leaking it on this path.
 			_ = listener.Close()
+			if isStaleOwnSocket(d.endpoint) {
+				_ = os.Remove(d.endpoint)
+			}
 			return err
 		}
 		d.lock = nil

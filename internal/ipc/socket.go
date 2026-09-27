@@ -75,14 +75,26 @@ func SocketPath(root string) (string, error) {
 }
 
 // socketEndpointState reports whether a Unix endpoint exists and whether it
-// has the metadata of a broker-owned endpoint. Foreign files and endpoints
-// with non-private permissions are never reused; SocketPath extends the hash
-// prefix instead. Existing private sockets remain stable for live daemons and
-// safe stale-endpoint cleanup.
+// has the metadata of a broker-owned endpoint. Foreign regular files and
+// endpoints with non-private permissions are never reused; SocketPath extends
+// the hash prefix instead. Existing private sockets remain stable for live
+// daemons and safe stale-endpoint cleanup.
 func socketEndpointState(path string) (occupied, reusable bool) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return !os.IsNotExist(err), false
 	}
-	return true, info.Mode().Perm() == 0o600 && (info.Mode().IsRegular() || info.Mode()&os.ModeSocket != 0)
+	if info.Mode()&os.ModeSocket != 0 {
+		// A Unix socket at the derived path is a broker endpoint. Binding is
+		// private and atomic, but a socket may still be observed during the
+		// bind with a non-0600 mode; treating any socket as reusable keeps
+		// concurrent derivations on the same endpoint instead of extending the
+		// hash prefix and diverging from the daemon. Foreign sockets are never
+		// reused blindly: the transport installs with rename-no-replace and
+		// socketMetadataSafe still refuses to unlink non-private entries.
+		return true, true
+	}
+	// Regular files and other entry types keep the strict private guard: a
+	// foreign non-0600 occupant extends the hash prefix (W-02).
+	return true, info.Mode().Perm() == 0o600
 }
