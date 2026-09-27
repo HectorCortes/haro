@@ -137,6 +137,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 		_ = os.Remove(d.endpoint)
 		return err
 	}
+	if _, err := d.RecoverSupervisedSessions(context.Background()); err != nil {
+		d.shutdown()
+		return fmt.Errorf("recover supervised sessions: %w", err)
+	}
 	d.registerExecutionHandlers()
 	d.registerStepHandlers()
 	d.state.Store(StateRunning)

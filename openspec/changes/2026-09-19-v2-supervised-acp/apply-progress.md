@@ -332,3 +332,70 @@ The U5a slice authored 1,124 source/test/task changed lines before this progress
 - [ ] 4.2–4.3 U6 — regression proof and final gates, including the existing ACP race defect.
 
 **Next recommended phase**: `apply` for U5b/4.1.
+
+## U5b — Restart fencing and guided orphan recovery
+
+**Task**: 4.1 is complete. 4.2–4.3 were not started.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply attempt.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Attempt binding**: `sha256:191cea557eda758b0dcf00cf9c266c033f5c2b1380c3b75e3f8ce0709c310c0c`
+**Slice boundary**: U5b only — broker restart fencing, negotiated identity-checked resume, persisted guided orphan actions, and uncertain provider recovery. 4.2–4.3 remain outside this slice.
+
+### Completed U5b Task
+
+- [x] 4.1 Restart fencing, negotiated identity-checked resume, guided orphan actions, and uncertain cancellation/provider death.
+
+### U5b Files
+
+- `internal/broker/recovery.go` — fences active managed sessions at daemon startup with a new broker lease, persists orphan guidance, validates bundle/attempt/transport/generation/token identity, and resumes only with negotiated idempotent proof plus a matching transport identity.
+- `internal/broker/recovery_test.go` — covers stale writes, lease replacement, actionable guidance, identity mismatch, unsafe negotiation, safe resume, and uncertain provider death while keeping the attempt non-terminal.
+- `internal/broker/daemon.go` — invokes managed-session recovery after opening the broker store and before serving requests.
+- `internal/broker/broker_e2e_test.go` — Linux process/SQLite restart scenario proves startup orphaning, persisted guidance, and stale supervised writes rejected after broker death.
+
+### RED Evidence Before U5b Production Change
+
+- Command: `systemd-run --user --scope -q -u haro-u5b-red-recovery -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker -run "TestRecovery" -count=1'`
+- Result: exit 1 with a compiling test suite and behavioral failures: each recovery scenario returned `supervised recovery is not implemented`; no compile failure was used as RED evidence.
+
+### GREEN Evidence After U5b Production Change
+
+- Focused command: `systemd-run --user --scope -q -u haro-u5b-green-recovery-focused-5 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker -run "TestRecovery" -count=1'` → exit 0; all recovery unit scenarios passed.
+- Runtime command: `systemd-run --user --scope -q -u haro-u5b-green-broker-e2e-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker -run "TestLinuxBrokerProcessE2EMatrix" -count=1'` → exit 0; the real Linux broker process/UDS matrix, including supervised restart recovery, passed.
+
+### U5b Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u5b-proof-broker -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker'` → exit 0; the complete broker package passed. `systemd-run --user --scope -q -u haro-u5b-proof-broker-race -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -race -count=1 ./internal/broker'` → exit 0; broker race tests passed. |
+| Runtime harness | `systemd-run --user --scope -q -u haro-u5b-green-broker-e2e-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker -run "TestLinuxBrokerProcessE2EMatrix" -count=1'` → exit 0; a compiled broker process reopened the SQLite store, fenced the seeded supervised session, persisted recovery guidance, and rejected an old-token write. |
+| Rollback boundary | Revert only `internal/broker/recovery.go`, `internal/broker/recovery_test.go`, the U5b additions in `internal/broker/broker_e2e_test.go`, the four-line startup hook in `internal/broker/daemon.go`, and the U5b task/progress entries. U1–U5a behavior, headless execution, adapter protocol, terminal/PTY, and store schema remain outside this boundary. |
+
+### U5b Whole-Tree Proof
+
+- `systemd-run --user --scope -q -u haro-u5b-final-broker -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 ./internal/broker'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u5b-final-broker-race -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -race -count=1 ./internal/broker'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u5b-final-build -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go build -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u5b-final-vet -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go vet -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u5b-final-all-tests -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./...'` → exit 0; all packages passed.
+- `systemd-run --user --scope -q -u haro-u5b-final-all-race -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -race -count=1 ./...'` → exit 0; all packages passed.
+
+### U5b Changed-Line Accounting
+
+The U5b slice authored exactly 918 changed lines: 459 lines in `internal/broker/recovery.go`, 294 lines in `internal/broker/recovery_test.go`, 92 test additions in `internal/broker/broker_e2e_test.go`, 4 startup-hook additions in `internal/broker/daemon.go`, 67 progress additions, and 2 task-checklist changed lines. This remains within the 1,500-line native attempt bound and the approved `size:exception` delivery path.
+
+### U5b Deviations and Risks
+
+- The startup hook is in `daemon.go` in addition to the design's recovery file plan because recovery must run before a restarted broker accepts work; no unrelated daemon lifecycle behavior changed.
+- Resume is an explicit adapter proof seam. Current adapters that do not negotiate prior-session loading remain unable to resume and stay orphaned; no authorization is replayed and no automatic supervisor is created.
+- No 4.2 regression slice or 4.3 final gate implementation was started.
+
+## Status at U5b checkpoint
+
+9/11 change tasks are checked off. U1, U2, U3, U4, U5a, and U5b are green; 4.2–4.3 remain pending.
+
+## Remaining Work at U5b checkpoint
+
+- [ ] 4.2 — final regression/guard proof, including the requested broader contract coverage.
+- [ ] 4.3 — final build/vet/race/vulnerability gate and archive readiness.
+
+**Next recommended phase**: `apply` for 4.2–4.3 only after orchestration approval.

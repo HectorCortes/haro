@@ -498,6 +498,47 @@ func TestLinuxBrokerProcessE2EMatrix(t *testing.T) {
 		_ = os.Remove(endpoint)
 	})
 
+	t.Run("F-06 supervised restart fences and guides orphan", func(t *testing.T) {
+		root := t.TempDir()
+		executionID, stepID, managedID, holder, token := seedLinuxSupervisedRecoveryState(t, root)
+		brokerCmd, endpoint := startLinuxBrokerProcess(t, ctx, bin, root)
+		client := newLinuxE2EClient(t, tr, endpoint)
+		defer client.Close()
+
+		checkStore, err := store.Open(ctx, filepath.Join(root, ".haro", "store.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		managed, err := checkStore.ManagedSessions().Get(ctx, managedID)
+		if err != nil {
+			_ = checkStore.Close()
+			t.Fatal(err)
+		}
+		if managed.State != store.ManagedSessionOrphaned {
+			_ = checkStore.Close()
+			t.Fatalf("managed session after restart=%+v, want orphaned", managed)
+		}
+		service := NewRecoveryService(checkStore, "test-guide")
+		guide, err := service.Guide(ctx, managedID)
+		if err != nil {
+			_ = checkStore.Close()
+			t.Fatal(err)
+		}
+		if guide.Status != "orphaned" || !hasRecoveryAction(guide.NextActions, RecoveryActionReopenStep) {
+			_ = checkStore.Close()
+			t.Fatalf("restart guide=%+v", guide)
+		}
+		stale := execution.NewFencedStore(checkStore, executionID, stepID, holder, token)
+		if err := stale.ManagedSessions().UpdateState(ctx, managedID, store.ManagedSessionCompleted, nil); !errors.Is(err, execution.ErrStaleLease) {
+			_ = checkStore.Close()
+			t.Fatalf("stale supervised write=%v, want ErrStaleLease", err)
+		}
+		if err := checkStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+		stopLinuxBrokerProcess(t, tr, endpoint, brokerCmd, syscall.SIGTERM, true)
+	})
+
 	t.Run("U-02 malformed and guarded frames", func(t *testing.T) {
 		root := t.TempDir()
 		workflowPath := writeLinuxE2EWorkflow(t, root, "guards", "echo guarded")
@@ -619,6 +660,57 @@ func writeLinuxE2EWorkflow(t *testing.T, root, name, command string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func seedLinuxSupervisedRecoveryState(t *testing.T, root string) (executionID, stepID, managedID, holder string, token int64) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, ".haro"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, filepath.Join(root, ".haro", "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	executionID, stepID, managedID, holder = "restart-execution", "supervised-step", "restart-managed", "broker-before-restart"
+	if err := s.Projects().Create(ctx, "restart-project", root); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Executions().Create(ctx, &store.Execution{ID: executionID, ProjectID: "restart-project", WorkflowSource: "recovery.yaml", Status: "running", WorkspaceMode: "shared", WorkspaceRoot: root, StartedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Steps().Create(ctx, &store.ExecutionStep{ExecutionID: executionID, StepID: stepID, Type: "agent", Status: "running", WorkspaceMode: "shared"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Generations().Create(ctx, &store.Generation{ID: "restart-generation", ExecutionID: executionID, StepID: stepID, Number: 2, CreatedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Attempts().Create(ctx, &store.Attempt{ID: "restart-attempt", ExecutionID: executionID, StepID: stepID, GenerationID: "restart-generation", Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	bundle := &store.Bundle{ID: "restart-bundle", ManifestSHA256: store.BundleManifestSHA256(nil)}
+	if err := s.Bundles().Put(ctx, bundle); err != nil {
+		t.Fatal(err)
+	}
+	token, err = s.Leases().Acquire(ctx, executionID, stepID, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := s.Leases().Get(ctx, executionID, stepID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ManagedSessions().Create(ctx, &store.ManagedSession{
+		ID: managedID, AttemptID: "restart-attempt", BundleID: bundle.ID, AdapterName: "fixture",
+		NativeSessionID: "native-restart", ProtocolVersion: 1, TransportExtra: `{}`,
+		State: store.ManagedSessionRunning, EndpointGeneration: 2, LeaseHolder: holder,
+		FencingToken: token, LeaseAcquiredAt: lease.AcquiredAt, LeaseExpiresAt: lease.ExpiresAt,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return executionID, stepID, managedID, holder, token
 }
 
 func startLinuxBrokerProcess(t *testing.T, ctx context.Context, bin, root string) (*exec.Cmd, string) {
