@@ -68,7 +68,24 @@ func TestClaudeContractSuiteFixture(t *testing.T) {
 		t.Fatalf("prompt must arrive on stdin, log: %q", logged)
 	}
 	if got := strings.Count(logged, "argv:"); got != 1 {
-		t.Fatalf("expected exactly 1 fixture invocation, got %d", got)
+		t.Fatalf("expected exactly 1 prompt fixture invocation, got %d", got)
+	}
+}
+
+func TestClaudeContractSuiteFixtureRejectsAmbientSecret(t *testing.T) {
+	secret := "HARO_CLAUDE_CONTRACT_SECRET"
+	t.Setenv(secret, "must-not-cross-adapter-boundary")
+	binary := writeClaudeEnvelopeFixture(t)
+	factory := func() adapter.Adapter {
+		return claude.NewAdapter(binary, nil, 30_000_000_000)
+	}
+	RunSuite(t, factory)
+	logData, err := os.ReadFile(filepath.Join(filepath.Dir(binary), "invocations.log"))
+	if err != nil {
+		t.Fatalf("fixture log: %v", err)
+	}
+	if strings.Contains(string(logData), "must-not-cross-adapter-boundary") {
+		t.Fatal("ambient secret crossed the Claude adapter boundary")
 	}
 }
 

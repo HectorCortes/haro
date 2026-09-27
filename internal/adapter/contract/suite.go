@@ -28,10 +28,14 @@ func RunSuite(t *testing.T, factory AdapterFactory) {
 		if err != nil {
 			t.Fatalf("Initialize: %v", err)
 		}
-		_ = neg
-		// second Initialize should be cached / idempotent (manager handles, but direct adapter should also handle)
-		// For direct adapter, allow re-initialize without error
-		_, _ = a.Initialize(ctx, core)
+		if neg.ProtocolVersion != core.ProtocolVersion {
+			t.Fatalf("negotiated protocol version = %d, want %d", neg.ProtocolVersion, core.ProtocolVersion)
+		}
+		// A direct adapter is part of the public boundary too: initialization is
+		// idempotent and must not create a second provider lifecycle.
+		if _, err := a.Initialize(ctx, core); err != nil {
+			t.Fatalf("second Initialize: %v", err)
+		}
 		sess, err := a.NewSession(ctx, adapter.SessionBundle{Instructions: "hello", WorkspaceRoot: "/tmp"}, &allowHost{})
 		if err != nil {
 			t.Fatalf("NewSession: %v", err)

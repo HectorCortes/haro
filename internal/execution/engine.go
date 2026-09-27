@@ -79,6 +79,15 @@ func (e *Engine) SetSupervisedTimeouts(timeouts SupervisedTimeouts) {
 	e.supervised.SetTimeouts(timeouts)
 }
 
+// SetSupervisedSessionHostFactory binds broker-owned permission resolution to
+// supervised sessions without making the execution package depend on broker.
+func (e *Engine) SetSupervisedSessionHostFactory(factory func(string) adapter.SessionHost) {
+	if e.supervised == nil {
+		e.supervised = NewSupervisedCoordinator(e)
+	}
+	e.supervised.SetSessionHostFactory(factory)
+}
+
 // SetWorktreeManager sets the worktree manager (for tests).
 func (e *Engine) SetWorktreeManager(m worktree.Manager) {
 	e.worktreeMgr = m

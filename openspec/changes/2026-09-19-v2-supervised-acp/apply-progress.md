@@ -399,3 +399,102 @@ The U5b slice authored exactly 918 changed lines: 459 lines in `internal/broker/
 - [ ] 4.3 — final build/vet/race/vulnerability gate and archive readiness.
 
 **Next recommended phase**: `apply` for 4.2–4.3 only after orchestration approval.
+
+## U6 — Supervised lifecycle regression and final gates
+
+**Tasks**: 4.2 and 4.3 are complete.
+**Mode**: Standard RED/GREEN discipline; strict TDD was not active for this apply slice.
+**Delivery**: `single-pr` with maintainer-approved `size:exception`; no commit, branch, push, or PR was created.
+**Attempt binding**: `sha256:bfe7bc7a37e152655376587f7dd400ae30320d4989e3014d3c6f80b78287b565`
+**Slice boundary**: U6 only — final supervised ACP lifecycle regression, preserved mode guards, CLI routing, contract coverage, and final build/test/security gates.
+
+### Completed U6 Tasks
+
+- [x] 4.2 Supervised ACP E2E/regression proof for bundle admission, readiness, interaction CAS, cancellation, persisted cursors, boundary validation, and retained headless/terminal guards.
+- [x] 4.3 Whole-tree build, vet, normal test, race, vulnerability, lint, and scope-guard verification.
+
+### U6 Files
+
+- `internal/cmd/execute.go` — routes declared supervised agent runs through the broker boundary while retaining the existing direct headless and feedback paths.
+- `internal/cmd/e2e_test.go` — proves the supervised CLI route reaches `step.run` through the broker seam and never downgrades incomplete supervised proof.
+- `internal/adapter/contract/suite.go` — makes direct contract initialization idempotency and negotiated protocol-version assertions explicit.
+- `internal/adapter/contract/claude_suite_test.go` — adds a pinned Claude fixture regression for ambient-secret exclusion.
+- `internal/broker/broker_e2e_test.go` — adds real Linux UDS broker/ACP subprocess coverage for ready return, approval idempotency, persisted admission and cursors, cancellation, malformed payloads, and preserved mode guards.
+- `internal/broker/daemon.go` — binds broker-owned permission resolution to supervised sessions without importing broker into execution.
+- `internal/execution/engine.go` — exposes the broker session-host factory seam.
+- `internal/execution/supervised.go` — uses the injected broker host for permission interactions and remains fail-closed without one.
+- `openspec/changes/2026-09-19-v2-supervised-acp/tasks.md` — checks off only tasks 4.2 and 4.3.
+- `openspec/changes/2026-09-19-v2-supervised-acp/apply-progress.md` — appends this cumulative U6 record without removing U1–U5b evidence.
+
+### RED Evidence Before U6 Production Changes
+
+- `systemd-run --user --scope -q -u haro-u6-red-supervised-1 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./internal/broker -run TestLinuxBrokerSupervisedLifecycleE2E -v'` → exit 1 with a compiling test package and behavioral failures: the supervised ACP permission request was fail-closed before broker interaction persistence, and immediate cancellation did not yet prove the managed cancelled state. No compile failure was used as RED evidence.
+- `systemd-run --user --scope -q -u haro-u6-red-cli-boundary -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./internal/cmd -run TestE2ESupervisedStepRunUsesBrokerBoundary -v'` → exit 1 with a compiling test package and the behavioral error `supervised proof missing: adapter manager is not configured`; the CLI was still bypassing the broker for supervised agents.
+
+### GREEN Evidence After U6 Production Changes
+
+- `systemd-run --user --scope -q -u haro-u6-green-regressions-4 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./internal/cmd ./internal/broker -run "TestAgentStepRunUsesDirectEngineWithoutRunnerOverride|TestE2ESupervisedStepRunUsesBrokerBoundary|TestLinuxBrokerProcessE2EMatrix|TestLinuxBrokerSupervisedLifecycleE2E" -v'` → exit 0; command routing, broker process matrix, malformed/guarded frames, restart fencing, supervised ready/approval/cancellation, and preserved headless behavior passed.
+- `systemd-run --user --scope -q -u haro-u6-green-focused-3 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./internal/broker ./internal/execution ./internal/cmd ./internal/adapter/contract -run "TestLinuxBrokerSupervisedLifecycleE2E|TestSupervisedAgentStepFailsClosed|TestTerminalAgentStepRegressionStoreSeeded|TestE2EAgentModeGuardDoesNotDowngrade|TestContractSuite|TestClaudeContractSuiteFixture" -v'` → exit 0; all selected lifecycle, guard, CLI, and contract tests passed.
+
+### U6 Work Unit Evidence
+
+| Evidence | Exact result |
+|---|---|
+| Focused test command | `systemd-run --user --scope -q -u haro-u6-green-regressions-4 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./internal/cmd ./internal/broker -run "TestAgentStepRunUsesDirectEngineWithoutRunnerOverride|TestE2ESupervisedStepRunUsesBrokerBoundary|TestLinuxBrokerProcessE2EMatrix|TestLinuxBrokerSupervisedLifecycleE2E" -v'` → exit 0; all selected command and broker subtests passed. |
+| Runtime harness | `TestLinuxBrokerSupervisedLifecycleE2E` built one real broker binary, started real Linux UDS broker processes, launched a direct stdio ACP shell fixture, observed ready-before-completion, persisted/approved one permission interaction, verified duplicate approval had one provider response, exercised `session/cancel`, and inspected SQLite state/output. Exit 0. No PTY or `terminal/*` ACP method was started. |
+| Rollback boundary | Revert only U6 changes in `internal/cmd/{execute.go,e2e_test.go}`, `internal/adapter/contract/{suite.go,claude_suite_test.go}`, `internal/broker/{daemon.go,broker_e2e_test.go}`, `internal/execution/{engine.go,supervised.go}`, and the U6 additions/checklist changes in the two OpenSpec artifacts. U1–U5b behavior and normative documents remain outside this boundary. |
+
+### U6 Criterion Coverage
+
+| Criterion | Evidence | Result |
+|---|---|---|
+| `v2-no-regresion/F-08` | `TestLinuxBrokerSupervisedLifecycleE2E/ready_approval_persistence_and_idempotency` verifies an admitted bundle has matching bundle/manifest receipt identities and frozen entries before the ACP lifecycle settles; U3 bundle tests retain drift/escape rejection. | PASS |
+| `v2-no-regresion/F-09` | The same E2E verifies ready return, managed identity/fencing, persisted interaction/output/completion events, one provider permission response for two approvals, and confirmed cancellation; existing headless and terminal regression tests remain green. | PASS |
+| `v2-ipc/F-03` | Valid declared supervised workflow returns from broker `step.run` before provider completion; command-step `mode: supervised` and `mode: terminal` requests return `<mode> mode not supported` with zero attempts. | PASS |
+| `v2-ipc/F-05` | Real ACP `session/request_permission` creates a persisted interaction; `step.approve` with the same idempotency key twice produces one provider response and one interaction event. | PASS |
+| `v2-ipc/F-06` | Real ACP cancellation reaches `session/cancel`; the attempt persists `cancelled`, the managed session persists `cancelled`, and the step becomes failed without a fabricated completion. | PASS |
+| `v2-ipc/U-01` | E2E `step.events` reads only committed interaction/output/completion events and asserts strictly increasing cursors; retained output is read through path-free `step.output`. | PASS |
+| `v2-ipc/U-02` | Duplicate approval is idempotent; conflicting/unknown approval cases remain covered by the existing CAS suite, and no second provider response is observed. | PASS |
+| `v2-ipc/U-04` | Linux broker E2E sends malformed framing and an unknown `step.run` field; the connection remains usable and the unknown field returns JSON-RPC invalid-params without creating an attempt. ACP framing/capability tests remain green. | PASS |
+
+### Guard Decision
+
+- Removed: the CLI routing bypass that sent a declared `mode: supervised` agent directly into the execution engine. Normal supervised `step run` now reaches the broker-owned readiness, fencing, and permission path; headless agent and feedback paths retain their established behavior.
+- Kept: the `step.run` unsupported-mode guard for a request that asks for `supervised` on a non-agent step, the `terminal` rejection, the headless-downgrade rejection, and all incomplete supervised-proof failures. These guards are required by `v2-ipc/F-03` and `v2-no-regresion/F-09`: only a fully admitted, initialized, ready `acp-generic` agent may enter the supervised path; incomplete proof must fail closed without an attempt or fallback.
+- Added only the broker-to-execution session-host seam required for `step.approve` to resolve a real ACP permission request. Without that seam, the existing fail-closed host correctly rejected provider permission but could not satisfy `v2-ipc/F-05`.
+
+### U6 Final Gate Evidence
+
+- `systemd-run --user --scope -q -u haro-u6-proof-test-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -count=1 ./...'` → exit 0; every package passed.
+- `systemd-run --user --scope -q -u haro-u6-proof-race-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go test -p=1 -race -count=1 ./...'` → exit 0; every package passed under the race detector.
+- `systemd-run --user --scope -q -u haro-u6-proof-build-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go build -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u6-proof-vet-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && go vet -p=1 ./...'` → exit 0.
+- `systemd-run --user --scope -q -u haro-u6-proof-govulncheck-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && govulncheck ./...'` → exit 0; `No vulnerabilities found.`
+- `systemd-run --user --scope -q -u haro-u6-proof-lint-2 -p MemoryMax=2560M -- bash -lc 'cd /home/dev/repos/personal/haro && golangci-lint run'` → exit 1 with 23 findings: 17 errcheck, 1 govet, 4 staticcheck, and 1 unused. The reported paths are pre-existing U1–U5b debt; no U6-added line is reported. Lint is non-blocking for this slice.
+
+### U6 Scope Guard Evidence
+
+- `terminal/` search under `internal/**/*.go` returned no ACP terminal method implementation; the only matches are existing unsupported `Terminal` comments in the OpenCode and Claude adapter packages. No PTY or terminal production file was modified.
+- Provider-boundary search found no `anthropic` or `api_key` implementation literal outside the existing redaction comment/test evidence; provider implementation literals remain in adapter packages and existing fixture/test data. The U6 changes add only the generic `acp-generic` boundary and do not add provider-specific core literals.
+- No files under `deltas-acceptance.md`, `docs/v2/**`, `proposal.md`, `design.md`, or `specs/**/spec.md` were modified.
+
+### U6 Changed-Line Accounting
+
+The U6 slice is below the 1,600-line bound: `git diff --numstat` reports exactly 594 changed lines (581 additions and 13 deletions), including the U6 source/test changes, two task checklist delta lines, and this appended cumulative progress record. Prior U1–U5b artifact content is preserved and is not recounted as newly authored U6 work.
+
+### U6 Deviations and Risks
+
+- The task wording says to remove a supervised guard, while the normative IPC and no-regression scenarios require rejecting incomplete supervised requests and terminal requests. The implementation therefore removed only the CLI direct-path bypass and deliberately kept the fail-closed mode/proof guards. This interpretation is covered by the E2E matrix and the existing execution guard tests.
+- The task artifact states a 21-finding lint baseline; the final command observed 23 findings. The additional count is pre-existing in the current tree and no reported finding is on a U6-added line. Lint remains non-blocking as directed.
+- The broker E2E fixture is a deterministic executable shell ACP harness, not an installed provider binary; it proves the public process/protocol/store boundary without credentials or PTY dependence.
+
+## Status at U6 checkpoint
+
+11/11 change tasks are checked off. U1, U2, U3, U4, U5a, U5b, and U6 are green for their assigned evidence; final gates are green except the explicitly non-blocking pre-existing lint debt.
+
+## Remaining Work at U6 checkpoint
+
+- [ ] `sdd-verify` — verify the complete change against all specifications and acceptance traceability.
+- [ ] `sdd-archive` — archive after verification approval.
+
+**Next recommended phase**: `sdd-verify`.

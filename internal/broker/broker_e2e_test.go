@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -589,6 +590,15 @@ func TestLinuxBrokerProcessE2EMatrix(t *testing.T) {
 		client := newLinuxE2EClient(t, tr, endpoint)
 		defer client.Close()
 		executionID := startLinuxExecution(t, ctx, client, workflowPath)
+		_, err := client.Call(ctx, "step.run", map[string]any{
+			"execution_id": executionID,
+			"step_id":      "s1",
+			"unexpected":   true,
+		})
+		var unknownField *ipc.RemoteError
+		if !errors.As(err, &unknownField) || unknownField.Code != jsonrpc.InvalidParamsCode || !strings.Contains(unknownField.Message, "unknown field") {
+			t.Fatalf("unknown step.run field error = %v, want stable invalid-params rejection", err)
+		}
 		for _, mode := range []string{"supervised", "terminal"} {
 			_, err := client.Call(ctx, "step.run", map[string]string{"execution_id": executionID, "step_id": "s1", "mode": mode})
 			var remote *ipc.RemoteError
@@ -611,6 +621,283 @@ func TestLinuxBrokerProcessE2EMatrix(t *testing.T) {
 		}
 		stopLinuxBrokerProcess(t, tr, endpoint, brokerCmd, syscall.SIGTERM, true)
 	})
+}
+
+func TestLinuxBrokerSupervisedLifecycleE2E(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Unix-domain socket E2E is Linux-only")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	bin := buildLinuxBrokerBinary(t, ctx)
+	tr := ipc.DefaultTransport()
+
+	t.Run("ready approval persistence and idempotency", func(t *testing.T) {
+		root := t.TempDir()
+		fixture, logPath := writeLinuxSupervisedACPFixture(t, "approval")
+		workflowPath := writeLinuxSupervisedWorkflow(t, root, fixture, "approval")
+		brokerCmd, endpoint := startLinuxBrokerProcess(t, ctx, bin, root)
+		client := newLinuxE2EClient(t, tr, endpoint)
+		defer client.Close()
+
+		executionID := startLinuxExecution(t, ctx, client, workflowPath)
+		started := time.Now()
+		raw, err := client.Call(ctx, "step.run", map[string]string{"execution_id": executionID, "step_id": "s1"})
+		if err != nil {
+			t.Fatalf("ready supervised step.run: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("ready supervised step.run waited for provider completion: %s", elapsed)
+		}
+		var runResult struct {
+			AttemptID string `json:"attempt_id"`
+			Cursor    int    `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(raw, &runResult); err != nil || runResult.AttemptID == "" || runResult.Cursor != 0 {
+			t.Fatalf("step.run result = %s, err=%v", raw, err)
+		}
+
+		interactionID := waitForLinuxInteraction(t, ctx, client, executionID)
+		approve := func(decision string) {
+			t.Helper()
+			_, approveErr := client.Call(ctx, "step.approve", map[string]string{
+				"execution_id":    executionID,
+				"step_id":         "s1",
+				"interaction_id":  interactionID,
+				"decision":        decision,
+				"idempotency_key": interactionID,
+			})
+			if approveErr != nil {
+				t.Fatalf("step.approve %q: %v", decision, approveErr)
+			}
+		}
+		approve("allow")
+		approve("allow")
+		waitForLinuxStepStatus(t, ctx, client, executionID, "completed")
+
+		events := getLinuxStepEvents(t, ctx, client, executionID, 0)
+		if len(events.Events) < 3 || events.NextCursor < 3 {
+			t.Fatalf("supervised events = %+v, want interaction, output, and completion", events)
+		}
+		lastCursor := -1
+		interactionEvents := 0
+		for _, rawEvent := range events.Events {
+			var event struct {
+				Cursor    int    `json:"cursor"`
+				EventType string `json:"event_type"`
+			}
+			if err := json.Unmarshal(rawEvent, &event); err != nil {
+				t.Fatalf("event %s: %v", rawEvent, err)
+			}
+			if event.Cursor <= lastCursor {
+				t.Fatalf("event cursors are not monotonic: previous=%d current=%d", lastCursor, event.Cursor)
+			}
+			lastCursor = event.Cursor
+			if event.EventType == "interaction_required" {
+				interactionEvents++
+			}
+		}
+		if interactionEvents != 1 {
+			t.Fatalf("interaction event count = %d, want one", interactionEvents)
+		}
+
+		storeHandle, err := store.Open(ctx, filepath.Join(root, ".haro", "store.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = storeHandle.Close() }()
+		completed, err := storeHandle.ManagedSessions().ListByState(ctx, store.ManagedSessionCompleted)
+		if err != nil || len(completed) != 1 {
+			t.Fatalf("completed managed sessions = %d, err=%v", len(completed), err)
+		}
+		managed := completed[0]
+		if managed.AttemptID != runResult.AttemptID || managed.NativeSessionID == "" || managed.FencingToken <= 0 {
+			t.Fatalf("managed session identity = %+v", managed)
+		}
+		bundle, err := storeHandle.Bundles().Get(ctx, managed.BundleID)
+		if err != nil {
+			t.Fatalf("admitted bundle: %v", err)
+		}
+		if bundle.Admission == nil || bundle.Admission.BundleID != bundle.ID || bundle.Admission.ManifestSHA256 != bundle.ManifestSHA256 || len(bundle.Entries) == 0 {
+			t.Fatalf("bundle admission = %+v, bundle = %+v", bundle.Admission, bundle)
+		}
+		outputRaw, err := client.Call(ctx, "step.output", map[string]any{"execution_id": executionID, "step_id": "s1", "tail": 10})
+		if err != nil || strings.Contains(string(outputRaw), "/secret/") {
+			t.Fatalf("path-free retained output raw=%s err=%v", outputRaw, err)
+		}
+		logData, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(logData), `"id":50`); got != 1 {
+			t.Fatalf("provider permission response count = %d, want one", got)
+		}
+		stopLinuxBrokerProcess(t, tr, endpoint, brokerCmd, syscall.SIGTERM, true)
+	})
+
+	t.Run("confirmed cancellation invalidates the supervised attempt", func(t *testing.T) {
+		root := t.TempDir()
+		fixture, logPath := writeLinuxSupervisedACPFixture(t, "cancel")
+		workflowPath := writeLinuxSupervisedWorkflow(t, root, fixture, "cancel")
+		brokerCmd, endpoint := startLinuxBrokerProcess(t, ctx, bin, root)
+		client := newLinuxE2EClient(t, tr, endpoint)
+		defer client.Close()
+		executionID := startLinuxExecution(t, ctx, client, workflowPath)
+		if _, err := client.Call(ctx, "step.run", map[string]string{"execution_id": executionID, "step_id": "s1"}); err != nil {
+			t.Fatalf("supervised step.run before cancel: %v", err)
+		}
+		waitForLinuxManagedState(t, ctx, root, store.ManagedSessionRunning)
+		waitForLinuxProviderLog(t, ctx, logPath, `"method":"session/prompt"`)
+		if _, err := client.Call(ctx, "step.cancel", map[string]string{"execution_id": executionID, "step_id": "s1"}); err != nil {
+			t.Fatalf("step.cancel: %v", err)
+		}
+		waitForLinuxStepStatus(t, ctx, client, executionID, "failed")
+		storeHandle, err := store.Open(ctx, filepath.Join(root, ".haro", "store.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancelled, err := storeHandle.ManagedSessions().ListByState(ctx, store.ManagedSessionCancelled)
+		if err != nil || len(cancelled) != 1 {
+			for _, state := range []string{store.ManagedSessionStarting, store.ManagedSessionReady, store.ManagedSessionRunning, store.ManagedSessionCancelling, store.ManagedSessionCompleted, store.ManagedSessionFailed, store.ManagedSessionOrphaned} {
+				rows, listErr := storeHandle.ManagedSessions().ListByState(ctx, state)
+				t.Logf("managed state %q rows=%+v err=%v", state, rows, listErr)
+			}
+			_ = storeHandle.Close()
+			t.Fatalf("cancelled managed sessions = %d, err=%v", len(cancelled), err)
+		}
+		attempt, err := storeHandle.Attempts().Get(ctx, cancelled[0].AttemptID)
+		_ = storeHandle.Close()
+		if err != nil || attempt.Status != "cancelled" {
+			t.Fatalf("cancelled attempt = %+v, err=%v", attempt, err)
+		}
+		logData, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(logData), `"method":"session/cancel"`) {
+			t.Fatalf("provider did not receive session/cancel: %s", logData)
+		}
+		stopLinuxBrokerProcess(t, tr, endpoint, brokerCmd, syscall.SIGTERM, true)
+	})
+}
+
+func waitForLinuxInteraction(t *testing.T, ctx context.Context, client *ipc.Client, executionID string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		events := getLinuxStepEvents(t, ctx, client, executionID, 0)
+		for _, rawEvent := range events.Events {
+			var event struct {
+				EventType string `json:"event_type"`
+				Payload   string `json:"payload"`
+			}
+			if err := json.Unmarshal(rawEvent, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.EventType != "interaction_required" {
+				continue
+			}
+			var payload struct {
+				InteractionID string `json:"interaction_id"`
+			}
+			if err := json.Unmarshal([]byte(event.Payload), &payload); err != nil || payload.InteractionID == "" {
+				t.Fatalf("interaction payload = %q, err=%v", event.Payload, err)
+			}
+			return payload.InteractionID
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("supervised permission interaction did not become visible")
+	return ""
+}
+
+func waitForLinuxManagedState(t *testing.T, ctx context.Context, root, state string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := store.Open(ctx, filepath.Join(root, ".haro", "store.db"))
+		if err == nil {
+			managed, listErr := s.ManagedSessions().ListByState(ctx, state)
+			_ = s.Close()
+			if listErr == nil && len(managed) > 0 {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("managed session did not reach %q", state)
+}
+
+func waitForLinuxProviderLog(t *testing.T, ctx context.Context, logPath, needle string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(logPath)
+		if err == nil && strings.Contains(string(data), needle) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("provider log did not contain %q", needle)
+}
+
+func writeLinuxSupervisedWorkflow(t *testing.T, root, fixture, name string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, ".haro", "workflows", name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("version: 2\nharnesses:\n  acp-generic:\n    executable: %q\n    argv: [supervised-fixture]\n    env:\n      HARO_MODE: %q\n      HARO_LOG: %q\n    timeout_seconds: 5\n", fixture, name, filepath.Join(filepath.Dir(fixture), "provider.log"))
+	if err := os.WriteFile(filepath.Join(root, ".haro", "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workflow := fmt.Sprintf("version: 2\nname: %s\nworkspace:\n  mode: shared\nsteps:\n  - id: s1\n    type: agent\n    harness: [acp-generic]\n    instructions: supervised lifecycle\n    mode: supervised\n", name)
+	path := filepath.Join(root, ".haro", "workflows", name, "workflow.yaml")
+	if err := os.WriteFile(path, []byte(workflow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeLinuxSupervisedACPFixture(t *testing.T, mode string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "supervised-fixture.sh")
+	logPath := filepath.Join(dir, "provider.log")
+	script := `#!/bin/sh
+log="${HARO_LOG:?}"
+read_frame() {
+  length=""
+  while IFS= read -r line; do
+    line=${line%%"$(printf '\r')"}
+    [ -z "$line" ] && break
+    case "$line" in Content-Length:*) length=${line##Content-Length: } ;; esac
+  done
+  body=$(dd bs=1 count="$length" 2>/dev/null)
+  printf '%s\n' "$body" >> "$log"
+}
+send() { body=$1; printf 'Content-Length: %s\r\n\r\n%s' "${#body}" "$body"; }
+read_frame
+send '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"permission":true}}}'
+read_frame
+send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"supervised-e2e"}}'
+read_frame
+if [ "$HARO_MODE" = "approval" ]; then
+  send '{"jsonrpc":"2.0","id":50,"method":"session/request_permission","params":{"sessionId":"supervised-e2e","kind":"write","description":"write /secret/path","options":["allow","deny"]}}'
+  read_frame
+  send '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"supervised-e2e","cursor":1,"delta":{"type":"output","text":"safe output"}}}'
+  send '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"supervised-e2e","cursor":2,"delta":{"type":"completed"}}}'
+  send '{"jsonrpc":"2.0","id":3,"result":{}}'
+else
+  send '{"jsonrpc":"2.0","id":3,"result":{}}'
+  read_frame
+  send '{"jsonrpc":"2.0","id":4,"result":{}}'
+fi
+sleep 30
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path, logPath
 }
 
 type linuxExecutionStatus struct {

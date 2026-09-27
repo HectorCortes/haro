@@ -45,8 +45,8 @@ Chained PRs recommended: No
 ## Phase 4
 
 - [x] 4.1 RED→GREEN `internal/broker/{recovery.go,recovery_test.go,broker_e2e_test.go}`: restart fencing, negotiated identity-checked resume, guided orphan actions, uncertain cancel/death (`v2-broker/F-06,F-07`; `v2-supervised-acp` recovery; `go test ./internal/broker`).
-- [ ] 4.2 RED→GREEN `internal/cmd/{execute.go,e2e_test.go}`, `internal/adapter/contract/{suite_test.go,claude_suite_test.go}`, `internal/broker/broker_e2e_test.go`: prove F-08/F-09 and IPC F-03/F-05/F-06/U-01/U-02/U-04, preserve guards; remove supervised guard (`go test ./... -race`).
-- [ ] 4.3 Gate (`v2-supervised-acp/*`): require `go build ./...`, `go vet ./...`, `go test ./... -race`, and `govulncheck ./...`; lint is non-blocking pre-existing debt (21 findings: 16 errcheck, 1 govet, 3 staticcheck, 1 unused); preserve `terminal/*`/PTY exclusion and no provider literals in core.
+- [x] 4.2 RED→GREEN `internal/cmd/{execute.go,e2e_test.go}`, `internal/adapter/contract/{suite_test.go,claude_suite_test.go}`, `internal/broker/broker_e2e_test.go`: prove F-08/F-09 and IPC F-03/F-05/F-06/U-01/U-02/U-04, preserve guards; remove supervised guard (`go test ./... -race`).
+- [x] 4.3 Gate (`v2-supervised-acp/*`): require `go build ./...`, `go vet ./...`, `go test ./... -race`, and `govulncheck ./...`; lint is non-blocking pre-existing debt (21 findings: 16 errcheck, 1 govet, 3 staticcheck, 1 unused); preserve `terminal/*`/PTY exclusion and no provider literals in core.
 
 ## Work-Unit Commit Plan
 

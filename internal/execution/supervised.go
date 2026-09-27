@@ -51,10 +51,22 @@ type supervisedRun struct {
 // attempt. It is kept beside the existing asynchronous command path so a
 // supervised attempt cannot silently enter the headless fallback loop.
 type SupervisedCoordinator struct {
-	engine   *Engine
-	mu       sync.Mutex
-	runs     map[string]*supervisedRun
-	timeouts SupervisedTimeouts
+	engine      *Engine
+	mu          sync.Mutex
+	runs        map[string]*supervisedRun
+	timeouts    SupervisedTimeouts
+	hostFactory func(attemptID string) adapter.SessionHost
+}
+
+// SetSessionHostFactory installs the broker-owned reverse permission channel.
+// The coordinator keeps a fail-closed local host until a broker supplies one.
+func (c *SupervisedCoordinator) SetSessionHostFactory(factory func(attemptID string) adapter.SessionHost) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.hostFactory = factory
+	c.mu.Unlock()
 }
 
 // NewSupervisedCoordinator creates a coordinator for an engine. A nil engine
@@ -257,7 +269,17 @@ func (c *SupervisedCoordinator) Start(ctx context.Context, executionID, stepID s
 	for _, required := range requires {
 		bundleForSession.Requires[required] = required
 	}
-	session, err := e.adapterMgr.NewSession(ctx, harness, bundleForSession, &supervisedSessionHost{})
+	c.mu.Lock()
+	hostFactory := c.hostFactory
+	c.mu.Unlock()
+	var host adapter.SessionHost = &supervisedSessionHost{}
+	if hostFactory != nil {
+		host = hostFactory(attempt.ID)
+		if host == nil {
+			return nil, c.failStart(ctx, attempt, managed, "supervised permission host is unavailable")
+		}
+	}
+	session, err := e.adapterMgr.NewSession(ctx, harness, bundleForSession, host)
 	if err != nil {
 		return nil, c.failStart(ctx, attempt, managed, "session start failed: "+err.Error())
 	}

@@ -56,6 +56,34 @@ func isAgentStep(ctx context.Context, cwd, executionID, stepID string) bool {
 	return err == nil && step.Type == "agent"
 }
 
+func isSupervisedStep(ctx context.Context, cwd, executionID, stepID string) bool {
+	dbPath := filepath.Join(cwd, ".haro", "store.db")
+	s, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = s.Close() }()
+	exec, err := s.Executions().Get(ctx, executionID)
+	if err != nil || exec.WorkflowSource == "" {
+		return false
+	}
+	file, err := os.Open(exec.WorkflowSource)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	wf, err := workflow.Parse(file)
+	if err != nil {
+		return false
+	}
+	for _, step := range wf.Steps {
+		if step.ID == stepID {
+			return step.Type == "agent" && step.Mode == "supervised"
+		}
+	}
+	return false
+}
+
 // injectAdapterManager loads the project harness configuration and builds
 // one CLI-scoped adapter manager (probe + initialize each usable harness
 // once) for the engine. It is wired at the agent-capable sites: run, step
@@ -535,7 +563,11 @@ func handleStepRun(ctx context.Context, args []string, cwd string, out io.Writer
 	if fs.NArg() != 0 {
 		return writeErr(fmt.Sprintf("unexpected_argument %q", strings.Join(fs.Args(), " ")), "unexpected_argument")
 	}
-	if runnerOverride == nil && feedback == "" && !isAgentStep(ctx, cwd, execID, stepID) {
+	// Supervised step.run calls must use the broker boundary for readiness,
+	// broker-owned fencing, and permission resolution. Existing headless agent
+	// calls retain their direct engine path; feedback also remains direct because
+	// the broker RPC does not carry the reconstruction payload yet.
+	if runnerOverride == nil && feedback == "" && (isSupervisedStep(ctx, cwd, execID, stepID) || !isAgentStep(ctx, cwd, execID, stepID)) {
 		return handleBrokerStepRun(ctx, execID, stepID, cwd, out, writeErr, jsonOut)
 	}
 	dbPath := filepath.Join(cwd, ".haro", "store.db")

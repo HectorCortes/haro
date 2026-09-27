@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HectorCortes/haro/internal/adapter"
 	"github.com/HectorCortes/haro/internal/adapter/factory"
 	"github.com/HectorCortes/haro/internal/execution"
 	"github.com/HectorCortes/haro/internal/ipc"
@@ -222,6 +223,9 @@ func (d *Daemon) openStore() error {
 		}
 		eng.SetAdapterManager(mgr)
 	}
+	eng.SetSupervisedSessionHostFactory(func(attemptID string) adapter.SessionHost {
+		return NewBrokerSessionHostWithHub(s, d.sessions, d.hub, attemptID)
+	})
 	d.engine = eng
 	d.runtime = NewRuntime(s, d.hub)
 	return nil

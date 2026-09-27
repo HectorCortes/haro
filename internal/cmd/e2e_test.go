@@ -325,3 +325,97 @@ steps:
 		}
 	}
 }
+
+func TestE2EAgentModeGuardDoesNotDowngrade(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if code := Execute(ctx, []string{"init"}, root, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Fatal("init")
+	}
+	wfDir := filepath.Join(root, ".haro", "workflows", "guard")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wfYAML := `version: 2
+name: guard
+steps:
+  - id: supervised
+    type: agent
+    harness: [opencode]
+    instructions: do not downgrade
+    mode: supervised
+`
+	if err := os.WriteFile(filepath.Join(wfDir, "workflow.yaml"), []byte(wfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	SetRunnerForTest(&execution.FakeRunner{})
+	defer ClearRunnerForTest()
+	var out bytes.Buffer
+	if code := Execute(ctx, []string{"run", "guard", "--json"}, root, &out, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("run code = %d, out=%q", code, out.String())
+	}
+	var runResult map[string]string
+	if err := json.Unmarshal(out.Bytes(), &runResult); err != nil {
+		t.Fatalf("run result: %v", err)
+	}
+	// The CLI test seam uses a deliberately absent ACP proof. The declared
+	// supervised mode must not silently enter the headless path.
+	out.Reset()
+	if code := Execute(ctx, []string{"step", "run", runResult["execution_id"], "supervised"}, root, &out, &bytes.Buffer{}); code == 0 {
+		t.Fatal("incomplete supervised proof unexpectedly succeeded")
+	}
+	if !strings.Contains(out.String(), "supervised") {
+		t.Fatalf("guard response lacks supervised reason: %q", out.String())
+	}
+}
+
+func TestE2ESupervisedStepRunUsesBrokerBoundary(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if code := Execute(ctx, []string{"init"}, root, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Fatal("init")
+	}
+	wfDir := filepath.Join(root, ".haro", "workflows", "supervised")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wfYAML := `version: 2
+name: supervised
+steps:
+  - id: agent
+    type: agent
+    harness: [acp-generic]
+    instructions: use the broker
+    mode: supervised
+`
+	if err := os.WriteFile(filepath.Join(wfDir, "workflow.yaml"), []byte(wfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	SetRunnerForTest(&execution.FakeRunner{})
+	out := &bytes.Buffer{}
+	if code := Execute(ctx, []string{"run", "supervised", "--json"}, root, out, &bytes.Buffer{}); code != 0 {
+		ClearRunnerForTest()
+		t.Fatalf("run code = %d, out=%q", code, out.String())
+	}
+	var runResult map[string]string
+	if err := json.Unmarshal(out.Bytes(), &runResult); err != nil {
+		ClearRunnerForTest()
+		t.Fatalf("run result: %v", err)
+	}
+	ClearRunnerForTest()
+
+	oldBrokerCall := brokerCall
+	defer func() { brokerCall = oldBrokerCall }()
+	var method string
+	brokerCall = func(_ context.Context, _ string, calledMethod string, _ any) (json.RawMessage, error) {
+		method = calledMethod
+		return json.RawMessage(`{"attempt_id":"broker-attempt","next_cursor":0}`), nil
+	}
+	out.Reset()
+	if code := Execute(ctx, []string{"step", "run", runResult["execution_id"], "agent", "--json"}, root, out, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("step run code = %d, out=%q", code, out.String())
+	}
+	if method != "step.run" || !strings.Contains(out.String(), "broker-attempt") {
+		t.Fatalf("supervised step route method=%q output=%q, want broker step.run", method, out.String())
+	}
+}
