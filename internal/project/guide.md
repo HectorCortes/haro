@@ -1,0 +1,48 @@
+# Driving Haro
+
+You are the orchestrator: you talk to the user and decide. Haro runs the steps, records them and keeps the work safe. Every command prints JSON; a failure prints `{"error": {"code", "message"}}` and exits with 1. The `next` field suggests the commands that make sense now.
+
+## Start
+
+    haro workflows list
+    haro workflows describe <workflow>
+    haro run <workflow> --task "<what the user asked for>"
+
+Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
+
+## Each step
+
+    haro step run <execution> <step> --detach
+    haro step wait <execution> <step> --timeout 300
+
+Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
+
+- `awaiting_close`: the agent reported success in its `result` (`outcome`, `summary`, `findings`). That is its own account: read it, and check the work when it matters. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
+- `completed`: command steps close themselves.
+- `failed`: read `reason` and `message`. For `permission_denied`, ask the user before changing any permission.
+  - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
+  - `invalid_result`: the agent did not leave a valid result. Run the step again.
+
+If a run answers `unclosed_changes`, another unfinished step left uncommitted files. Look at them in the worktree: if they belong in the result, repeat with `--accept-changes`.
+
+If the execution ends with a warning that the worktree was kept, tell the user what it still holds.
+
+Choose another agent or model for one run with `--harness`, `--model` and `--effort`.
+
+## Change course
+
+    haro step reopen <execution> <step> --feedback "<text>" --cascade
+    haro step skip <execution> <step> --reason "<text>"
+    haro step cancel <execution> <step>
+    haro cancel <execution>
+    haro resume <execution>
+
+For long texts use `--task-file`, `--feedback-file` or `-` to read standard input.
+
+## Finish
+
+    haro status <execution>
+    haro step output <execution> <step>
+    haro report <execution>
+
+The result is in the execution's branch. Haro never merges or pushes: that is the user's decision.

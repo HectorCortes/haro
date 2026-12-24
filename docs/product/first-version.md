@@ -1,0 +1,81 @@
+# Haro first version: product definition
+
+> Status: approved by the project owner on 2026-12-24.
+> This document defines what the first version does. It does not define how it is built.
+
+## Promise
+
+A user asks their agent to take a task through design, implementation and verification. Haro runs each step with the chosen agent CLI and leaves the result on a branch, with evidence of every step.
+
+## Roles
+
+- **User**: states the task and decides whether to integrate the result.
+- **Orchestrator agent**: reads the user's request, drives the workflow and decides when agent work is done, repeated, reopened or skipped.
+- **Haro**: validates, runs, records and protects the work. It never interprets the user's prompt.
+- **Agent CLI**: does the work of an agent step.
+
+## Included
+
+1. Prepare a project, and list and describe its workflows.
+2. Command steps and agent steps, with dependencies and artifacts.
+3. OpenCode or Claude Code, and the model, chosen per step. Both can be changed when running a step, and a step can declare ordered alternatives to use if one fails.
+4. Complete context for the agent: instructions, skills, previous artifacts and feedback. The agent receives the contents, not only file paths.
+5. One worktree and one branch per execution, with a configurable way to prepare the worktree (for example, installing dependencies).
+6. Agent steps are closed by the orchestrator, never automatically. On closing a step, Haro validates its declared artifacts and commits the work.
+7. Repeat with feedback, reopen, skip, cancel and resume.
+8. Status, evidence and a change report, with structured responses for the orchestrator.
+
+## Branches
+
+The worktree is where the agent works. The branch is where the result is kept.
+
+The user may name a branch in their prompt. The orchestrator passes it to Haro as explicit values: the branch and, optionally, its base.
+
+| Request | Behavior |
+|---|---|
+| No branch named | Create `haro/<workflow>-<id>` from the current commit |
+| New branch | Create it from the given base, or from the current commit |
+| Existing branch | Continue on it without rewriting its history |
+| Branch already checked out elsewhere | Do not start, and explain why |
+
+- Before closing a step, Haro checks that the worktree is still on the agreed branch. If it is not, the step is not closed and Haro reports it.
+- A worktree is removed only when all its work is committed. It is kept if the execution failed or anything is unsaved.
+
+## Fixed rules
+
+- Haro does not judge the work or choose the path.
+- Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
+- Haro never bypasses permissions. If an agent needs a permission it does not have, the step fails and says so.
+- When state is ambiguous, Haro stops and explains instead of guessing.
+- Adding another agent CLI does not require changing the core.
+
+## Later versions
+
+- Gemini CLI, Codex and other agent CLIs.
+- Live approvals.
+- A background service.
+- Workflow composition.
+- Coordination between parallel executions.
+
+## Out of scope
+
+- Embedded terminal.
+- Multiple users.
+- Graphical interface.
+
+## Done when
+
+All of the following hold in a real repository, using the real agent CLIs and not only simulated ones:
+
+- The complete flow works with OpenCode, with Claude Code, and with both mixed in one execution.
+- An execution interrupted midway resumes without losing or repeating closed steps.
+- When verification fails, implementation is reopened with feedback and the flow then finishes.
+- The final branch contains exactly the changes listed in the report.
+
+## Relationship with earlier documents
+
+The [constitution](../v2/haro-constitucion.md), the [technical specification](../v2/haro-especificacion-tecnica.md) and the [acceptance contract](../../deltas-acceptance.md) were written for a wider scope. They have not been changed. Reconciling them with this definition is pending; the known differences are:
+
+- They include the background service, live approvals, composition and path coordination, which this version defers.
+- They do not require a result branch or a commit per step.
+- The technical specification has no per-step model, skills or worktree preparation, and no command to close an agent step.

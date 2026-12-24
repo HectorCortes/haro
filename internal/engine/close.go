@@ -1,0 +1,473 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+const (
+	maxArtifact    = 1024 * 1024
+	maxNotInBranch = 50
+)
+
+// CompleteStep closes a step because the orchestrator accepted its work.
+// message is the commit message, or "" for a generic one.
+func (e *Engine) CompleteStep(ctx context.Context, id, step, message string) (*StepResult, error) {
+	s, err := e.open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	st, def, err := s.step(step)
+	if err != nil {
+		return nil, err
+	}
+	if s.exec.Cancelled {
+		return nil, s.cancelledError()
+	}
+	if st.Status != awaitingClose {
+		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
+	}
+	if !exists(s.wt.Dir) {
+		return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
+	}
+	res := &StepResult{Step: step, Attempts: []AttemptView{}}
+	if err := s.closeStep(ctx, st, def, message, res); err != nil {
+		return nil, err
+	}
+	return s.result(ctx, st, res)
+}
+
+// closeStep validates and keeps the artifacts, commits the work and records
+// the step as completed. If it is cut short, closing again continues safely.
+func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
+	if _, err := s.checkBranch(ctx); err != nil {
+		return err
+	}
+	if conflicts, err := s.wt.HasConflicts(ctx); err != nil {
+		return err
+	} else if conflicts {
+		return fail("unresolved_conflicts", "the worktree has unresolved merge conflicts")
+	}
+	if err := s.wt.Reveal(ctx); err != nil {
+		return err
+	}
+	artifacts, err := s.keepArtifacts(st, def)
+	if err != nil {
+		return err
+	}
+	if message = strings.TrimSpace(message); message == "" {
+		message = fmt.Sprintf("haro(%s): %s", s.exec.Workflow, st.ID)
+	}
+	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
+	if err := s.wt.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
+		return fail("commit_failed", "%v", err)
+	}
+	if left, err := s.wt.Changes(ctx, s.uncommitted()); err != nil {
+		return err
+	} else if len(left) > 0 {
+		return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
+	}
+	head, err := s.checkBranch(ctx)
+	if err != nil {
+		return err
+	}
+	st.Status, st.Reason, st.Commit = completed, "", ""
+	if head != s.exec.HeadCommit {
+		st.Commit = head
+	}
+	s.exec.HeadCommit = head
+	res.Artifacts, res.NotInBranch = artifacts, s.notInBranch(ctx)
+	id := s.exec.ID
+	return s.st.Update(ctx, func(tx *store.Tx) {
+		for _, a := range artifacts {
+			tx.SaveArtifact(id, st.ID, st.Attempt, a)
+		}
+		tx.SaveStep(id, st)
+		tx.SaveExecution(s.exec)
+		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": st.Commit, "not_in_branch": res.NotInBranch})
+	})
+}
+
+// notInBranch lists files present in the worktree that git or the project
+// configuration ignore, so nobody assumes they were kept.
+func (s *session) notInBranch(ctx context.Context) []string {
+	ignored, _ := s.wt.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
+	for _, p := range s.cfg.Worktree.Ignore {
+		if exists(filepath.Join(s.wt.Dir, filepath.FromSlash(p))) {
+			ignored = append(ignored, p)
+		}
+	}
+	ignored = append(ignored, s.undeclaredArtifacts()...)
+	if extra := len(ignored) - maxNotInBranch; extra > 0 {
+		ignored = append(ignored[:maxNotInBranch], fmt.Sprintf("and %d more", extra))
+	}
+	return ignored
+}
+
+// undeclaredArtifacts lists files in the artifacts folder no step declares.
+func (s *session) undeclaredArtifacts() []string {
+	var list []string
+	base := filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir))
+	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if name, err := filepath.Rel(base, p); err == nil && s.flow.Producer(filepath.ToSlash(name)) == nil {
+			list = append(list, artifactsDir+"/"+filepath.ToSlash(name))
+		}
+		return nil
+	})
+	return list
+}
+
+// readProduced returns the files of an earlier attempt that a step produces.
+func (s *session) readProduced(def *workflow.Step) (map[string][]byte, error) {
+	root, err := os.OpenRoot(s.wt.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	files := map[string][]byte{}
+	for _, name := range def.Produces {
+		file := path.Join(artifactsDir, name)
+		if info, err := root.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Size() > maxArtifact {
+			continue
+		}
+		if files[name], err = root.ReadFile(file); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// clearProduced moves files that an attempt left in the artifacts folder out
+// of the worktree, so that an old result cannot pass for a new one.
+func (s *session) clearProduced(names []string, to string) error {
+	root, err := os.OpenRoot(s.wt.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range names {
+		// Opening the folder through root proves it is inside the worktree.
+		dir, err := root.OpenRoot(path.Dir(path.Join(artifactsDir, name)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fail("invalid_artifacts", "%s: %v", name, err)
+		}
+		_, statErr := dir.Lstat(path.Base(name))
+		_ = dir.Close()
+		if statErr != nil {
+			continue
+		}
+		target := filepath.Join(to, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		if err := os.Rename(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkArtifactsDir rejects an artifacts folder that leads somewhere else.
+func checkArtifactsDir(root *os.Root) error {
+	for _, dir := range []string{path.Dir(artifactsDir), artifactsDir} {
+		if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+			return fail("invalid_artifacts", "%s must be a folder, not a link or a file; fix it in the worktree", dir)
+		}
+	}
+	return nil
+}
+
+func (s *session) artifactStore(step string, attempt int) string {
+	return s.runDir(s.exec.ID, "artifacts", step, strconv.Itoa(attempt))
+}
+
+// keepArtifacts checks the declared artifacts and saves a copy of each.
+func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Artifact, error) {
+	if len(def.Produces) == 0 {
+		return nil, nil
+	}
+	root, err := os.OpenRoot(s.wt.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	if err := checkArtifactsDir(root); err != nil {
+		return nil, err
+	}
+	contents := map[string][]byte{}
+	var problems []string
+	for _, name := range def.Produces {
+		file := path.Join(artifactsDir, name)
+		info, err := root.Lstat(file)
+		switch {
+		case err != nil:
+			problems = append(problems, name+": missing")
+		case !info.Mode().IsRegular():
+			problems = append(problems, name+": not a regular file")
+		case info.Size() == 0:
+			problems = append(problems, name+": empty")
+		case info.Size() > maxArtifact:
+			problems = append(problems, fmt.Sprintf("%s: larger than %d bytes", name, maxArtifact))
+		default:
+			if contents[name], err = root.ReadFile(file); err != nil {
+				problems = append(problems, name+": "+err.Error())
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fail("invalid_artifacts", "%s did not leave the expected files in %s: %s", st.ID, artifactsDir, strings.Join(problems, "; ")).with("artifacts", problems)
+	}
+	var list []store.Artifact
+	for _, name := range def.Produces {
+		data := contents[name]
+		if err := writeFile(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)), data); err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		list = append(list, store.Artifact{Name: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
+	}
+	return list, nil
+}
+
+func writeFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// closedArtifact returns an artifact as it was when its step was closed.
+func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, error) {
+	producer := s.flow.Producer(name)
+	st, _, err := s.step(producer.ID)
+	if err != nil {
+		return nil, err
+	}
+	if st.Status != completed {
+		return nil, fail("missing_artifact", "%s is not available: %s is %s", name, st.ID, st.Status)
+	}
+	records, err := s.st.Artifacts(ctx, s.exec.ID, st.ID, st.Attempt)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if r.Name != name {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)))
+		if err != nil {
+			return nil, fail("missing_artifact", "the saved copy of %s cannot be read: %v", name, err)
+		}
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != r.SHA256 {
+			return nil, fail("artifact_changed", "the saved copy of %s was modified", name)
+		}
+		return data, nil
+	}
+	return nil, fail("missing_artifact", "%s has no record of %s", st.ID, name)
+}
+
+// restoreArtifacts puts the required artifacts in the worktree exactly as
+// they were closed, whatever later steps did to them.
+func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) error {
+	root, err := os.OpenRoot(s.wt.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := checkArtifactsDir(root); err != nil {
+		return err
+	}
+	if err := root.MkdirAll(artifactsDir, 0o755); err != nil {
+		return fail("worktree_failed", "%v", err)
+	}
+	for _, name := range def.Requires {
+		data, err := s.closedArtifact(ctx, name)
+		if err != nil {
+			return err
+		}
+		file := path.Join(artifactsDir, name)
+		if err := root.MkdirAll(path.Dir(file), 0o755); err != nil {
+			return fail("worktree_failed", "%v", err)
+		}
+		_ = root.Remove(file) // never write through a link left by an agent
+		if err := root.WriteFile(file, data, 0o644); err != nil {
+			return fail("worktree_failed", "%v", err)
+		}
+	}
+	return nil
+}
+
+// unsaved explains what would be lost by removing the worktree, or returns "".
+func (s *session) unsaved(ctx context.Context) (string, error) {
+	if _, err := s.checkBranch(ctx); err != nil {
+		return "", err
+	}
+	if err := s.wt.Reveal(ctx); err != nil {
+		return "", err
+	}
+	// Files under worktree.ignore count when git tracks them.
+	changes, err := s.wt.TrackedChanges(ctx, []string{artifactsDir})
+	if err != nil {
+		return "", err
+	}
+	others, err := s.wt.Changes(ctx, s.uncommitted())
+	if err != nil {
+		return "", err
+	}
+	if changes = append(changes, others...); len(changes) > 0 {
+		return "it has uncommitted changes: " + brief(changes), nil
+	}
+	nested, err := s.wt.NestedWithLocalWork(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(nested) > 0 {
+		return "these repositories inside it have work that exists nowhere else: " + brief(nested), nil
+	}
+	before := map[string]string{}
+	data, err := os.ReadFile(s.runDir(s.exec.ID, "copied.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil // it was never prepared, so nothing ran in it
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(data, &before); err != nil {
+		return "", err
+	}
+	now, err := s.copiedFiles()
+	if err != nil {
+		return "", err
+	}
+	var edited []string
+	for name, sum := range now {
+		if before[name] != sum {
+			edited = append(edited, name)
+		}
+	}
+	if len(edited) > 0 {
+		slices.Sort(edited)
+		return "files copied from your checkout were changed: " + brief(edited), nil
+	}
+	return "", nil
+}
+
+// finish removes the worktree once everything is closed and saved.
+func (s *session) finish(ctx context.Context) (*StatusView, error) {
+	ctx = context.WithoutCancel(ctx)
+	var warning string
+	if s.status() == completed && exists(s.wt.Dir) {
+		reason, err := s.unsaved(ctx)
+		if err == nil && reason == "" && len(s.undeclaredArtifacts()) > 0 {
+			leftover := s.runDir(s.exec.ID, "leftover")
+			if exists(leftover) {
+				leftover += "-" + time.Now().UTC().Format("20060102T150405.000000000")
+			}
+			err = os.Rename(filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir)), leftover)
+		}
+		switch {
+		case err != nil:
+			warning = "the worktree was kept: " + err.Error()
+		case reason != "":
+			warning = "the worktree was kept because " + reason
+		default:
+			if err := s.repo.RemoveWorktree(ctx, s.wt.Dir); err != nil {
+				warning = "the worktree could not be removed: " + err.Error()
+			}
+		}
+	}
+	v, err := s.view(ctx)
+	if err == nil && warning != "" {
+		v.Warnings = append(v.Warnings, warning)
+	}
+	return v, err
+}
+
+// ReportStep summarizes one step in the report.
+type ReportStep struct {
+	StepView
+	History   []AttemptView    `json:"history"`
+	Artifacts []store.Artifact `json:"artifacts,omitempty"`
+}
+
+// ReportView lists what an execution changed and how.
+type ReportView struct {
+	ID          string             `json:"execution_id"`
+	Workflow    string             `json:"workflow"`
+	Status      string             `json:"status"`
+	Branch      string             `json:"branch"`
+	BaseCommit  string             `json:"base_commit"`
+	HeadCommit  string             `json:"head_commit"`
+	Changes     []gitrepo.Change   `json:"changes"`
+	Commits     []gitrepo.LogEntry `json:"commits"`
+	Uncommitted []string           `json:"uncommitted_changes,omitempty"`
+	Steps       []ReportStep       `json:"steps"`
+	CostUSD     float64            `json:"cost_usd"`
+	Events      []store.Event      `json:"events"`
+	Warnings    []string           `json:"warnings,omitempty"`
+}
+
+// Report describes the result of an execution, from its first commit to the
+// last one Haro recorded.
+func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
+	state, err := e.Status(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r := &ReportView{ID: id, Workflow: state.Workflow, Status: state.Status, Branch: state.Branch, BaseCommit: state.BaseCommit,
+		HeadCommit: state.HeadCommit, Uncommitted: state.Uncommitted, Steps: []ReportStep{}, Warnings: state.Warnings}
+	if r.Changes, err = e.repo.Diff(ctx, r.BaseCommit, r.HeadCommit); err != nil {
+		return nil, fail("report_failed", "%v", err)
+	}
+	if r.Commits, err = e.repo.Log(ctx, r.BaseCommit, r.HeadCommit); err != nil {
+		return nil, fail("report_failed", "%v", err)
+	}
+	if tip := e.repo.BranchCommit(ctx, r.Branch); tip != r.HeadCommit {
+		if tip == "" {
+			r.Warnings = append(r.Warnings, "the branch no longer exists")
+		} else {
+			r.Warnings = append(r.Warnings, "the branch has moved since the last closed step; this report covers up to head_commit")
+		}
+	}
+	for _, v := range state.Steps {
+		step := ReportStep{StepView: v}
+		if step.History, err = e.StepOutput(ctx, id, v.ID); err != nil {
+			return nil, err
+		}
+		for i := range step.History {
+			r.CostUSD += step.History[i].CostUSD
+			step.History[i].Output = "" // available with 'haro step output'
+		}
+		if v.Status == completed {
+			if step.Artifacts, err = e.st.Artifacts(ctx, id, v.ID, v.Attempts); err != nil {
+				return nil, err
+			}
+		}
+		r.Steps = append(r.Steps, step)
+	}
+	r.Events, err = e.st.Events(ctx, id)
+	return r, err
+}

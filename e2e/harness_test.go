@@ -1,0 +1,273 @@
+//go:build !windows
+
+// Package e2e tests the haro binary as an orchestrator uses it. Agent CLIs
+// are replaced by scripts that speak the same output formats.
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var haroBin string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "haro-e2e")
+	if err != nil {
+		panic(err)
+	}
+	haroBin = filepath.Join(dir, "haro")
+	if out, err := exec.Command("go", "build", "-o", haroBin, "..").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
+// may set DENY, FAIL, TEXT or RESULT.
+const fakePrelude = `#!/bin/sh
+n=$(ls "$FAKE/calls" | wc -l)
+call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
+printf '%s\n' "$@" > "$call.args.tmp"; cat > "$call.prompt.tmp"
+mv "$call.args.tmp" "$call.args"; mv "$call.prompt.tmp" "$FAKE/last-$HARO_STEP.prompt"
+[ -r /proc/$$/environ ] && tr '\0' '\n' < /proc/$$/environ | grep '^PWD=' > "$FAKE/pwd-$HARO_STEP"
+TEXT=done
+RESULT='{"outcome":"pass","summary":"done","findings":[]}'
+[ -f "$FAKE/$HARO_STEP.sh" ] && . "$FAKE/$HARO_STEP.sh"
+[ "$RESULT" = none ] || { mkdir -p .haro/artifacts; printf '%s' "$RESULT" > .haro/artifacts/result.json; }
+[ "$NAME_FAIL" = NAME ] && FAIL=boom
+`
+
+const fakeClaude = `
+echo '{"type":"system","subtype":"init","session_id":"c-1"}'
+echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_id":null}'
+if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
+D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'
+echo '{"type":"system","subtype":"task_summary"}'
+`
+
+const fakeOpenCode = `
+if [ -n "$FAIL" ]; then echo '{"type":"error","sessionID":"o-1","error":{"name":"UnknownError","data":{"message":"'"$FAIL"'"}}}'; exit 1; fi
+[ -n "$DENY" ] && echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"bash","state":{"status":"error","input":{"command":"'"$DENY"'"},"error":"The user rejected permission to use this specific tool call."}}}'
+echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"}}'
+echo '{"type":"text","sessionID":"o-1","part":{"text":"'"$TEXT"'"}}'
+echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop","cost":0.25}}'
+`
+
+type obj = map[string]any
+
+type proj struct {
+	t               *testing.T
+	dir, fake, bins string
+	env             []string
+}
+
+func newProject(t *testing.T, workflow string) *proj {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &proj{t: t, dir: filepath.Join(base, "my repo"), fake: filepath.Join(base, "fake"), bins: filepath.Join(base, "bin")}
+	for _, d := range []string{p.dir, p.fake + "/calls", p.bins} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{"claude": fakeClaude, "opencode": fakeOpenCode} {
+		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
+		script = strings.ReplaceAll(script, "-NAME-", "-"+name+"-") + body
+		if err := os.WriteFile(filepath.Join(p.bins, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") {
+			p.env = append(p.env, kv)
+		}
+	}
+	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "HOME="+base,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	p.git("init", "-q", "-b", "main")
+	p.write("app.txt", "base\n")
+	p.ok("init")
+	if workflow != "" {
+		if err := os.RemoveAll(filepath.Join(p.dir, ".haro/workflows/feature")); err != nil {
+			t.Fatal(err)
+		}
+		p.write(".haro/workflows/flow/workflow.yaml", workflow)
+		for _, s := range []string{"design", "implement", "verify"} {
+			p.write(".haro/workflows/flow/steps/"+s+".md", "INSTRUCTIONS-"+s)
+		}
+	}
+	p.commit("base")
+	return p
+}
+
+func (p *proj) write(name, body string) {
+	p.t.Helper()
+	path := name
+	if !filepath.IsAbs(name) {
+		path = filepath.Join(p.dir, name)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// agent sets what the fake CLIs do on a step.
+func (p *proj) agent(step, script string) { p.t.Helper(); p.write(p.fake+"/"+step+".sh", script) }
+
+func (p *proj) read(path string) string {
+	p.t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (p *proj) prompt(step string) string {
+	p.t.Helper()
+	return p.read(p.fake + "/last-" + step + ".prompt")
+}
+
+func (p *proj) calls() string {
+	entries, _ := os.ReadDir(p.fake + "/calls")
+	var names []string
+	for _, e := range entries {
+		names = append(names, strings.TrimSuffix(e.Name(), ".args")[3:])
+	}
+	return strings.Join(names, " ")
+}
+
+func (p *proj) git(args ...string) string {
+	p.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir, cmd.Env = p.dir, p.env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		p.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (p *proj) commit(msg string) { p.t.Helper(); p.git("add", "-A"); p.git("commit", "-qm", msg) }
+
+func (p *proj) cmd(args ...string) *exec.Cmd {
+	cmd := exec.Command(haroBin, args...)
+	cmd.Dir, cmd.Env = p.dir, p.env
+	return cmd
+}
+
+func (p *proj) haro(args ...string) (obj, int) {
+	p.t.Helper()
+	cmd := p.cmd(args...)
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	_ = cmd.Run()
+	var v obj
+	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
+		p.t.Fatalf("haro %v: not JSON: %v\n%s\n%s", args, err, out.String(), stderr.String())
+	}
+	return v, cmd.ProcessState.ExitCode()
+}
+
+func (p *proj) ok(args ...string) obj {
+	p.t.Helper()
+	v, code := p.haro(args...)
+	if code != 0 {
+		p.t.Fatalf("haro %v failed: %v", args, v)
+	}
+	return v
+}
+
+func (p *proj) fails(code string, args ...string) obj {
+	p.t.Helper()
+	v, exit := p.haro(args...)
+	if exit != 1 || get(v, "error.code") != code {
+		p.t.Fatalf("haro %v: want error %s, got exit %d: %v", args, code, exit, v)
+	}
+	return v
+}
+
+func (p *proj) start(args ...string) (id, worktree, branch string) {
+	p.t.Helper()
+	v := p.ok(append([]string{"run", "flow"}, args...)...)
+	return v["execution_id"].(string), v["worktree"].(string), v["branch"].(string)
+}
+
+// step runs a step and checks the status it reaches.
+func (p *proj) step(want, id, step string, args ...string) obj {
+	p.t.Helper()
+	v := p.ok(append([]string{"step", "run", id, step}, args...)...)
+	if v["status"] != want {
+		p.t.Fatalf("step %s: want %s, got %v", step, want, dump(v))
+	}
+	return v
+}
+
+func (p *proj) status(id, step string) string {
+	p.t.Helper()
+	for _, s := range p.ok("status", id)["steps"].([]any) {
+		if s.(obj)["id"] == step {
+			return s.(obj)["status"].(string)
+		}
+	}
+	return "missing"
+}
+
+// get reads a dotted path; numbers index lists.
+func get(v any, path string) string {
+	for _, key := range strings.Split(path, ".") {
+		switch x := v.(type) {
+		case obj:
+			v = x[key]
+		case []any:
+			var i int
+			_, _ = fmt.Sscan(key, &i)
+			if i >= len(x) {
+				return ""
+			}
+			v = x[i]
+		default:
+			return ""
+		}
+	}
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+func dump(v any) string { b, _ := json.MarshalIndent(v, "", " "); return string(b) }
+
+func want(t *testing.T, what, got, expected string) {
+	t.Helper()
+	if got != expected {
+		t.Fatalf("%s: want %q, got %q", what, expected, got)
+	}
+}
+
+func contains(t *testing.T, what, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			t.Fatalf("%s: missing %q in:\n%s", what, part, text)
+		}
+	}
+}
+
+func isThere(path string) bool { _, err := os.Lstat(path); return err == nil }

@@ -1,0 +1,138 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+const (
+	maxPrompt     = 4 * 1024 * 1024
+	maxPriorText  = 64 * 1024
+	operatingText = `You are running one step of a workflow managed by Haro. Work only on this step.
+
+- Work only inside %s. It is a dedicated git worktree on branch %q.
+- Write every file there, using absolute paths. Never use a temporary or scratch folder for results: they would be lost.
+- Do not switch branches, commit, push, or rewrite history. Haro commits your changes when the step is closed.
+- Do not run the haro command.
+- If you lack a permission, do not work around it: stop and say which one you need.
+- Finish with a short summary of what you did and anything left unresolved.`
+)
+
+// prompt builds the complete context of an attempt, always in the same order.
+func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedback string, previous map[string][]byte) (string, error) {
+	var b strings.Builder
+	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
+
+	operating := fmt.Sprintf(operatingText, s.wt.Dir, s.exec.Branch)
+	operating += fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
+	if len(def.Produces) > 0 {
+		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
+		for _, a := range def.Produces {
+			operating += "\n  - " + filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), filepath.FromSlash(a))
+		}
+	}
+	if allow := s.cfg.Harnesses[harness].Allow; len(allow) > 0 {
+		operating += "\n- These are the only tools you may use: " + strings.Join(allow, ", ") +
+			". Any other attempt, even a harmless one such as listing files in a shell, is denied and makes the step fail."
+	}
+	section("How to work", operating)
+	if s.exec.Task != "" {
+		section("Task", s.exec.Task)
+	}
+	// Without it, a later step would judge the work by requirements that changed.
+	ancestors := s.flow.Ancestors(def.ID)
+	for _, st := range s.steps {
+		if !ancestors[st.ID] {
+			continue
+		}
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+		if err != nil {
+			return "", err
+		}
+		var given []string
+		for _, a := range attempts {
+			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
+				given = append(given, a.Feedback)
+			}
+		}
+		if len(given) > 0 {
+			section("Feedback given to "+st.ID, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(given, "\n\n"))
+		}
+	}
+	section("Step: "+def.ID, def.InstructionsText)
+	for _, k := range def.Skills {
+		section("Skill: "+k.Path, k.Text)
+	}
+	for _, name := range def.Requires {
+		data, err := s.closedArtifact(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		text := string(data)
+		if !utf8.Valid(data) {
+			text = fmt.Sprintf("(binary file of %d bytes, available at %s/%s)", len(data), artifactsDir, name)
+		}
+		section("Artifact: "+name, text)
+	}
+	attempts, err := s.st.Attempts(ctx, s.exec.ID, def.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(attempts) > 0 {
+		last := attempts[len(attempts)-1]
+		prior := fmt.Sprintf("This step was attempted before. Its changes are still in the worktree: review them and continue from there.\n\nResult of attempt %d: %s", last.Number, last.Status)
+		if last.Message != "" {
+			prior += "\n" + last.Message
+		}
+		if last.Result != nil {
+			result, err := json.Marshal(last.Result)
+			if err != nil {
+				return "", err
+			}
+			prior += "\n\nThe result it reported:\n\n" + string(result)
+		}
+		if last.Output != "" {
+			prior += "\n\nIts final message:\n\n" + redact.Bound(last.Output, maxPriorText)
+		}
+		section("Previous attempt", prior)
+		for _, name := range def.Produces {
+			if data := previous[name]; len(data) > 0 && utf8.Valid(data) {
+				section("Previous version of "+name, "Write the file again, complete, even if it does not change.\n\n"+string(data))
+			}
+		}
+	}
+	n := 0
+	for _, a := range attempts {
+		if a.Feedback != "" && a.Feedback != feedback {
+			n++
+			section(fmt.Sprintf("Earlier feedback %d", n), a.Feedback)
+		}
+	}
+	if feedback != "" {
+		section("Feedback to address now", feedback)
+	}
+	if b.Len() > maxPrompt {
+		return "", fail("context_too_large", "the context of %s is %d bytes; the limit is %d", def.ID, b.Len(), maxPrompt)
+	}
+	return b.String(), nil
+}
+
+// joinFeedback merges the feedback given on reopening with the one given now.
+func joinFeedback(st *store.Step, now string) string {
+	parts := []string{}
+	for _, f := range []string{st.Feedback, now} {
+		if f = strings.TrimSpace(f); f != "" {
+			parts = append(parts, f)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}

@@ -1,432 +1,395 @@
+// Package store keeps the state of executions in SQLite. No other package
+// knows about the database.
 package store
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "modernc.org/sqlite" // database driver
 )
 
-// Sentinels for normalized SQLite errors.
-var (
-	ErrNotFound            = errors.New("not found")
-	ErrCheckViolation      = errors.New("check violation")
-	ErrUniqueViolation     = errors.New("unique violation")
-	ErrForeignKeyViolation = errors.New("foreign key violation")
-	ErrLeaseConflict       = errors.New("lease conflict")
-)
+const schemaVersion = 3
 
-// normalizeSQLiteError maps sqlite errors to typed sentinels.
-// Handles sql.ErrNoRows -> ErrNotFound, and constraint strings/codes.
-// Codes: 275=CHECK, 787=FK, 1555/2067=UNIQUE.
-func normalizeSQLiteError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	msg := err.Error()
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "check constraint failed") {
-		return fmt.Errorf("%w: %s", ErrCheckViolation, msg)
-	}
-	if strings.Contains(msg, "275") && strings.Contains(lower, "check") {
-		return fmt.Errorf("%w: %s", ErrCheckViolation, msg)
-	}
-	if strings.Contains(msg, "787") || strings.Contains(lower, "foreign key constraint failed") {
-		return fmt.Errorf("%w: %s", ErrForeignKeyViolation, msg)
-	}
-	if strings.Contains(msg, "1555") || strings.Contains(msg, "2067") || strings.Contains(lower, "unique constraint failed") {
-		return fmt.Errorf("%w: %s", ErrUniqueViolation, msg)
-	}
-	// Fallback string checks for modernc messages
-	if strings.Contains(lower, "foreign key") {
-		return fmt.Errorf("%w: %s", ErrForeignKeyViolation, msg)
-	}
-	if strings.Contains(lower, "unique") {
-		return fmt.Errorf("%w: %s", ErrUniqueViolation, msg)
-	}
-	if strings.Contains(lower, "check") && strings.Contains(lower, "constraint") {
-		return fmt.Errorf("%w: %s", ErrCheckViolation, msg)
-	}
-	if strings.Contains(lower, "no rows") || strings.Contains(lower, "no such") && strings.Contains(lower, "not found") {
-		return ErrNotFound
-	}
-	return err
+// upgrades holds, at position n, the change from version n to n+1.
+var upgrades = [schemaVersion]string{
+	1: `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
+	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
 }
 
-// Project is a stored project.
-type Project struct {
-	ID        string
-	RootPath  string
-	CreatedAt string
-}
+const schema = `
+CREATE TABLE executions (
+	id TEXT PRIMARY KEY, workflow TEXT NOT NULL, definition TEXT NOT NULL, task TEXT NOT NULL,
+	branch TEXT NOT NULL, base_commit TEXT NOT NULL, head_commit TEXT NOT NULL,
+	prepared INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE steps (
+	execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE, id TEXT NOT NULL, position INTEGER NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('pending','running','awaiting_close','completed','failed','skipped')),
+	reason TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '',
+	attempt INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (execution_id, id)
+);
+CREATE TABLE attempts (
+	execution_id TEXT NOT NULL, step_id TEXT NOT NULL, number INTEGER NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('running','succeeded','failed','cancelled','interrupted')),
+	harness TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
+	feedback TEXT NOT NULL DEFAULT '', denials TEXT NOT NULL DEFAULT '[]', cost_usd REAL NOT NULL DEFAULT 0,
+	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
+	models_used TEXT NOT NULL DEFAULT '[]',
+	PRIMARY KEY (execution_id, step_id, number),
+	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
+);
+CREATE TABLE artifacts (
+	execution_id TEXT NOT NULL, step_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+	name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+	PRIMARY KEY (execution_id, step_id, attempt, name),
+	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
+);
+CREATE TABLE events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+	step_id TEXT NOT NULL, type TEXT NOT NULL, detail TEXT NOT NULL, at TEXT NOT NULL
+);`
 
-// ProjectsRepository manages projects.
-type ProjectsRepository interface {
-	Create(ctx context.Context, id, rootPath string) error
-	Get(ctx context.Context, id string) (*Project, error)
-}
+// ErrNotFound means the record does not exist.
+var ErrNotFound = errors.New("not found")
 
-// Execution is a stored execution.
+// Execution is one run of a workflow. Definition is the workflow as it was
+// when the execution started.
 type Execution struct {
-	ID             string
-	ProjectID      string
-	WorkflowSource string
-	Status         string
-	WorkspaceMode  string
-	WorkspaceRoot  string
-	StartedAt      string
-	EndedAt        *string
-	DagHash        *string
-	BaseCommit     *string
+	ID, Workflow, Definition, Task string
+	Branch, BaseCommit, HeadCommit string
+	Prepared, Cancelled            bool
+	CreatedAt                      string
 }
 
-// ExecutionStep is a stored step.
-type ExecutionStep struct {
-	ExecutionID       string
-	StepID            string
-	Type              string
-	Status            string
-	DependsOn         string // JSON array
-	Requires          string // JSON array
-	Produces          string // JSON array
-	WorkspaceMode     string
-	CurrentGeneration int
-	PendingFeedback   *string
+// Step is the state of one step.
+type Step struct {
+	ID, Status, Reason, Feedback, Commit string
+	// Attempt is the number of the latest attempt, or 0.
+	Attempt int
 }
 
-// Generation is a stored generation.
-type Generation struct {
-	ID                string
-	ExecutionID       string
-	StepID            string
-	Number            int
-	CreatedAt         string
-	InvalidatedAt     *string
-	InvalidatedByStep *string
-}
-
-// Attempt is a stored attempt.
+// Attempt is one run of a step.
 type Attempt struct {
-	ID                string
-	ExecutionID       string
-	StepID            string
-	GenerationID      string
-	Status            string
-	StartedAt         string
-	EndedAt           *string
-	TerminationReason *string
-	ResultDigest      *string
+	Step    string `json:"step"`
+	Number  int    `json:"number"`
+	Status  string `json:"status"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// ModelsUsed lists the models that answered, if the CLI says so. Model is
+	// what was requested.
+	ModelsUsed []string `json:"models_used,omitempty"`
+	SessionID  string   `json:"session_id,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	Message    string   `json:"message,omitempty"`
+	Output     string   `json:"output,omitempty"`
+	Feedback   string   `json:"feedback,omitempty"`
+	Denials    []string `json:"denied_permissions,omitempty"`
+	CostUSD    float64  `json:"cost_usd,omitempty"`
+	StartedAt  string   `json:"started_at"`
+	EndedAt    string   `json:"ended_at,omitempty"`
+	// Result is what the agent reported, or nil if it reported nothing valid.
+	Result *Result `json:"result,omitempty"`
 }
 
-// StepTransitionEvent is an audited transition.
-type StepTransitionEvent struct {
-	ID          int64
-	ExecutionID string
-	StepID      string
-	Cursor      int
-	FromStatus  *string
-	ToStatus    string
-	OccurredAt  string
+// Outcomes an agent can report.
+const (
+	Pass = "pass"
+	Fail = "fail"
+)
+
+// Result is the agent's own account of an attempt.
+type Result struct {
+	Outcome  string    `json:"outcome"`
+	Summary  string    `json:"summary"`
+	Findings []Finding `json:"findings"`
 }
 
-// AttemptEvent is an attempt event.
-type AttemptEvent struct {
-	ID         int64
-	AttemptID  string
-	Cursor     int
-	EventType  string
-	PayloadRef *string
-	// Payload holds an inline, sanitized, bounded evidence delta for
-	// output_delta events. Non-nil wins over the legacy PayloadRef; it may
-	// be empty and is never raw/full output.
-	Payload    *string
-	OccurredAt string
+// Finding is a problem or note in a Result.
+type Finding struct {
+	File    string `json:"file,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Message string `json:"message"`
 }
 
-// ExecutionsRepository manages executions.
-type ExecutionsRepository interface {
-	Create(ctx context.Context, e *Execution) error
-	Get(ctx context.Context, id string) (*Execution, error)
-	UpdateStatus(ctx context.Context, id, status string) error
+// Artifact is a validated file produced by an attempt.
+type Artifact struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
 }
 
-// StepsRepository manages execution_steps.
-type StepsRepository interface {
-	Create(ctx context.Context, s *ExecutionStep) error
-	Get(ctx context.Context, executionID, stepID string) (*ExecutionStep, error)
-	List(ctx context.Context, executionID string) ([]*ExecutionStep, error)
-	UpdateStatus(ctx context.Context, executionID, stepID, status string) error
-	UpdateGeneration(ctx context.Context, executionID, stepID string, gen int) error
-	SetPendingFeedback(ctx context.Context, executionID, stepID string, feedback *string) error
+// Event is one entry of the audit log.
+type Event struct {
+	Step   string          `json:"step,omitempty"`
+	Type   string          `json:"type"`
+	Detail json.RawMessage `json:"detail"`
+	At     string          `json:"at"`
 }
 
-// AttemptsRepository manages attempts.
-type AttemptsRepository interface {
-	Create(ctx context.Context, a *Attempt) error
-	Get(ctx context.Context, id string) (*Attempt, error)
-	UpdateStatus(ctx context.Context, id, status string, endedAt *string, terminationReason *string, resultDigest *string) error
-	CountByStep(ctx context.Context, executionID, stepID string) (int, error)
-	CurrentByStep(ctx context.Context, executionID, stepID string) (*Attempt, error)
-}
+// Store is an open database.
+type Store struct{ db *sql.DB }
 
-// GenerationsRepository manages generations.
-type GenerationsRepository interface {
-	Create(ctx context.Context, g *Generation) error
-	Get(ctx context.Context, id string) (*Generation, error)
-	GetByNumber(ctx context.Context, executionID, stepID string, number int) (*Generation, error)
-	InvalidateByStep(ctx context.Context, executionID, stepID, invalidatedBy string) error
-	ListByStep(ctx context.Context, executionID, stepID string) ([]*Generation, error)
-}
-
-// Transport is per-adapter details for an attempt.
-type Transport struct {
-	AttemptID       string
-	AdapterName     string
-	NativeSessionID *string
-	ProtocolVersion *int
-	Extra           string // JSON, default '{}'
-}
-
-// TransportRepository manages attempt_transport.
-type TransportRepository interface {
-	Put(ctx context.Context, t *Transport) error
-	Get(ctx context.Context, attemptID string) (*Transport, error)
-}
-
-// EventsRepository manages attempt_events and step_transition_events.
-type EventsRepository interface {
-	CreateAttemptEvent(ctx context.Context, e *AttemptEvent) error
-	// PriorOutputDelta returns the latest output_delta event from a prior
-	// attempt of the same execution and step as attemptID, ordered by attempt
-	// start time, then event cursor/id. ErrNotFound when no prior exists.
-	PriorOutputDelta(ctx context.Context, attemptID string) (*AttemptEvent, error)
-	CreateTransition(ctx context.Context, e *StepTransitionEvent) error
-	ListTransitions(ctx context.Context, executionID, stepID string) ([]*StepTransitionEvent, error)
-	NextAttemptCursor(ctx context.Context, attemptID string) (int, error)
-	NextTransitionCursor(ctx context.Context, executionID, stepID string) (int, error)
-	ListAttemptEvents(ctx context.Context, attemptID string, sinceCursor, limit int) ([]*AttemptEvent, error)
-}
-
-// AttemptEventPage is the bounded event projection exposed by step.events.
-type AttemptEventPage struct {
-	Events     []*AttemptEvent
-	NextCursor int
-}
-
-// Lease is a fencing lease.
-type Lease struct {
-	ExecutionID  string
-	StepID       string
-	Holder       string
-	FencingToken int64
-	AcquiredAt   string
-	ExpiresAt    string
-}
-
-// LeaseRepository manages leases with fencing tokens.
-type LeaseRepository interface {
-	Acquire(ctx context.Context, executionID, stepID, holder string) (int64, error)
-	Renew(ctx context.Context, executionID, stepID, holder string, fencingToken int64) error
-	Release(ctx context.Context, executionID, stepID, holder string, fencingToken int64) error
-	Get(ctx context.Context, executionID, stepID string) (*Lease, error)
-}
-
-// Interaction is a human interaction.
-type Interaction struct {
-	ID             string
-	AttemptID      string
-	Type           string
-	Status         string
-	Decision       *string
-	IdempotencyKey string
-	ResolvedAt     *string
-}
-
-// InteractionRepository manages interactions with CAS.
-type InteractionRepository interface {
-	Create(ctx context.Context, i *Interaction) error
-	Get(ctx context.Context, id string) (*Interaction, error)
-	Resolve(ctx context.Context, id, idempotencyKey, decision string) (*Interaction, error)
-}
-
-// Store is the repository facade. Only internal/store imports database/sql.
-type Store interface {
-	Projects() ProjectsRepository
-	Executions() ExecutionsRepository
-	Steps() StepsRepository
-	Attempts() AttemptsRepository
-	Generations() GenerationsRepository
-	Events() EventsRepository
-	Transport() TransportRepository
-	PathClaims() PathClaimRepository
-	Leases() LeaseRepository
-	Interactions() InteractionRepository
-	WithTx(ctx context.Context, fn func(Store) error) error
-	Close() error
-}
-
-// SQLiteStore is the SQLite implementation of Store.
-type SQLiteStore struct {
-	db *sql.DB
-	tx *sql.Tx
-}
-
-var sqliteOpenMu sync.Mutex
-
-// Open opens a SQLite database at path, creates schema, and sets pragmas.
-// path may be a file path; for tests use t.TempDir() file.
-func Open(ctx context.Context, path string) (*SQLiteStore, error) {
-	dsn := fmt.Sprintf("file:%s?_busy_timeout=5000&_txlock=immediate&_pragma=foreign_keys(1)", path)
-	// modernc.org/sqlite uses URI; plain path also works but we use file: URI
-	// to configure WAL with normal file-level locking, busy_timeout retries,
-	// and immediate transactions. Shared cache is intentionally omitted because
-	// its deprecated table locks bypass busy_timeout with SQLITE_LOCKED.
-	db, err := sql.Open("sqlite", dsn)
+// Open opens the database at path, creating it if needed.
+func Open(ctx context.Context, path string) (*Store, error) {
+	q := url.Values{"_txlock": {"immediate"}, "_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)"}}
+	dsn := url.URL{Scheme: "file", Opaque: (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath(), RawQuery: q.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, err
 	}
-	// A broker owns one store per project. One DB connection bounds concurrent
-	// transaction setup per broker while execution commands still run concurrently.
 	db.SetMaxOpenConns(1)
-	// SQLite schema setup includes WAL and additive migrations. Serialize that
-	// setup across store handles so concurrent opens cannot lock one another's
-	// migration transaction.
-	sqliteOpenMu.Lock()
-	defer sqliteOpenMu.Unlock()
-	// Ensure we can reach DB.
-	if err := db.PingContext(ctx); err != nil {
+	s := &Store{db}
+	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlite: %w", err)
+		return nil, fmt.Errorf("open state: %w", err)
 	}
-	// Pragmas.
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("pragma foreign_keys: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("pragma journal_mode: %w", err)
-	}
-	if err := migrate(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
-	}
-	return &SQLiteStore{db: db}, nil
-}
-
-// Projects returns the projects repository.
-func (s *SQLiteStore) Projects() ProjectsRepository {
-	return &projectsRepo{store: s}
-}
-
-// Executions returns executions repo.
-func (s *SQLiteStore) Executions() ExecutionsRepository { return &executionsRepo{store: s} }
-
-// Steps returns steps repo.
-func (s *SQLiteStore) Steps() StepsRepository { return &stepsRepo{store: s} }
-
-// Attempts returns attempts repo.
-func (s *SQLiteStore) Attempts() AttemptsRepository { return &attemptsRepo{store: s} }
-
-// Generations returns generations repo.
-func (s *SQLiteStore) Generations() GenerationsRepository { return &generationsRepo{store: s} }
-
-// Events returns events repo.
-func (s *SQLiteStore) Events() EventsRepository { return &eventsRepo{store: s} }
-
-// Transport returns transport repo.
-func (s *SQLiteStore) Transport() TransportRepository { return &transportRepo{store: s} }
-
-// PathClaims returns path claims repo.
-func (s *SQLiteStore) PathClaims() PathClaimRepository { return &pathClaimRepo{store: s} }
-
-// Leases returns leases repo.
-func (s *SQLiteStore) Leases() LeaseRepository { return &leasesRepo{store: s} }
-
-// Interactions returns interactions repo.
-func (s *SQLiteStore) Interactions() InteractionRepository { return &interactionsRepo{store: s} }
-
-// WithTx executes fn in a transaction. Nested calls reuse the outer transaction.
-func (s *SQLiteStore) WithTx(ctx context.Context, fn func(Store) error) error {
-	if s.tx != nil {
-		// Already in transaction — reuse.
-		return fn(s)
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	txStore := &SQLiteStore{db: s.db, tx: tx}
-	if err := fn(txStore); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
-	return nil
+	return s, nil
 }
 
 // Close closes the database.
-func (s *SQLiteStore) Close() error {
-	if s.db != nil {
-		return s.db.Close()
-	}
-	return nil
-}
+func (s *Store) Close() { _ = s.db.Close() }
 
-// exec handles both db and tx.
-func (s *SQLiteStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if s.tx != nil {
-		return s.tx.ExecContext(ctx, query, args...)
-	}
-	return s.db.ExecContext(ctx, query, args...)
-}
-
-func (s *SQLiteStore) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	if s.tx != nil {
-		return s.tx.QueryRowContext(ctx, query, args...)
-	}
-	return s.db.QueryRowContext(ctx, query, args...)
-}
-
-// QueryForTest exposes query for tests (uses underlying db/tx).
-func (s *SQLiteStore) QueryForTest(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return s.query(ctx, query, args...)
-}
-
-// ExecForTest exposes exec for tests (uses underlying db/tx).
-func (s *SQLiteStore) ExecForTest(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return s.exec(ctx, query, args...)
-}
-
-// projectsRepo implements ProjectsRepository.
-type projectsRepo struct {
-	store *SQLiteStore
-}
-
-func (r *projectsRepo) Create(ctx context.Context, id, rootPath string) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := r.store.exec(ctx, "INSERT INTO projects(id, root_path, created_at) VALUES (?, ?, ?)", id, rootPath, now)
+func (s *Store) migrate(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return normalizeSQLiteError(err)
+		return err
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	switch {
+	case version == schemaVersion:
+		return nil
+	case version >= 0 && version < schemaVersion:
+		change := schema
+		if version > 0 {
+			change = strings.Join(upgrades[version:], "\n")
+		}
+		if _, err := tx.ExecContext(ctx, change+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	default:
+		return fmt.Errorf("state version %d was written by another version of haro", version)
+	}
 }
 
-func (r *projectsRepo) Get(ctx context.Context, id string) (*Project, error) {
-	row := r.store.queryRow(ctx, "SELECT id, root_path, created_at FROM projects WHERE id = ?", id)
-	var p Project
-	if err := row.Scan(&p.ID, &p.RootPath, &p.CreatedAt); err != nil {
-		return nil, normalizeSQLiteError(err)
+// Tx is a transaction. After the first error every write is a no-op and
+// Update returns that error, so callers cannot lose one.
+type Tx struct {
+	ctx context.Context
+	tx  *sql.Tx
+	err error
+}
+
+// Update runs fn in a transaction: all its writes apply, or none.
+func (s *Store) Update(ctx context.Context, fn func(*Tx)) error {
+	// State must be recorded even when the caller was interrupted.
+	ctx = context.WithoutCancel(ctx)
+	sqlTx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return &p, nil
+	defer func() { _ = sqlTx.Rollback() }()
+	tx := &Tx{ctx: ctx, tx: sqlTx}
+	fn(tx)
+	if tx.err != nil {
+		return tx.err
+	}
+	return sqlTx.Commit()
+}
+
+func (t *Tx) exec(query string, args ...any) {
+	if t.err != nil {
+		return
+	}
+	res, err := t.tx.ExecContext(t.ctx, query, args...)
+	if err != nil {
+		t.err = err
+		return
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		t.err = fmt.Errorf("state write matched no record: %.40s", query)
+	}
+}
+
+func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// CreateExecution stores an execution and its steps.
+func (t *Tx) CreateExecution(e Execution, steps []string) {
+	t.exec(`INSERT INTO executions (id,workflow,definition,task,branch,base_commit,head_commit,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		e.ID, e.Workflow, e.Definition, e.Task, e.Branch, e.BaseCommit, e.HeadCommit, now())
+	for i, id := range steps {
+		t.exec(`INSERT INTO steps (execution_id,id,position,status) VALUES (?,?,?,'pending')`, e.ID, id, i)
+	}
+}
+
+// DeleteExecution removes an execution that never started.
+func (t *Tx) DeleteExecution(id string) { t.exec(`DELETE FROM executions WHERE id=?`, id) }
+
+// SaveExecution updates the fields of an execution that can change.
+func (t *Tx) SaveExecution(e *Execution) {
+	t.exec(`UPDATE executions SET head_commit=?, prepared=?, cancelled=? WHERE id=?`, e.HeadCommit, e.Prepared, e.Cancelled, e.ID)
+}
+
+// SaveStep updates a step.
+func (t *Tx) SaveStep(execution string, s *Step) {
+	t.exec(`UPDATE steps SET status=?, reason=?, feedback=?, commit_id=?, attempt=? WHERE execution_id=? AND id=?`,
+		s.Status, s.Reason, s.Feedback, s.Commit, s.Attempt, execution, s.ID)
+}
+
+// CreateAttempt stores a new attempt.
+func (t *Tx) CreateAttempt(execution string, a *Attempt) {
+	a.StartedAt = now()
+	t.exec(`INSERT INTO attempts (execution_id,step_id,number,status,harness,model,effort,feedback,started_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+		execution, a.Step, a.Number, a.Status, a.Harness, a.Model, a.Effort, a.Feedback, a.StartedAt)
+}
+
+// FinishAttempt stores the outcome of an attempt.
+func (t *Tx) FinishAttempt(execution string, a *Attempt) {
+	a.EndedAt = now()
+	if a.Denials == nil {
+		a.Denials = []string{}
+	}
+	denials, err := json.Marshal(a.Denials)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	if a.ModelsUsed == nil {
+		a.ModelsUsed = []string{}
+	}
+	models, err := json.Marshal(a.ModelsUsed)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	result := []byte{}
+	if a.Result != nil {
+		if result, err = json.Marshal(a.Result); err != nil && t.err == nil {
+			t.err = err
+		}
+	}
+	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=? WHERE execution_id=? AND step_id=? AND number=?`,
+		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), execution, a.Step, a.Number)
+}
+
+// SaveArtifact records a validated artifact.
+func (t *Tx) SaveArtifact(execution, step string, attempt int, a Artifact) {
+	t.exec(`INSERT OR REPLACE INTO artifacts (execution_id,step_id,attempt,name,sha256,size) VALUES (?,?,?,?,?,?)`,
+		execution, step, attempt, a.Name, a.SHA256, a.Size)
+}
+
+// Event appends to the audit log.
+func (t *Tx) Event(execution, step, kind string, detail map[string]any) {
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	data, err := json.Marshal(detail)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	t.exec(`INSERT INTO events (execution_id,step_id,type,detail,at) VALUES (?,?,?,?,?)`, execution, step, kind, string(data), now())
+}
+
+const executionColumns = `id,workflow,definition,task,branch,base_commit,head_commit,prepared,cancelled,created_at`
+
+func scanExecution(scan func(...any) error) (Execution, error) {
+	var e Execution
+	err := scan(&e.ID, &e.Workflow, &e.Definition, &e.Task, &e.Branch, &e.BaseCommit, &e.HeadCommit, &e.Prepared, &e.Cancelled, &e.CreatedAt)
+	return e, err
+}
+
+// Execution returns an execution by id.
+func (s *Store) Execution(ctx context.Context, id string) (*Execution, error) {
+	e, err := scanExecution(s.db.QueryRowContext(ctx, `SELECT `+executionColumns+` FROM executions WHERE id=?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &e, err
+}
+
+// query collects rows; it is generic so every list reads the same way.
+func query[T any](ctx context.Context, s *Store, scan func(func(...any) error) (T, error), q string, args ...any) ([]T, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	list := []T{}
+	for rows.Next() {
+		item, err := scan(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}
+
+// Executions returns every execution, newest first.
+func (s *Store) Executions(ctx context.Context) ([]Execution, error) {
+	return query(ctx, s, scanExecution, `SELECT `+executionColumns+` FROM executions ORDER BY created_at DESC`)
+}
+
+// Steps returns the steps of an execution in definition order.
+func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
+	return query(ctx, s, func(scan func(...any) error) (Step, error) {
+		var st Step
+		err := scan(&st.ID, &st.Status, &st.Reason, &st.Feedback, &st.Commit, &st.Attempt)
+		return st, err
+	}, `SELECT id,status,reason,feedback,commit_id,attempt FROM steps WHERE execution_id=? ORDER BY position`, execution)
+}
+
+// Attempts returns the attempts of a step, oldest first.
+func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
+	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
+		var a Attempt
+		var denials, result, models string
+		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models); err != nil {
+			return a, err
+		}
+		if err := json.Unmarshal([]byte(models), &a.ModelsUsed); err != nil {
+			return a, err
+		}
+		if result != "" {
+			if err := json.Unmarshal([]byte(result), &a.Result); err != nil {
+				return a, err
+			}
+		}
+		return a, json.Unmarshal([]byte(denials), &a.Denials)
+	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used
+		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
+}
+
+// Artifacts returns the artifacts validated for one attempt.
+func (s *Store) Artifacts(ctx context.Context, execution, step string, attempt int) ([]Artifact, error) {
+	return query(ctx, s, func(scan func(...any) error) (Artifact, error) {
+		var a Artifact
+		err := scan(&a.Name, &a.SHA256, &a.Size)
+		return a, err
+	}, `SELECT name,sha256,size FROM artifacts WHERE execution_id=? AND step_id=? AND attempt=? ORDER BY name`, execution, step, attempt)
+}
+
+// Events returns the audit log of an execution, oldest first.
+func (s *Store) Events(ctx context.Context, execution string) ([]Event, error) {
+	return query(ctx, s, func(scan func(...any) error) (Event, error) {
+		var e Event
+		var detail string
+		err := scan(&e.Step, &e.Type, &detail, &e.At)
+		e.Detail = json.RawMessage(detail)
+		return e, err
+	}, `SELECT step_id,type,detail,at FROM events WHERE execution_id=? ORDER BY id`, execution)
 }

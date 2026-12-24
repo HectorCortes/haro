@@ -6,15 +6,11 @@
 
 > Documentation is in English; issues/PRs may be in English or Spanish.
 
-Haro structures and manages the execution of AI-assisted development workflows. It is not an agent nor an IDE: it does not replace OpenCode, Codex CLI, Claude Code or other coding agents. It treats them as **harnesses** (interchangeable agent runtimes) and gives them structure: what to run, with what context, in what order and with which runtime, separating methodology (workflows), knowledge (skills and artifacts) and execution (per-harness adapters).
-
-Haro is the **v2 successor of Shardeo**: it preserves the model of step-based workflows, dependencies, artifacts and traceability, and rebuilds it on a persistent per-project broker, JSON-RPC IPC between CLI and broker, an ACP-based adapter contract, workspace isolation via `path_claims`, workflow composition, change reporting and a SQLite-backed store.
+Haro takes a task through a workflow, such as design, implementation and verification, running each step with the agent CLI you choose. The result is left on a git branch, with evidence of every step. It is not an agent or an IDE: your agent drives it, and it runs others.
 
 ## Status
 
-**Pre-alpha — in active migration from TypeScript to Go.** The "complete" contract is `deltas-acceptance.md` (92 acceptance criteria organized in specs, each with an ID like `v2-no-regresion/F-01`). The v2 technical specification defines the YAML schema, the SQLite DDL, the interfaces and the protocols. The Go module (`github.com/HectorCortes/haro`) is installable today (see [Installation](#installation)); command surface and workflows remain pre-alpha.
-
-**Target stack:** pure Go, no cgo (SQLite via `modernc.org/sqlite`), CLI, JSON-RPC over Unix socket, YAML.
+**Pre-alpha.** The first version is defined in [docs/product/first-version.md](docs/product/first-version.md). It supports **Claude Code** and **OpenCode**, and is tested on Linux. It also builds for macOS and Windows, but has not been tested there.
 
 ## Installation
 
@@ -31,7 +27,54 @@ chmod +x haro
 ./haro init
 ```
 
-`haro init` is offline and dependency-free: it creates `.haro/{config.yaml,workflows/,skills/,artifacts/,docs/}` in the current project without any network access, and it is idempotent (re-running preserves your configuration and content).
+`haro init` works offline, inside a git repository. It creates `.haro/` with a configuration, an example workflow and a skills folder, and never changes existing files.
+
+## Use
+
+1. Run `haro init`, review the permissions in `.haro/config.yaml`, and commit `.haro/`.
+2. Tell your agent: "Run `haro guide` and use Haro to do this task: ...".
+
+The agent starts the workflow, asks for your approval where the workflow says so, and gives you a branch and a report. You decide whether to merge it. Name a branch in your request if you want a specific one.
+
+### Workflows
+
+A workflow is a folder in `.haro/workflows/<name>/`:
+
+- `workflow.yaml`: the steps.
+- `instructions.md`: guidance for the agent that drives the workflow (optional).
+- One instructions file per agent step.
+
+```yaml
+version: 1
+description: Implement and test a change.
+steps:
+  - id: implement
+    type: agent
+    agents: # tried in order if one fails
+      - {harness: opencode, model: provider/model}
+      - {harness: claude, model: sonnet, effort: high}
+    instructions: steps/implement.md
+    skills: [skills/style.md]
+    produces: [notes.md]
+  - id: test
+    type: command
+    depends_on: [implement]
+    run: npm test
+    timeout_seconds: 600
+```
+
+Files in `produces` are written to `.haro/artifacts/` in the worktree. They are validated when the step is closed, passed to the steps that list them in `requires`, and never committed.
+
+Every agent step also ends with a result that Haro asks for, checks and records: `outcome` (`pass` or `fail`), `summary` and `findings`. You do not configure it. A step whose result is `fail`, missing or invalid cannot be closed, so a failed verification stops the workflow until it is fixed, repeated, or skipped with a reason. See it with `haro status` and `haro report`. The agent writes it to `.haro/artifacts/result.json`, so it needs permission to write files.
+
+### What to expect
+
+- Each execution works in its own folder, so your checkout is not touched. It starts from a commit: uncommitted changes are not included.
+- Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
+- The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
+- If an agent lacks a permission the step fails and says which. Claude Code's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.
+- The report shows, for each attempt, the model you asked for (`model`) and, with Claude Code, the exact ones that answered (`models_used`). OpenCode does not say which model answered.
+- Full output is kept in `.haro/state/`, unredacted and readable only by you.
 
 ### Release verification notes
 
@@ -40,6 +83,10 @@ chmod +x haro
 - Resolution of `@latest` after a release is a manual post-release check (module proxies may lag a freshly pushed tag).
 
 ## Documentation
+
+- [docs/product/first-version.md](docs/product/first-version.md) — what the first version does.
+
+Written for a wider scope than the first version, and pending reconciliation with it:
 
 - [deltas-acceptance.md](deltas-acceptance.md) — verifiable acceptance criteria; the contract for what "complete" means.
 - [docs/v2/haro-constitucion.md](docs/v2/haro-constitucion.md) — normative project constitution.
@@ -52,6 +99,8 @@ Requirements: Go (stable version; see `go.mod`).
 
 ```sh
 go test ./...
+HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code and OpenCode accounts
+HARO_REAL_LOCAL=1 go test ./e2e -run LocalModel -v   # installed OpenCode, scripted local model: no account or cost
 ```
 
 CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. Tagged releases additionally publish a static binary; see [Installation](#installation).

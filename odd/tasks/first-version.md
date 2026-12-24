@@ -1,0 +1,62 @@
+# First version
+
+Objective: build the first version defined in [docs/product/first-version.md](../../docs/product/first-version.md) on a new core.
+Branch: `feat/first-version`. Delivery: ask on publish. Tests: `go test ./...`; real CLIs: `HARO_REAL=1 go test ./e2e -run Real`.
+
+## Specs
+
+The product definition is the specification. References below use its section names.
+
+- S1: Included 1-2 (projects, workflows, command and agent steps).
+- S2: Included 3-4 (OpenCode or Claude Code, model per step, alternatives, complete context).
+- S3: Included 5 and Branches (worktree, branch, preparation).
+- S4: Included 6 (explicit close, artifact validation, commit).
+- S5: Included 7 (feedback, reopen, skip, cancel, resume).
+- S6: Included 8 (status, evidence, report, structured responses).
+- S7: Fixed rules.
+- S8: Done when.
+
+## Tasks
+
+- [x] T0 Probe permissions of the real CLIs (S7). Inline.
+- [x] T1 New core: workflow, state, git, agents, engine, CLI (S1-S7). Inline.
+- [x] T2 End-to-end scenarios with simulated CLIs (S1-S7). Inline.
+- [x] T3 End-to-end scenarios with real CLIs (S8). Inline.
+- [x] T4 README and CI (S1). Inline.
+- [ ] T5 Try it in one of the user's repositories (S8). Needs the user.
+
+## Log
+
+- L1 (2026-12-24, user): "Núcleo nuevo. Rehago el núcleo, rescato piezas sueltas y empiezo probando permisos en los CLIs reales"
+- T0 evidence, Claude Code 2.1.245: with `dontAsk` and no allow list every tool is denied, yet the process exits 0 with `is_error: false`; denials are listed in `result.permission_denials`. With `--allowedTools` the work succeeds. Events can follow the `result` event.
+- T0 evidence, OpenCode 1.18.31: errors are objects, not strings. "ask" is auto-rejected in `run`, and "deny" is enforced, only when the active agent does not override it: a default agent with legacy `tools: {bash: true, edit: true}` ran denied tools. Haro therefore selects the `build` agent explicitly.
+- T0 evidence: user-level hooks can create files in every worktree (`.atl/`), so commits need a configurable ignore list.
+- T1/T2 exception to test-first: the core was written before its scenarios. The first scenario run then failed on real defects (exclusions rejected by `git add`, staged deletions, folder rules in `worktree.copy`), which were fixed and pinned.
+- The deferred code (background service, ACP, supervised mode, composition, path claims) was removed from this branch; it remains in `main` and in history.
+- T3 evidence (2026-12-24): `TestReal/claude`, `/opencode`, `/mixed` and `TestRealInterruption` pass with Claude Code (haiku) and OpenCode (deepseek-v4.1-flash-free). Each full flow includes a failed check, a reopen with feedback and a completed run. They found that OpenCode trusts `PWD` over its directory (fixed), and that a denied personal tool failed finished work (new `optional` setting).
+- Checks: `go test ./... -race`, golangci-lint and the Windows build pass. govulncheck reports GO-2026-7038 and GO-2026-6604 in the local Go 1.27.0; both are fixed in later Go patches.
+- Risk: items 2 (permissions), 3 (previous commands removed) and 4 (locks, cancellation). Independent verification requested.
+- Known limit: if Haro itself is killed with SIGKILL, commands started by the agent may outlive it.
+- Independent verification (2026-12-24) reproduced 12 defects: losses of work (shared branch, nested repositories, hidden or copied files, undeclared artifacts, unaccepted changes committed by another step), interference with the user's worktrees and rebases, descendants surviving a timeout, cancellation ignored during preparation, stale artifacts accepted, an unterminated last line ignored, and a database race. Each is pinned in `e2e/safety_test.go`; the reviewer's own probes were rerun against the fixes.
+- Decision: a step cannot build on uncommitted changes of another unfinished step unless the orchestrator passes `--accept-changes`.
+- T0 addition: OpenCode reports the rejections of subagents only on standard error; the adapter reads them there.
+- Known limit: new files that git ignores are removed with a finished worktree and listed when the step is closed.
+- Real-CLI repeats (2026-12-24): Claude sometimes tried a tool outside its allow list, or wrote artifacts to its own scratch folder. The prompt now names the allowed tools and absolute paths; five of five repeats of the Claude flow then passed (before: failures in most repeats).
+- Recheck by the verifier: the 12 defects are fixed at `219d349`. It found three regressions introduced by those fixes (build files in submodules, cancelling another step, a false `execution_busy`) and an unrecoverable interrupted start. All four are fixed and pinned; no further independent sweep was run.
+- An agent that times out now gives way to the declared alternative, and the message says why. Found when the free OpenCode model reached its usage limit and OpenCode kept retrying in silence.
+- Pending: repeat `TestReal/opencode` and `TestRealInterruption/opencode` on the final code once that limit resets. They last passed at `219d349`; `mixed` last passed at `b54f10c`.
+- Known limit: a background process that an agent detaches and that outlives a successful step is not stopped.
+- Latest CLI versions (2026-12-24, user request): Claude Code 2.1.358 and OpenCode 1.19.6, installed in a temporary folder without install scripts; the user's installations were not changed. Claude Code passes the full flow and the interruption (twice each) with a real model. OpenCode passes flow, interruption, permissions, subagent, provider error and usage limit against a scripted local model (`e2e/local_model_test.go`), because the free quota was still exhausted; the mixed flow passes with real Claude Code. OpenCode 1.18.31 passes the same local suite.
+- Found and fixed: a rule that denies an OpenCode tool for every input removes the tool, and the attempt appears as an unavailable tool. Haro took the step as successful. It affected both versions.
+- Seen once, not reproduced: OpenCode 1.18.31 kept running until the timeout in two local cases while 1.19.6 ran at the same time. Haro stopped it as expected.
+- Pending: OpenCode 1.19.6 with a real model through Haro.
+- Trial in a public repository (2026-12-24, `dustin/go-humanize`, temporary clone): an orchestrator agent drove Haro using only `haro guide`. It stopped for design approval, repeated the design with the user's feedback, implemented, tested, fell back from OpenCode (real quota exhausted) to Claude for verification, and reported. The result passed acceptance tests the agents never saw; the base branch was untouched.
+- Friction found and fixed: an exhausted quota now gives way to the next agent at once instead of at the timeout, and `step complete --message` sets the commit message.
+- T5 remains open: the trial used a public repository, not one of the user's.
+- Standard result (2026-12-24, design agreed by the user in a side chat and relayed by that session): every agent step must leave `.haro/artifacts/result.json` with `outcome`, `summary` and `findings`. Haro asks for it in the prompt, validates it, stores it with the attempt and shows it in `status` and `report`. There is no workflow setting. A `fail` (`reported_failure`) or a missing or invalid file (`invalid_result`) leaves the step failed, so it cannot be closed; neither tries another agent. State version 2 adds the column and upgrades version 1.
+- `step skip` now also accepts a step whose agent reported a failure, with a reason and no uncommitted changes. The report shows it as skipped and keeps its result and files.
+- Found by the real flow: a verifier did not receive the feedback given to earlier steps, so it rejected work that followed changed requirements. Later steps now receive it.
+- Evidence: real verifiers on correct and broken code gave a valid result and the right verdict in 17 of 17 runs (Claude Code 2.1.358; 11 haiku, 6 sonnet). The full flow passed twice and the interruption once with haiku. OpenCode 1.19.6 passes against the scripted local model only; its real quota was still exhausted.
+- Risk: the persisted format changes, but no released version uses it; the upgrade is pinned in `internal/store/store_test.go`. No independent verification was run.
+- Model that answered (2026-12-24, approved by the user): attempts record `models_used` next to the requested `model`. Claude Code reports it in each message; messages of subagents and messages it writes itself are left out. OpenCode's events do not include the model, so the field is absent. State version 3, upgraded from 1 and 2. Checked with real Claude Code (`haiku` recorded as `claude-haiku-5-5`).
+- Suggested test step (2026-12-24, approved by the user): the initial workflow includes a commented `test` step before `verify`; a test uncomments it and checks that the workflow is valid.

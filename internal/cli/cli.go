@@ -1,0 +1,391 @@
+// Package cli is the command surface of Haro. Every command prints JSON.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/agent/claude"
+	"github.com/HectorCortes/haro/internal/agent/opencode"
+	"github.com/HectorCortes/haro/internal/engine"
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/process"
+	"github.com/HectorCortes/haro/internal/project"
+)
+
+// agents lists the supported CLIs. Supporting another one means adding it here.
+var agents = map[string]agent.Adapter{
+	"claude":   claude.Adapter{},
+	"opencode": opencode.Adapter{},
+}
+
+const usage = `haro runs development workflows with agent CLIs.
+
+  haro init
+  haro guide                                   how an orchestrator drives haro
+  haro workflows list
+  haro workflows describe <workflow>
+  haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF]
+  haro status [<execution>]
+  haro steps next <execution>
+  haro step run <execution> <step> [--harness H] [--model M] [--effort E]
+                [--feedback T | --feedback-file F] [--accept-changes] [--detach]
+  haro step wait <execution> <step> [--timeout SECONDS]
+  haro step complete <execution> <step> [--message T]
+  haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
+  haro step skip <execution> <step> --reason T
+  haro step cancel <execution> <step>
+  haro step output <execution> <step>
+  haro cancel <execution>
+  haro resume <execution>
+  haro report <execution>
+  haro version
+`
+
+// App runs commands.
+type App struct {
+	Dir            string
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	Version        string
+}
+
+type command struct {
+	name  string
+	args  []string // names of the positional arguments
+	flags func(*flag.FlagSet)
+	// reads marks commands an agent may use while it runs a step.
+	reads bool
+	run   func(context.Context, *engine.Engine, []string) (any, error)
+}
+
+func usageError(format string, args ...any) error {
+	return &engine.Error{Code: "invalid_argument", Message: fmt.Sprintf(format, args...)}
+}
+
+// Run executes one command and returns the exit code.
+func (a *App) Run(ctx context.Context, args []string) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, _ = io.WriteString(a.Stdout, usage)
+		return 0
+	}
+	if len(args) == 1 && args[0] == "guide" {
+		_, _ = io.WriteString(a.Stdout, project.Guide)
+		return 0
+	}
+	out, err := a.dispatch(ctx, args)
+	code := 0
+	if err != nil {
+		var known *engine.Error
+		if !errors.As(err, &known) {
+			known = &engine.Error{Code: "internal", Message: err.Error()}
+		}
+		out, code = map[string]any{"error": known}, 1
+	}
+	enc := json.NewEncoder(a.Stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
+	return code
+}
+
+func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
+	switch strings.Join(args, " ") {
+	case "init":
+		return a.init(ctx)
+	case "version", "--version":
+		return map[string]string{"version": a.Version}, nil
+	}
+	for _, c := range a.commands(args) {
+		words := strings.Fields(c.name)
+		if len(args) < len(words) || strings.Join(args[:len(words)], " ") != c.name {
+			continue
+		}
+		if step := os.Getenv("HARO_STEP"); step != "" && !c.reads {
+			return nil, &engine.Error{Code: "inside_step", Message: "an agent running step " + step + " cannot change executions"}
+		}
+		positional, err := parse(c, args[len(words):])
+		if err != nil {
+			return nil, err
+		}
+		e, err := engine.Open(ctx, a.Dir, agents)
+		if err != nil {
+			return nil, err
+		}
+		defer e.Close()
+		return c.run(ctx, e, positional)
+	}
+	return nil, &engine.Error{Code: "unknown_command", Message: fmt.Sprintf("unknown command %q; see 'haro help'", strings.Join(args, " "))}
+}
+
+// parse accepts flags before, between and after the positional arguments.
+func parse(c command, args []string) ([]string, error) {
+	fs := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if c.flags != nil {
+		c.flags(fs)
+	}
+	var positional []string
+	for len(args) > 0 {
+		if err := fs.Parse(args); err != nil {
+			return nil, usageError("%s: %v", c.name, err)
+		}
+		if args = fs.Args(); len(args) > 0 {
+			positional, args = append(positional, args[0]), args[1:]
+		}
+	}
+	optional := 0
+	for _, name := range c.args {
+		if strings.HasPrefix(name, "[") {
+			optional++
+		}
+	}
+	if len(positional) > len(c.args) || len(positional) < len(c.args)-optional {
+		return nil, usageError("usage: haro %s %s", c.name, strings.Join(c.args, " "))
+	}
+	return positional, nil
+}
+
+func (a *App) init(ctx context.Context) (any, error) {
+	root, err := gitrepo.Root(ctx, a.Dir)
+	if err != nil {
+		return nil, &engine.Error{Code: "not_a_repository", Message: "Haro needs a git repository: run 'git init' first"}
+	}
+	created, err := project.Init(root)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"project": root, "created": created,
+		"next": []string{"review .haro/config.yaml, especially the permissions", "commit .haro", "haro guide"}}, nil
+}
+
+func (a *App) commands(all []string) []command {
+	var task, taskFile, branch, base, feedback, feedbackFile, reason, message string
+	var opts engine.RunOptions
+	var detach, cascade bool
+	var timeout int
+	stepArgs := []string{"<execution>", "<step>"}
+	feedbackFlags := func(fs *flag.FlagSet) {
+		fs.StringVar(&feedback, "feedback", "", "")
+		fs.StringVar(&feedbackFile, "feedback-file", "", "")
+	}
+	return []command{
+		{name: "workflows list", reads: true, run: func(_ context.Context, e *engine.Engine, _ []string) (any, error) {
+			list, err := e.Workflows()
+			return map[string]any{"workflows": list}, err
+		}},
+		{name: "workflows describe", args: []string{"<workflow>"}, reads: true, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
+			w, err := e.Workflow(p[0])
+			if err != nil {
+				return nil, err
+			}
+			for i := range w.Steps { // summaries, not the whole context
+				w.Steps[i].InstructionsText, w.Steps[i].Skills = "", nil
+			}
+			return w, nil
+		}},
+		{name: "run", args: []string{"<workflow>"}, flags: func(fs *flag.FlagSet) {
+			fs.StringVar(&task, "task", "", "")
+			fs.StringVar(&taskFile, "task-file", "", "")
+			fs.StringVar(&branch, "branch", "", "")
+			fs.StringVar(&base, "base", "", "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			text, err := a.text("task", task, taskFile)
+			if err != nil {
+				return nil, err
+			}
+			return e.Start(ctx, engine.StartOptions{Workflow: p[0], Task: text, Branch: branch, Base: base})
+		}},
+		{name: "status", args: []string{"[<execution>]"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			if len(p) == 0 {
+				list, err := e.Executions(ctx)
+				return map[string]any{"executions": list}, err
+			}
+			return e.Status(ctx, p[0])
+		}},
+		{name: "steps next", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			v, err := e.Status(ctx, p[0])
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"execution_id": v.ID, "status": v.Status, "ready": v.Ready, "next": v.Next}, nil
+		}},
+		{name: "step run", args: stepArgs, flags: func(fs *flag.FlagSet) {
+			feedbackFlags(fs)
+			fs.StringVar(&opts.Harness, "harness", "", "")
+			fs.StringVar(&opts.Model, "model", "", "")
+			fs.StringVar(&opts.Effort, "effort", "", "")
+			fs.BoolVar(&opts.AcceptChanges, "accept-changes", false, "")
+			fs.BoolVar(&detach, "detach", false, "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			text, err := a.text("feedback", feedback, feedbackFile)
+			if err != nil {
+				return nil, err
+			}
+			opts.Feedback = text
+			if detach {
+				return a.detach(ctx, e, p[0], p[1], opts)
+			}
+			return e.RunStep(ctx, p[0], p[1], opts)
+		}},
+		{name: "step wait", args: stepArgs, reads: true, flags: func(fs *flag.FlagSet) {
+			fs.IntVar(&timeout, "timeout", 300, "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.WaitStep(ctx, p[0], p[1], time.Duration(timeout)*time.Second)
+		}},
+		{name: "step complete", args: stepArgs, flags: func(fs *flag.FlagSet) {
+			fs.StringVar(&message, "message", "", "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.CompleteStep(ctx, p[0], p[1], message)
+		}},
+		{name: "step reopen", args: stepArgs, flags: func(fs *flag.FlagSet) {
+			feedbackFlags(fs)
+			fs.BoolVar(&cascade, "cascade", false, "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			text, err := a.text("feedback", feedback, feedbackFile)
+			if err != nil {
+				return nil, err
+			}
+			return e.Reopen(ctx, p[0], p[1], text, cascade)
+		}},
+		{name: "step skip", args: stepArgs, flags: func(fs *flag.FlagSet) {
+			fs.StringVar(&reason, "reason", "", "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Skip(ctx, p[0], p[1], reason)
+		}},
+		{name: "step cancel", args: stepArgs, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.CancelStep(ctx, p[0], p[1])
+		}},
+		{name: "step output", args: stepArgs, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			list, err := e.StepOutput(ctx, p[0], p[1])
+			return map[string]any{"step": p[1], "attempts": list}, err
+		}},
+		{name: "cancel", args: []string{"<execution>"}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Cancel(ctx, p[0])
+		}},
+		{name: "resume", args: []string{"<execution>"}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Resume(ctx, p[0])
+		}},
+		{name: "report", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Report(ctx, p[0])
+		}},
+	}
+}
+
+const maxText = 256 * 1024
+
+// text reads a long value from a flag, a file or standard input.
+func (a *App) text(name, value, file string) (string, error) {
+	if file == "" {
+		if len(value) > maxText {
+			return "", usageError("%s is larger than %d bytes", name, maxText)
+		}
+		return value, nil
+	}
+	if value != "" {
+		return "", usageError("use either --%s or --%s-file", name, name)
+	}
+	in := a.Stdin
+	if file != "-" {
+		f, err := os.Open(file)
+		if err != nil {
+			return "", usageError("--%s-file: %v", name, err)
+		}
+		defer func() { _ = f.Close() }()
+		in = f
+	}
+	data, err := io.ReadAll(io.LimitReader(in, maxText+1))
+	if err != nil {
+		return "", usageError("--%s-file: %v", name, err)
+	}
+	if len(data) > maxText {
+		return "", usageError("%s is larger than %d bytes", name, maxText)
+	}
+	return string(data), nil
+}
+
+const detachWait = 20 * time.Minute
+
+// detach runs the step in a process that outlives this one, and returns when
+// the attempt has started or the run has ended.
+func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o engine.RunOptions) (any, error) {
+	before, err := e.StepOutput(ctx, id, step)
+	if err != nil {
+		return nil, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	log, err := os.OpenFile(e.LogPath(id)+"."+fmt.Sprint(os.Getpid()), os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = log.Close(); _ = os.Remove(log.Name()) }()
+	args := []string{"step", "run", id, step, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-",
+		fmt.Sprintf("--accept-changes=%t", o.AcceptChanges)}
+	cmd := exec.Command(self, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = a.Dir, log, log
+	process.Detach(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	_, writeErr := io.WriteString(stdin, o.Feedback)
+	if err := errors.Join(writeErr, stdin.Close()); err != nil {
+		return nil, err
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	for deadline := time.Now().Add(detachWait); time.Now().Before(deadline); {
+		select {
+		case <-exited:
+			return finishedRun(log)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		now, err := e.StepOutput(ctx, id, step)
+		if err != nil {
+			return nil, err
+		}
+		if len(now) > len(before) {
+			return map[string]any{"step": step, "status": "running", "attempt": now[len(now)-1],
+				"next": []string{fmt.Sprintf("haro step wait %s %s", id, step)}}, nil
+		}
+	}
+	return nil, &engine.Error{Code: "start_timeout", Message: "the step did not start in " + detachWait.String()}
+}
+
+// finishedRun returns what a detached run printed.
+func finishedRun(log *os.File) (any, error) {
+	if _, err := log.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(log)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Error *engine.Error `json:"error"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("the detached run failed: %s", data)
+	}
+	if out.Error != nil {
+		return nil, out.Error
+	}
+	return json.RawMessage(data), nil
+}

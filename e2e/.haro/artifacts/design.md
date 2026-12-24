@@ -1,0 +1,5 @@
+- Create `greet.sh` at repo root, POSIX sh, with a `#!/bin/sh` shebang and no dependencies.
+- Print exactly one line per invocation: `Hello, $1`, validating that one NAME argument is present.
+- Quote the argument to preserve spaces; reject missing/extra args with non-zero exit and no partial output.
+- Make the script executable (`chmod +x`) so `sh greet.sh NAME` works from any cwd.
+- No other project files change; verify with `sh greet.sh World` outputting `Hello, World`.

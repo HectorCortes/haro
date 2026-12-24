@@ -46,6 +46,7 @@ jobs:
           export GOBIN
           GOPROXY=direct go install "github.com/HectorCortes/haro@${GITHUB_REF_NAME}"
           cd "$(mktemp -d)"
+          git init -q
           "$GOBIN/haro" init
           test -f .haro/config.yaml
 
