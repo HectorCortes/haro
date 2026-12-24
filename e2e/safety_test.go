@@ -292,3 +292,72 @@ func TestFailedCheckoutHookLeavesNoWorktree(t *testing.T) {
 		t.Fatalf("%d worktrees registered", n)
 	}
 }
+
+func TestBuildFilesInASubmoduleDoNotBlockClosing(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, one)
+	sub := filepath.Join(filepath.Dir(p.dir), "sub")
+	p.git("init", "-q", "-b", "main", sub)
+	p.git("-C", sub, "commit", "-q", "--allow-empty", "-m", "sub")
+	p.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "sub")
+	p.write(".haro/workflows/flow/workflow.yaml", `version: 1
+steps:
+  - {id: a, type: command, run: "git -c protocol.file.allow=always submodule --quiet update --init; echo o > sub/build.o"}
+`)
+	p.commit("submodule")
+	id, wt, _ := p.start()
+	p.step("completed", id, "a")
+	want(t, "kept", p.read(wt+"/sub/build.o"), "o\n")
+}
+
+func TestCancelOnlyStopsTheNamedStep(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	p.write(".haro/config.yaml", "version: 1\nworktree:\n  setup: ['touch preparing; sleep 3']\n")
+	id, wt, _ := p.start()
+	cmd := p.cmd("step", "run", id, "design")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "preparation", func() bool { return isThere(wt + "/preparing") })
+	p.fails("invalid_state", "step", "cancel", id, "verify")
+	_ = cmd.Wait()
+	want(t, "design ran", p.status(id, "design"), "awaiting_close")
+}
+
+func TestStatusAfterACrashDoesNotBlockTheNextRun(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, _ := p.start()
+	for range 5 {
+		p.agent("design", `touch started; sleep 60`)
+		cmd := p.cmd("step", "run", id, "design")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the agent", func() bool { return isThere(wt + "/started") })
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		p.agent("design", ``)
+		status := p.cmd("status", id)
+		if err := status.Start(); err != nil {
+			t.Fatal(err)
+		}
+		p.step("awaiting_close", id, "design")
+		_ = status.Wait()
+		if err := os.Remove(wt + "/started"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStartCutShortCanBeResumed(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, one)
+	id, wt, branch := p.start()
+	// As left by a crash before the branch and the worktree were created.
+	p.git("worktree", "remove", "--force", wt)
+	p.git("branch", "-D", branch)
+	p.ok("resume", id)
+	p.step("completed", id, "a")
+}

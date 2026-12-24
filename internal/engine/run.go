@@ -92,7 +92,14 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	ctx, stop := s.watchCancel(ctx)
 	defer stop()
-	if err := s.ensureWorktree(ctx); err != nil {
+	// Lets 'step cancel' know which step a preparation is for.
+	preparing := s.runDir(id, "preparing")
+	if err := os.WriteFile(preparing, []byte(step), 0o600); err != nil {
+		return nil, err
+	}
+	err = s.ensureWorktree(ctx)
+	_ = os.Remove(preparing)
+	if err != nil {
 		return nil, err
 	}
 	carried, err := s.carriedChanges(ctx, step, o.AcceptChanges)
@@ -111,7 +118,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
-		if a.Status != failed || a.Reason != "agent_failed" {
+		if !giveWay(a) {
 			break
 		}
 	}
@@ -160,10 +167,19 @@ func (s *session) carriedChanges(ctx context.Context, step string, accept bool) 
 			return nil, err
 		} else if !done(owner.Status) {
 			return nil, fail("unclosed_changes", "%s left uncommitted changes and is not closed: %s. Close it first, discard them in the worktree, or repeat with --accept-changes to make them part of %s",
-				last.Step, strings.Join(changes, ", "), step).with("changes", changes).with("worktree", s.wt.Dir)
+				last.Step, brief(changes), step).with("changes", changes).with("worktree", s.wt.Dir)
 		}
 	}
 	return changes, nil
+}
+
+// brief joins a list, cutting it when it is too long for a message.
+func brief(list []string) string {
+	const limit = 10
+	if len(list) <= limit {
+		return strings.Join(list, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(list[:limit], ", "), len(list)-limit)
 }
 
 func startedAfter(a, b store.Attempt) bool {
@@ -248,6 +264,18 @@ func (s *session) binary(harness string) string {
 	return cmp.Or(s.cfg.Harnesses[harness].Binary, s.agents[harness].Binary())
 }
 
+// giveWay reports whether the next declared agent should be tried. A missing
+// permission or a cancellation is for the orchestrator to resolve.
+func giveWay(a *store.Attempt) bool {
+	return a.Status == failed && a.Harness != "" && (a.Reason == "agent_failed" || a.Reason == "timeout")
+}
+
+// lastLine is usually where a program says why it was not progressing.
+func lastLine(text string) string {
+	text = strings.TrimSpace(text)
+	return redact.Bound(text[strings.LastIndex(text, "\n")+1:], 1000)
+}
+
 func (s *session) evidenceDir(step string, number int) string {
 	return s.runDir(s.exec.ID, "attempts", step, strconv.Itoa(number))
 }
@@ -298,7 +326,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	switch {
 	case a.Status == succeeded:
 		st.Status = awaitingClose
-	case a.Reason == "agent_failed" && hasNext:
+	case giveWay(a) && hasNext:
 		// Stays running: the next agent starts right away.
 	default:
 		st.Status, st.Reason = failed, a.Reason
@@ -379,7 +407,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	case errors.Is(cause, errCancelled):
 		a.Status, a.Reason = cancelled, cancelled
 	case errors.Is(cause, errTimeout):
-		a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
+		a.Reason, a.Message = "timeout", strings.TrimSpace(fmt.Sprintf("stopped after %s\n%s", limit, lastLine(stderr.String())))
 	case cause != nil:
 		a.Status, a.Reason = interrupted, interrupted
 	case runErr != nil && !errors.As(runErr, &exit) && parser == nil:

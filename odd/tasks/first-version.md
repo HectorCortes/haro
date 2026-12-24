@@ -42,3 +42,7 @@ The product definition is the specification. References below use its section na
 - T0 addition: OpenCode reports the rejections of subagents only on standard error; the adapter reads them there.
 - Known limit: new files that git ignores are removed with a finished worktree and listed when the step is closed.
 - Real-CLI repeats (2026-12-24): Claude sometimes tried a tool outside its allow list, or wrote artifacts to its own scratch folder. The prompt now names the allowed tools and absolute paths; five of five repeats of the Claude flow then passed (before: failures in most repeats).
+- Recheck by the verifier: the 12 defects are fixed at `219d349`. It found three regressions introduced by those fixes (build files in submodules, cancelling another step, a false `execution_busy`) and an unrecoverable interrupted start. All four are fixed and pinned; no further independent sweep was run.
+- An agent that times out now gives way to the declared alternative, and the message says why. Found when the free OpenCode model reached its usage limit and OpenCode kept retrying in silence.
+- Pending: repeat `TestReal/opencode` and `TestRealInterruption/opencode` on the final code once that limit resets. They last passed at `219d349`; `mixed` last passed at `b54f10c`.
+- Known limit: a background process that an agent detaches and that outlives a successful step is not stopped.

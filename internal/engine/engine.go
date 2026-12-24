@@ -201,9 +201,27 @@ func (e *Engine) load(ctx context.Context, id string) (*session, error) {
 	return s, err
 }
 
-// open loads an execution for changing it. It takes the execution's lock and
-// settles any attempt whose process died.
+// openWait covers another command that holds the lock only for a moment.
+const openWait = 2 * time.Second
+
+// open is tryOpen with some patience.
 func (e *Engine) open(ctx context.Context, id string) (*session, error) {
+	for deadline := time.Now().Add(openWait); ; {
+		s, err := e.tryOpen(ctx, id)
+		if !isCode(err, "execution_busy") || time.Now().After(deadline) {
+			return s, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// tryOpen loads an execution for changing it. It takes the execution's lock
+// and settles any attempt whose process died.
+func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 	if _, err := e.st.Execution(ctx, id); err != nil {
 		return e.load(ctx, id)
 	}
@@ -389,7 +407,7 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 	}
 	if open := s.openStep(); open != nil && open.Status == running {
 		// If the lock is free the process died: settle it before reporting.
-		if locked, err := e.open(ctx, id); err == nil {
+		if locked, err := e.tryOpen(ctx, id); err == nil {
 			defer locked.close()
 			s = locked
 		} else if !isCode(err, "execution_busy") {
@@ -533,7 +551,7 @@ const cancelWait = 20 * time.Second
 // stop asks the process running a step to stop and waits until it has.
 func (e *Engine) stop(ctx context.Context, id string) (*session, error) {
 	for deadline := time.Now().Add(cancelWait); ; {
-		s, err := e.open(ctx, id)
+		s, err := e.tryOpen(ctx, id)
 		if !isCode(err, "execution_busy") {
 			return s, err
 		}
@@ -567,13 +585,16 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*StatusView, 
 		if s.openStep() != nil {
 			return nil, notRunning
 		}
-		idle, err := e.open(ctx, id)
+		idle, err := e.tryOpen(ctx, id)
 		if err == nil {
 			idle.close()
 			return nil, notRunning
 		}
 		if !isCode(err, "execution_busy") {
 			return nil, err
+		}
+		if preparing, _ := os.ReadFile(e.runDir(id, "preparing")); string(preparing) != step {
+			return nil, notRunning
 		}
 	}
 	if s, err = e.stop(ctx, id); err != nil {

@@ -289,7 +289,7 @@ func (r Repo) Changes(ctx context.Context, exclude []string) ([]string, error) {
 
 // TrackedChanges lists uncommitted changes to files git tracks.
 func (r Repo) TrackedChanges(ctx context.Context, exclude []string) ([]string, error) {
-	out, err := r.git(ctx, append([]string{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", "HEAD"}, pathspec(exclude)...)...)
+	out, err := r.git(ctx, append([]string{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=untracked", "HEAD"}, pathspec(exclude)...)...)
 	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), err
 }
 
@@ -299,7 +299,7 @@ func (r Repo) Ignored(ctx context.Context, exclude []string) ([]string, error) {
 }
 
 func (r Repo) status(ctx context.Context, ignored, unstagedOnly bool, exclude []string) ([]string, error) {
-	args := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"}
+	args := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=untracked"}
 	if ignored {
 		args = []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--ignored"}
 	}

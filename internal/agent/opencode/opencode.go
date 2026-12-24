@@ -24,8 +24,8 @@ const (
 )
 
 // rejection is printed for every request it rejects, including the ones of
-// subagents, which do not appear in the event stream.
-var rejection = regexp.MustCompile(`permission requested: (\S+) \((.*)\); auto-rejecting`)
+// subagents, which do not appear in the event stream. A command may span lines.
+var rejection = regexp.MustCompile(`permission requested: (\S+) \((.*)`)
 
 // Adapter runs OpenCode in non-interactive mode.
 type Adapter struct{}
@@ -40,7 +40,8 @@ func (Adapter) Check(in agent.Invocation) error {
 }
 
 func (Adapter) Args(in agent.Invocation) []string {
-	args := []string{"run", "--format", "json", "--agent", cmp.Or(in.Agent, defaultAgent)}
+	// Without logs, OpenCode retries provider errors in silence.
+	args := []string{"run", "--format", "json", "--print-logs", "--log-level", "ERROR", "--agent", cmp.Or(in.Agent, defaultAgent)}
 	if in.Model != "" {
 		args = append(args, "--model", in.Model)
 	}
@@ -61,7 +62,7 @@ type parser struct {
 
 func (p *parser) Diagnostic(line []byte) {
 	if m := rejection.FindSubmatch(line); m != nil {
-		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], m[2]))
+		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], strings.TrimSuffix(string(m[2]), "); auto-rejecting")))
 	}
 }
 

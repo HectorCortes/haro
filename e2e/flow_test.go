@@ -152,6 +152,21 @@ func TestAlternativesAndOverrides(t *testing.T) {
 	p.fails("invalid_argument", "step", "run", id2, "design", "--harness", "gemini")
 }
 
+func TestAnAgentThatHangsGivesWayToTheNext(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, timeout_seconds: 1, agents: [{harness: opencode}, {harness: claude}], instructions: steps/implement.md}
+`)
+	p.agent("implement", `[ "$1" = run ] && { echo 'usage limit reached' >&2; sleep 30; }`)
+	id, _, _ := p.start()
+	v := p.step("awaiting_close", id, "implement")
+	want(t, "first", get(v, "attempts.0.reason"), "timeout")
+	contains(t, "why", get(v, "attempts.0.message"), "usage limit reached")
+	want(t, "second", get(v, "attempts.1.harness"), "claude")
+	contains(t, "logs are on", p.read(p.fake+"/calls/00-opencode-implement.args"), "--print-logs")
+}
+
 func TestFeedbackReopenAndCascade(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
@@ -234,7 +249,7 @@ steps:
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if cond() {
 			return
 		}

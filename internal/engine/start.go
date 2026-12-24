@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,14 +161,20 @@ func (e *Engine) worktreeError(branch string, err error) *Error {
 // ensureWorktree leaves the worktree on its branch and prepared.
 func (s *session) ensureWorktree(ctx context.Context) error {
 	if !exists(s.wt.Dir) {
-		if s.repo.BranchCommit(ctx, s.exec.Branch) == "" {
+		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
+		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool { return st.Attempt > 0 })
+		if missing && ran {
 			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)
 		}
 		starting, err := lock.Wait(ctx, s.state("worktrees.lock"))
 		if err != nil {
 			return s.stopped(ctx, err)
 		}
-		err = s.repo.AddWorktree(ctx, s.wt.Dir, s.exec.Branch)
+		if missing { // the start was cut short before creating it
+			err = s.repo.AddWorktreeNewBranch(ctx, s.wt.Dir, s.exec.Branch, s.exec.BaseCommit)
+		} else {
+			err = s.repo.AddWorktree(ctx, s.wt.Dir, s.exec.Branch)
+		}
 		starting.Release()
 		if err != nil {
 			return s.stopped(ctx, s.worktreeError(s.exec.Branch, err))

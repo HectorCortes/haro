@@ -78,7 +78,7 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	if left, err := s.wt.Changes(ctx, s.uncommitted()); err != nil {
 		return err
 	} else if len(left) > 0 {
-		return fail("commit_incomplete", "some changes are still uncommitted: %s", strings.Join(left, ", "))
+		return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
 	}
 	head, err := s.checkBranch(ctx)
 	if err != nil {
@@ -334,14 +334,14 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if changes = append(changes, others...); len(changes) > 0 {
-		return "it has uncommitted changes: " + strings.Join(changes, ", "), nil
+		return "it has uncommitted changes: " + brief(changes), nil
 	}
 	nested, err := s.wt.NestedWithLocalWork(ctx)
 	if err != nil {
 		return "", err
 	}
 	if len(nested) > 0 {
-		return "these repositories inside it have work that exists nowhere else: " + strings.Join(nested, ", "), nil
+		return "these repositories inside it have work that exists nowhere else: " + brief(nested), nil
 	}
 	before := map[string]string{}
 	data, err := os.ReadFile(s.runDir(s.exec.ID, "copied.json"))
@@ -366,7 +366,7 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 	}
 	if len(edited) > 0 {
 		slices.Sort(edited)
-		return "files copied from your checkout were changed: " + strings.Join(edited, ", "), nil
+		return "files copied from your checkout were changed: " + brief(edited), nil
 	}
 	return "", nil
 }

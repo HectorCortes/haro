@@ -21,6 +21,7 @@ func TestDenials(t *testing.T) {
 		"direct":                    {[]string{bashRejected}, []string{diagnostic}, "bash(touch s.txt)"},
 		"subagent stopped":          {[]string{subagentRejected}, nil, "task"},
 		"subagent that carried on":  {nil, []string{diagnostic}, "bash(touch s.txt)"},
+		"command of several lines":  {nil, []string{"! permission requested: bash (cat <<E", "x", "E); auto-rejecting"}, "bash(cat <<E)"},
 		"rule and rejection":        {[]string{bashDenied, bashRejected}, []string{diagnostic}, "bash(rm x) bash(touch s.txt)"},
 		"unrelated text is not one": {nil, []string{"some warning"}, ""},
 	} {

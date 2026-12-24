@@ -42,11 +42,22 @@ func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	t.Parallel()
+	for name, agent := range map[string]string{
+		"claude":   "{harness: claude, model: haiku}",
+		"opencode": "{harness: opencode, model: opencode/deepseek-v4.1-flash-free}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			realInterruption(t, agent)
+		})
+	}
+}
+
+func realInterruption(t *testing.T, agent string) {
 	p := realProject(t, `version: 1
 steps:
   - {id: first, type: command, run: "echo one >> one.txt"}
-  - {id: implement, type: agent, depends_on: [first], agents: [{harness: opencode, model: opencode/deepseek-v4.1-flash-free}], instructions: steps/implement.md, timeout_seconds: 300}
+  - {id: implement, type: agent, depends_on: [first], agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
 `)
 	id, wt, branch := p.start("--task", "Create two.txt containing: two")
 	p.step("completed", id, "first")
