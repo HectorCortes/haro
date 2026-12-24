@@ -76,6 +76,7 @@ func realProject(t *testing.T, workflow string) *proj {
 			p.env = append(p.env, kv)
 		}
 	}
+	p.env = append(p.env, "FAKE="+p.fake)
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
@@ -90,14 +91,15 @@ func realFlow(t *testing.T, agents [3]string) {
 steps:
   - {id: design, type: agent, agents: [`+agents[0]+`], instructions: steps/design.md, produces: [design.md], timeout_seconds: 300}
   - {id: implement, type: agent, depends_on: [design], agents: [`+agents[1]+`], instructions: steps/implement.md, requires: [design.md], timeout_seconds: 300}
-  - {id: check, type: command, depends_on: [implement], run: "sh check.sh"}
+  - {id: check, type: command, depends_on: [implement], run: "sh $FAKE/check.sh"}
   - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
 `)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
 	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
 	// The check asks for something the task does not say, so that the first
-	// implementation fails and has to be reopened with feedback.
-	p.write("check.sh", `out=$(sh greet.sh Ada) || exit 1
+	// implementation fails and has to be reopened with feedback. It is outside
+	// the repository, where the agent would find it.
+	p.write(p.fake+"/check.sh", `out=$(sh greet.sh Ada) || exit 1
 [ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "first line must be: Hello, Ada"; exit 1; }
 [ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "last line must be: Goodbye, Ada"; exit 1; }
 `)

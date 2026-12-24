@@ -37,6 +37,9 @@ var (
 // RunOptions changes how one attempt runs.
 type RunOptions struct {
 	Harness, Model, Effort, Feedback string
+	// AcceptChanges lets the step continue on uncommitted changes that
+	// another unfinished step left.
+	AcceptChanges bool
 }
 
 // AttemptView is an attempt with the location of its full evidence.
@@ -87,22 +90,21 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if err != nil {
 		return nil, err
 	}
+	ctx, stop := s.watchCancel(ctx)
+	defer stop()
 	if err := s.ensureWorktree(ctx); err != nil {
 		return nil, err
+	}
+	carried, err := s.carriedChanges(ctx, step, o.AcceptChanges)
+	if err != nil {
+		return nil, s.stopped(ctx, err)
 	}
 	if err := s.restoreArtifacts(ctx, def); err != nil {
 		return nil, err
 	}
-	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}}
-	if st.Status != awaitingClose && st.Attempt == 0 {
-		if res.CarriedChanges, err = s.wt.Changes(ctx, s.uncommitted()); err != nil {
-			return nil, err
-		}
-	}
+	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}, CarriedChanges: carried}
 
 	feedback := joinFeedback(st, o.Feedback)
-	ctx, stop := s.watchCancel(ctx)
-	defer stop()
 	for i, c := range candidates {
 		a, err := s.attempt(ctx, st, def, c, feedback, i < len(candidates)-1)
 		if err != nil {
@@ -130,6 +132,44 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		}
 	}
 	return s.result(ctx, st, res)
+}
+
+// carriedChanges returns the uncommitted changes that step did not make, which
+// would become part of its commit. Changes of another unfinished step were
+// never accepted by the orchestrator, so they need an explicit decision.
+func (s *session) carriedChanges(ctx context.Context, step string, accept bool) ([]string, error) {
+	changes, err := s.wt.Changes(ctx, s.uncommitted())
+	if err != nil || len(changes) == 0 {
+		return nil, err
+	}
+	var last store.Attempt
+	for _, st := range s.steps {
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n := len(attempts); n > 0 && startedAfter(attempts[n-1], last) {
+			last = attempts[n-1]
+		}
+	}
+	if last.Step == step {
+		return nil, nil
+	}
+	if last.Step != "" && !accept {
+		if owner, _, err := s.step(last.Step); err != nil {
+			return nil, err
+		} else if !done(owner.Status) {
+			return nil, fail("unclosed_changes", "%s left uncommitted changes and is not closed: %s. Close it first, discard them in the worktree, or repeat with --accept-changes to make them part of %s",
+				last.Step, strings.Join(changes, ", "), step).with("changes", changes).with("worktree", s.wt.Dir)
+		}
+	}
+	return changes, nil
+}
+
+func startedAfter(a, b store.Attempt) bool {
+	at, _ := time.Parse(time.RFC3339Nano, a.StartedAt)
+	bt, _ := time.Parse(time.RFC3339Nano, b.StartedAt)
+	return at.After(bt)
 }
 
 func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (*StepResult, error) {
@@ -214,10 +254,15 @@ func (s *session) evidenceDir(step string, number int) string {
 
 // attempt runs a step once and records the outcome.
 func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, feedback string, hasNext bool) (*store.Attempt, error) {
+	// Recording an attempt must not be cut short; execute sees the cancellation.
+	record := context.WithoutCancel(ctx)
+	previous, err := s.readProduced(def)
+	if err != nil {
+		return nil, err
+	}
 	var prompt string
-	var err error
 	if def.Type == workflow.Agent {
-		if prompt, err = s.prompt(ctx, def, feedback); err != nil {
+		if prompt, err = s.prompt(record, def, feedback, previous); err != nil {
 			return nil, err
 		}
 	}
@@ -230,6 +275,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if err := os.WriteFile(filepath.Join(dir, "prompt.md"), []byte(prompt), 0o600); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.clearProduced(def, filepath.Join(dir, "previous")); err != nil {
+		return nil, err
 	}
 	id := s.exec.ID
 	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
@@ -290,7 +338,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 
 	var cmd *exec.Cmd
 	var parser agent.Parser
-	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID)
+	var reader, diagnostics *lines
+	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID, s.tag(def.ID, a.Number))
 	stdout, stderr := newCapture(), newCapture()
 	if def.Type == workflow.Command {
 		cmd = process.Shell(def.Run)
@@ -306,18 +355,19 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			env = append(env, k+"="+v)
 		}
 		parser = adapter.NewParser()
-		reader := &lines{each: parser.Line}
-		defer reader.flush()
+		reader, diagnostics = &lines{each: parser.Line}, &lines{each: parser.Diagnostic}
 		cmd.Stdin = strings.NewReader(prompt)
-		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog)
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog, diagnostics)
 	}
 	// Some CLIs trust PWD over the directory they run in; an inherited value
 	// would send their work to the user's checkout.
 	cmd.Dir, cmd.Env = s.wt.Dir, append(env, "PWD="+s.wt.Dir)
-	runErr := process.Run(ctx, cmd)
+	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number))
 
 	var res agent.Result
 	if parser != nil {
+		reader.flush() // the last line may not end in a newline
+		diagnostics.flush()
 		res = parser.Result()
 		a.Output, a.SessionID, a.Denials, a.CostUSD = res.Text, res.SessionID, res.Denials, res.CostUSD
 	} else {

@@ -78,6 +78,8 @@ func (p *parser) Line(line []byte) {
 	p.res.Finished = true
 }
 
+func (p *parser) Diagnostic([]byte) {}
+
 func (p *parser) Result() agent.Result { return p.res }
 
 func describe(tool string, input map[string]any) string {

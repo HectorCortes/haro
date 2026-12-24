@@ -17,19 +17,22 @@ const waitDelay = 3 * time.Second
 // Run starts cmd, waits for it and kills its process tree when ctx ends or
 // when the main process exits leaving descendants behind.
 //
+// tag is a NAME=value entry of cmd's environment. When ctx ends, it is used to
+// reach the descendants that left the process group.
+//
 // The process is started from a locked OS thread that lives until it exits:
 // on Linux the parent-death signal is tied to the starting thread.
-func Run(ctx context.Context, cmd *exec.Cmd) error {
+func Run(ctx context.Context, cmd *exec.Cmd, tag string) error {
 	result := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		result <- run(ctx, cmd)
+		result <- run(ctx, cmd, tag)
 	}()
 	return <-result
 }
 
-func run(ctx context.Context, cmd *exec.Cmd) error {
+func run(ctx context.Context, cmd *exec.Cmd, tag string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -45,6 +48,7 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 		select {
 		case <-ctx.Done():
 			_ = kill(cmd)
+			KillTagged(tag)
 		case <-exited:
 		}
 	}()

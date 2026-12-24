@@ -25,6 +25,8 @@ type Result struct {
 // Parser reads the CLI's output line by line.
 type Parser interface {
 	Line(line []byte)
+	// Diagnostic receives each line of standard error.
+	Diagnostic(line []byte)
 	Result() Result
 }
 

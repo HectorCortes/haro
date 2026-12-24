@@ -24,7 +24,7 @@ const (
 )
 
 // prompt builds the complete context of an attempt, always in the same order.
-func (s *session) prompt(ctx context.Context, def *workflow.Step, feedback string) (string, error) {
+func (s *session) prompt(ctx context.Context, def *workflow.Step, feedback string, previous map[string][]byte) (string, error) {
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
@@ -68,6 +68,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, feedback strin
 			prior += "\n\nIts final message:\n\n" + redact.Bound(last.Output, maxPriorText)
 		}
 		section("Previous attempt", prior)
+		for _, name := range def.Produces {
+			if data := previous[name]; len(data) > 0 && utf8.Valid(data) {
+				section("Previous version of "+name, "Write the file again, complete, even if it does not change.\n\n"+string(data))
+			}
+		}
 	}
 	n := 0
 	for _, a := range attempts {

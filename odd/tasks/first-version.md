@@ -37,3 +37,7 @@ The product definition is the specification. References below use its section na
 - Checks: `go test ./... -race`, golangci-lint and the Windows build pass. govulncheck reports GO-2026-7038 and GO-2026-6604 in the local Go 1.27.0; both are fixed in later Go patches.
 - Risk: items 2 (permissions), 3 (previous commands removed) and 4 (locks, cancellation). Independent verification requested.
 - Known limit: if Haro itself is killed with SIGKILL, commands started by the agent may outlive it.
+- Independent verification (2026-12-24) reproduced 12 defects: losses of work (shared branch, nested repositories, hidden or copied files, undeclared artifacts, unaccepted changes committed by another step), interference with the user's worktrees and rebases, descendants surviving a timeout, cancellation ignored during preparation, stale artifacts accepted, an unterminated last line ignored, and a database race. Each is pinned in `e2e/safety_test.go`; the reviewer's own probes were rerun against the fixes.
+- Decision: a step cannot build on uncommitted changes of another unfinished step unless the orchestrator passes `--accept-changes`.
+- T0 addition: OpenCode reports the rejections of subagents only on standard error; the adapter reads them there.
+- Known limit: new files that git ignores are removed with a finished worktree and listed when the step is closed.

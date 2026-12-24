@@ -69,7 +69,7 @@ Files in `produces` are written to `.haro/artifacts/` in the worktree. They are 
 
 - Each execution works in its own folder, so your checkout is not touched. It starts from a commit: uncommitted changes are not included.
 - Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
-- The folder is removed when everything is committed. Files that git ignores are removed with it; closing a step lists them.
+- The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
 - If an agent lacks a permission the step fails and says which. Claude Code's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.
 - Full output is kept in `.haro/state/`, unredacted and readable only by you.
 

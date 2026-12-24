@@ -38,7 +38,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro status [<execution>]
   haro steps next <execution>
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
-                [--feedback T | --feedback-file F] [--detach]
+                [--feedback T | --feedback-file F] [--accept-changes] [--detach]
   haro step wait <execution> <step> [--timeout SECONDS]
   haro step complete <execution> <step>
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
@@ -224,6 +224,7 @@ func (a *App) commands(all []string) []command {
 			fs.StringVar(&opts.Harness, "harness", "", "")
 			fs.StringVar(&opts.Model, "model", "", "")
 			fs.StringVar(&opts.Effort, "effort", "", "")
+			fs.BoolVar(&opts.AcceptChanges, "accept-changes", false, "")
 			fs.BoolVar(&detach, "detach", false, "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			text, err := a.text("feedback", feedback, feedbackFile)
@@ -328,7 +329,8 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 		return nil, err
 	}
 	defer func() { _ = log.Close(); _ = os.Remove(log.Name()) }()
-	args := []string{"step", "run", id, step, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-"}
+	args := []string{"step", "run", id, step, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-",
+		fmt.Sprintf("--accept-changes=%t", o.AcceptChanges)}
 	cmd := exec.Command(self, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = a.Dir, log, log
 	process.Detach(cmd)

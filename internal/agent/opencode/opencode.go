@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -16,10 +18,14 @@ import (
 const defaultAgent = "build"
 
 // Messages OpenCode 1.18 uses when a permission rule stops a tool.
-var denialMessages = []string{
-	"The user rejected permission",
-	"The user has specified a rule which prevents",
-}
+const (
+	rejectedMessage = "The user rejected permission"
+	ruleMessage     = "The user has specified a rule which prevents"
+)
+
+// rejection is printed for every request it rejects, including the ones of
+// subagents, which do not appear in the event stream.
+var rejection = regexp.MustCompile(`permission requested: (\S+) \((.*)\); auto-rejecting`)
 
 // Adapter runs OpenCode in non-interactive mode.
 type Adapter struct{}
@@ -49,6 +55,14 @@ func (Adapter) NewParser() agent.Parser { return &parser{} }
 type parser struct {
 	res   agent.Result
 	texts []string
+
+	denied, rejected, requested []string
+}
+
+func (p *parser) Diagnostic(line []byte) {
+	if m := rejection.FindSubmatch(line); m != nil {
+		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], m[2]))
+	}
 }
 
 func (p *parser) Line(line []byte) {
@@ -78,10 +92,13 @@ func (p *parser) Line(line []byte) {
 	case "text":
 		p.texts = append(p.texts, ev.Part.Text)
 	case "tool_use":
-		for _, msg := range denialMessages {
-			if ev.Part.State.Status == "error" && strings.HasPrefix(ev.Part.State.Error, msg) {
-				p.res.Denials = append(p.res.Denials, describe(ev.Part.Tool, ev.Part.State.Input))
-			}
+		state := ev.Part.State
+		switch action := describe(ev.Part.Tool, state.Input); {
+		case state.Status != "error":
+		case strings.Contains(state.Error, ruleMessage):
+			p.denied = append(p.denied, action)
+		case strings.Contains(state.Error, rejectedMessage):
+			p.rejected = append(p.rejected, action)
 		}
 	case "step_finish":
 		p.res.CostUSD += ev.Part.Cost
@@ -96,6 +113,12 @@ func (p *parser) Line(line []byte) {
 }
 
 func (p *parser) Result() agent.Result {
+	// Both lists describe the same rejections; the longer one is complete.
+	rejected := p.rejected
+	if len(p.requested) > len(rejected) {
+		rejected = p.requested
+	}
+	p.res.Denials = append(slices.Clone(p.denied), rejected...)
 	p.res.Text = strings.Join(p.texts, "\n")
 	return p.res
 }

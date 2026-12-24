@@ -21,6 +21,10 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
 - `completed`: command steps close themselves.
 - `failed`: read `reason` and `message`. For `permission_denied`, ask the user before changing any permission.
 
+If a run answers `unclosed_changes`, another unfinished step left uncommitted files. Look at them in the worktree: if they belong in the result, repeat with `--accept-changes`.
+
+If the execution ends with a warning that the worktree was kept, tell the user what it still holds.
+
 Choose another agent or model for one run with `--harness`, `--model` and `--effort`.
 
 ## Change course

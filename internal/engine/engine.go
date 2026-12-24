@@ -17,6 +17,7 @@ import (
 	"github.com/HectorCortes/haro/internal/config"
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/lock"
+	"github.com/HectorCortes/haro/internal/process"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -107,8 +108,16 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 	if err := os.WriteFile(e.state(".gitignore"), []byte("*\n"), 0o600); err != nil {
 		return nil, err
 	}
-	e.st, err = store.Open(ctx, e.state("haro.db"))
-	return e, err
+	// Creating the database is not safe from several processes at once.
+	l, err := lock.Wait(ctx, e.state("open.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer l.Release()
+	if e.st, err = store.Open(ctx, e.state("haro.db")); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 // Close releases the engine's resources.
@@ -228,6 +237,7 @@ func (s *session) settleInterrupted(ctx context.Context) error {
 		if st.Status != running {
 			continue
 		}
+		process.KillTagged(s.tag(st.ID, st.Attempt)) // what the agent left behind
 		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
 		if err != nil {
 			return err
@@ -249,6 +259,11 @@ func (s *session) settleInterrupted(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// tag marks the processes of one attempt through their environment.
+func (s *session) tag(step string, attempt int) string {
+	return fmt.Sprintf("HARO_ATTEMPT=%s/%s/%d", s.exec.ID, step, attempt)
 }
 
 func (s *session) step(id string) (*store.Step, *workflow.Step, error) {
@@ -547,7 +562,19 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*StatusView, 
 		return nil, err
 	}
 	if st.Status != running {
-		return nil, fail("invalid_state", "%s is %s, not running", step, st.Status)
+		// A step being prepared is not running yet, but holds the lock.
+		notRunning := fail("invalid_state", "%s is %s, not running", step, st.Status)
+		if s.openStep() != nil {
+			return nil, notRunning
+		}
+		idle, err := e.open(ctx, id)
+		if err == nil {
+			idle.close()
+			return nil, notRunning
+		}
+		if !isCode(err, "execution_busy") {
+			return nil, err
+		}
 	}
 	if s, err = e.stop(ctx, id); err != nil {
 		return nil, err
@@ -596,7 +623,9 @@ func (e *Engine) Resume(ctx context.Context, id string) (*StatusView, error) {
 	if s.status() == completed {
 		return s.finish(ctx) // retries a cleanup that was cut short
 	}
-	if err := s.ensureWorktree(ctx); err != nil {
+	watched, stop := s.watchCancel(ctx)
+	defer stop()
+	if err := s.ensureWorktree(watched); err != nil {
 		return nil, err
 	}
 	return s.view(ctx)

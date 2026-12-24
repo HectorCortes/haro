@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/lock"
 	"github.com/HectorCortes/haro/internal/process"
 	"github.com/HectorCortes/haro/internal/redact"
 	"github.com/HectorCortes/haro/internal/store"
@@ -47,6 +51,13 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if exec.Branch == "" {
 		exec.Branch = "haro/" + flow.Name + "-" + id
 	}
+	// One start at a time: git checks that a branch is free before taking it,
+	// but not atomically.
+	starting, err := lock.Wait(ctx, e.state("worktrees.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer starting.Release()
 	isNew, err := e.resolveBranch(ctx, &exec, o.Base)
 	if err != nil {
 		return nil, err
@@ -71,7 +82,7 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	}
 	if err != nil {
 		_ = e.st.Update(ctx, func(tx *store.Tx) { tx.DeleteExecution(id) })
-		return nil, fail("worktree_failed", "%v", err)
+		return nil, e.worktreeError(exec.Branch, err)
 	}
 	s, err := e.open(ctx, id)
 	if err != nil {
@@ -81,6 +92,9 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	view, err := s.view(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if head, err := e.repo.Commit(ctx, "HEAD"); err == nil && isNew && o.Base == "" && head != exec.BaseCommit {
+		view.Warnings = append(view.Warnings, "branch "+exec.Branch+" starts from the remote branch with the same name, not from your current commit")
 	}
 	if dirty, err := e.repo.Changes(ctx, []string{".haro"}); err == nil && len(dirty) > 0 {
 		view.Warnings = append(view.Warnings, "your checkout has uncommitted changes; this execution starts from a commit and does not include them")
@@ -130,10 +144,17 @@ func (e *Engine) branchFree(ctx context.Context, branch string) error {
 	if err != nil {
 		return err
 	}
-	if path != "" && exists(path) {
+	if path != "" {
 		return fail("branch_in_use", "branch %s is checked out at %s; git does not allow using it twice", branch, path).with("path", path)
 	}
 	return nil
+}
+
+func (e *Engine) worktreeError(branch string, err error) *Error {
+	if gitrepo.InUse(err) {
+		return fail("branch_in_use", "branch %s is in use: %v", branch, err)
+	}
+	return fail("worktree_failed", "%v", err)
 }
 
 // ensureWorktree leaves the worktree on its branch and prepared.
@@ -142,11 +163,14 @@ func (s *session) ensureWorktree(ctx context.Context) error {
 		if s.repo.BranchCommit(ctx, s.exec.Branch) == "" {
 			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)
 		}
-		if err := s.branchFree(ctx, s.exec.Branch); err != nil {
-			return err
+		starting, err := lock.Wait(ctx, s.state("worktrees.lock"))
+		if err != nil {
+			return s.stopped(ctx, err)
 		}
-		if err := s.repo.AddWorktree(ctx, s.wt.Dir, s.exec.Branch); err != nil {
-			return fail("worktree_failed", "%v", err)
+		err = s.repo.AddWorktree(ctx, s.wt.Dir, s.exec.Branch)
+		starting.Release()
+		if err != nil {
+			return s.stopped(ctx, s.worktreeError(s.exec.Branch, err))
 		}
 		s.exec.Prepared = false
 	}
@@ -164,8 +188,22 @@ func (s *session) ensureWorktree(ctx context.Context) error {
 	for _, line := range s.cfg.Worktree.Setup {
 		out, err := s.shell(ctx, line, setupTimeout)
 		if err != nil {
+			if context.Cause(ctx) != nil {
+				return s.stopped(ctx, err)
+			}
 			return fail("setup_failed", "preparing the worktree failed at %q: %v", line, err).with("output", redact.Visible(out))
 		}
+	}
+	copied, err := s.copiedFiles()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(copied)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.runDir(s.exec.ID, "copied.json"), data, 0o600); err != nil {
+		return err
 	}
 	s.exec.Prepared = true
 	return s.st.Update(ctx, func(tx *store.Tx) {
@@ -174,13 +212,53 @@ func (s *session) ensureWorktree(ctx context.Context) error {
 	})
 }
 
+// stopped replaces err when the cause was a cancellation.
+func (s *session) stopped(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errCancelled) {
+		return fail("cancelled", "cancelled while preparing the worktree")
+	}
+	return err
+}
+
+// copiedFiles returns the digest of every file under worktree.copy.
+func (s *session) copiedFiles() (map[string]string, error) {
+	files := map[string]string{}
+	for _, name := range s.cfg.Worktree.Copy {
+		err := filepath.WalkDir(filepath.Join(s.wt.Dir, filepath.FromSlash(name)), func(p string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = f.Close() }()
+			sum := sha256.New()
+			if _, err := io.Copy(sum, f); err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(s.wt.Dir, p)
+			files[filepath.ToSlash(rel)] = hex.EncodeToString(sum.Sum(nil))
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
 func (s *session) shell(ctx context.Context, line string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out := newCapture()
 	cmd := process.Shell(line)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(gitrepo.CleanEnv(), "PWD="+s.wt.Dir), out, out
-	err := process.Run(ctx, cmd)
+	tag := s.tag("setup", 0)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(gitrepo.CleanEnv(), "PWD="+s.wt.Dir, tag), out, out
+	err := process.Run(ctx, cmd, tag)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
