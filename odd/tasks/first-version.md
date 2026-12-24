@@ -21,8 +21,8 @@ The product definition is the specification. References below use its section na
 - [x] T0 Probe permissions of the real CLIs (S7). Inline.
 - [x] T1 New core: workflow, state, git, agents, engine, CLI (S1-S7). Inline.
 - [x] T2 End-to-end scenarios with simulated CLIs (S1-S7). Inline.
-- [ ] T3 End-to-end scenarios with real CLIs (S8). Inline.
-- [ ] T4 README and CI (S1). Inline.
+- [x] T3 End-to-end scenarios with real CLIs (S8). Inline.
+- [x] T4 README and CI (S1). Inline.
 - [ ] T5 Try it in one of the user's repositories (S8). Needs the user.
 
 ## Log
@@ -33,3 +33,7 @@ The product definition is the specification. References below use its section na
 - T0 evidence: user-level hooks can create files in every worktree (`.atl/`), so commits need a configurable ignore list.
 - T1/T2 exception to test-first: the core was written before its scenarios. The first scenario run then failed on real defects (exclusions rejected by `git add`, staged deletions, folder rules in `worktree.copy`), which were fixed and pinned.
 - The deferred code (background service, ACP, supervised mode, composition, path claims) was removed from this branch; it remains in `main` and in history.
+- T3 evidence (2026-12-24): `TestReal/claude`, `/opencode`, `/mixed` and `TestRealInterruption` pass with Claude Code (haiku) and OpenCode (deepseek-v4.1-flash-free). Each full flow includes a failed check, a reopen with feedback and a completed run. They found that OpenCode trusts `PWD` over its directory (fixed), and that a denied personal tool failed finished work (new `optional` setting).
+- Checks: `go test ./... -race`, golangci-lint and the Windows build pass. govulncheck reports GO-2026-7038 and GO-2026-6604 in the local Go 1.27.0; both are fixed in later Go patches.
+- Risk: items 2 (permissions), 3 (previous commands removed) and 4 (locks, cancellation). Independent verification requested.
+- Known limit: if Haro itself is killed with SIGKILL, commands started by the agent may outlive it.

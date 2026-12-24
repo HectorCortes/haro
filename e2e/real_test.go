@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,14 +36,39 @@ func TestReal(t *testing.T) {
 	}
 }
 
-func realFlow(t *testing.T, agents [3]string) {
-	p := newProject(t, `version: 1
+// TestRealInterruption kills Haro while a real agent works and continues.
+func TestRealInterruption(t *testing.T) {
+	if os.Getenv("HARO_REAL") != "1" {
+		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
+	}
+	t.Parallel()
+	p := realProject(t, `version: 1
 steps:
-  - {id: design, type: agent, agents: [`+agents[0]+`], instructions: steps/design.md, produces: [design.md], timeout_seconds: 300}
-  - {id: implement, type: agent, depends_on: [design], agents: [`+agents[1]+`], instructions: steps/implement.md, requires: [design.md], timeout_seconds: 300}
-  - {id: check, type: command, depends_on: [implement], run: "sh check.sh"}
-  - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
+  - {id: first, type: command, run: "echo one >> one.txt"}
+  - {id: implement, type: agent, depends_on: [first], agents: [{harness: opencode, model: opencode/deepseek-v4.1-flash-free}], instructions: steps/implement.md, timeout_seconds: 300}
 `)
+	id, wt, branch := p.start("--task", "Create two.txt containing: two")
+	p.step("completed", id, "first")
+	cmd := p.cmd("step", "run", id, "implement")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(filepath.Dir(wt), "attempts/implement/1/stdout.log")
+	waitFor(t, "the agent to start", func() bool { i, err := os.Stat(log); return err == nil && i.Size() > 0 })
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	want(t, "ready", get(p.ok("resume", id), "ready"), "[implement]")
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement")
+	want(t, "closed work ran once", p.git("show", branch+":one.txt"), "one")
+	want(t, "files", p.git("diff", "--name-only", "main", branch), "one.txt\ntwo.txt")
+}
+
+func realProject(t *testing.T, workflow string) *proj {
+	t.Helper()
+	p := newProject(t, workflow)
 	// The real CLIs need the user's environment.
 	p.env = nil
 	for _, kv := range os.Environ() {
@@ -54,8 +80,20 @@ steps:
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
 	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\n    optional: ['mcp__*']\nworktree:\n  ignore: [.atl]\n")
+	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task described above. Use only file editing tools, not the shell.")
+	p.commit("project")
+	return p
+}
+
+func realFlow(t *testing.T, agents [3]string) {
+	p := realProject(t, `version: 1
+steps:
+  - {id: design, type: agent, agents: [`+agents[0]+`], instructions: steps/design.md, produces: [design.md], timeout_seconds: 300}
+  - {id: implement, type: agent, depends_on: [design], agents: [`+agents[1]+`], instructions: steps/implement.md, requires: [design.md], timeout_seconds: 300}
+  - {id: check, type: command, depends_on: [implement], run: "sh check.sh"}
+  - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
+`)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
-	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task following the design. Use only file editing tools, not the shell.")
 	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
 	// The check asks for something the task does not say, so that the first
 	// implementation fails and has to be reopened with feedback.

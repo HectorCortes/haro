@@ -272,6 +272,35 @@ func TestInterruptedProcessKeepsClosedWorkAndResumes(t *testing.T) {
 	want(t, "design ran once", p.calls(), "claude-design opencode-implement opencode-implement")
 }
 
+func TestSignalStopsTheAgentAndRecordsIt(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, _ := p.start()
+	p.agent("design", `echo half > half.txt; (sleep 3; touch late.txt) & sleep 60`)
+	cmd := p.cmd("step", "run", id, "design")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "partial work", func() bool { return isThere(wt + "/half.txt") })
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	want(t, "recorded", get(p.ok("step", "output", id, "design"), "attempts.0.status"), "interrupted")
+	time.Sleep(3 * time.Second)
+	if isThere(wt + "/late.txt") {
+		t.Fatal("a descendant survived the signal")
+	}
+}
+
+func TestCommandsWorkFromInsideTheWorktree(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, _ := p.start()
+	p.dir = wt
+	want(t, "same project", get(p.ok("status", id), "execution_id"), id)
+}
+
 func TestDetachWaitAndCancel(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
