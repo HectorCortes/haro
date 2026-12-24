@@ -40,7 +40,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
                 [--feedback T | --feedback-file F] [--accept-changes] [--detach]
   haro step wait <execution> <step> [--timeout SECONDS]
-  haro step complete <execution> <step>
+  haro step complete <execution> <step> [--message T]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
   haro step cancel <execution> <step>
@@ -169,7 +169,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 }
 
 func (a *App) commands(all []string) []command {
-	var task, taskFile, branch, base, feedback, feedbackFile, reason string
+	var task, taskFile, branch, base, feedback, feedbackFile, reason, message string
 	var opts engine.RunOptions
 	var detach, cascade bool
 	var timeout int
@@ -242,8 +242,10 @@ func (a *App) commands(all []string) []command {
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.WaitStep(ctx, p[0], p[1], time.Duration(timeout)*time.Second)
 		}},
-		{name: "step complete", args: stepArgs, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.CompleteStep(ctx, p[0], p[1])
+		{name: "step complete", args: stepArgs, flags: func(fs *flag.FlagSet) {
+			fs.StringVar(&message, "message", "", "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.CompleteStep(ctx, p[0], p[1], message)
 		}},
 		{name: "step reopen", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			feedbackFlags(fs)

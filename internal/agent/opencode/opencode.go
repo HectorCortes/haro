@@ -27,6 +27,10 @@ const (
 // subagents, which do not appear in the event stream. A command may span lines.
 var rejection = regexp.MustCompile(`permission requested: (\S+) \((.*)`)
 
+// exhausted matches provider errors that waiting does not solve soon. OpenCode
+// keeps retrying them for hours. Ordinary rate limits are left to it.
+var exhausted = regexp.MustCompile(`error\.error="([^"]*(?i:usage limit|quota exceeded|exceeded your current quota|insufficient (?:credit|balance|quota))[^"]*)`)
+
 // Adapter runs OpenCode in non-interactive mode.
 type Adapter struct{}
 
@@ -58,9 +62,15 @@ type parser struct {
 	texts []string
 
 	denied, rejected, requested []string
+	blocked                     string
 }
 
+func (p *parser) Blocked() string { return p.blocked }
+
 func (p *parser) Diagnostic(line []byte) {
+	if m := exhausted.FindSubmatch(line); m != nil && p.blocked == "" {
+		p.blocked = string(m[1])
+	}
 	if m := rejection.FindSubmatch(line); m != nil {
 		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], strings.TrimSuffix(string(m[2]), "); auto-rejecting")))
 	}

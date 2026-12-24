@@ -27,6 +27,9 @@ type Parser interface {
 	Line(line []byte)
 	// Diagnostic receives each line of standard error.
 	Diagnostic(line []byte)
+	// Blocked returns why the CLI cannot continue although it is still
+	// running, or "". It is called after each Diagnostic.
+	Blocked() string
 	Result() Result
 }
 

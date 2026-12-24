@@ -167,6 +167,35 @@ steps:
 	contains(t, "logs are on", p.read(p.fake+"/calls/00-opencode-implement.args"), "--print-logs")
 }
 
+func TestExhaustedQuotaGivesWayAtOnce(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: opencode}, {harness: claude}], instructions: steps/implement.md}
+`)
+	p.agent("implement", `[ "$1" = run ] && { echo 'level=ERROR message="stream error" error.error="AI_APICallError: Free usage limit reached. Subscribe"' >&2; sleep 60; }`)
+	id, _, _ := p.start()
+	began := time.Now()
+	v := p.step("awaiting_close", id, "implement")
+	want(t, "first", get(v, "attempts.0.reason"), "agent_failed")
+	contains(t, "why", get(v, "attempts.0.message"), "Free usage limit reached")
+	want(t, "second", get(v, "attempts.1.harness"), "claude")
+	if time.Since(began) > 15*time.Second {
+		t.Fatal("it waited for an agent that could not continue")
+	}
+}
+
+func TestCommitMessageCanBeChosen(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, _, branch := p.start()
+	p.step("awaiting_close", id, "design")
+	p.ok("step", "complete", id, "design")
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement", "--message", "feat: add the feature\n\nWith a reason.")
+	contains(t, "message", p.git("log", "-1", "--format=%B", branch), "feat: add the feature\n\nWith a reason.\n\nHaro-Execution: "+id)
+}
+
 func TestFeedbackReopenAndCascade(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)

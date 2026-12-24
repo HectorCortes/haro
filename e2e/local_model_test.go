@@ -196,8 +196,8 @@ steps:
 		contains(t, "message", get(v, "attempts.0.message"), "scripted refusal")
 	})
 	t.Run("usage limit", func(t *testing.T) {
-		v, _ := run(t, "NEVER-ANSWER", 25, nil)
-		want(t, "status", get(v, "status"), "failed")
+		v, _ := run(t, "NEVER-ANSWER", 60, nil)
+		want(t, "reason", get(v, "reason"), "agent_failed")
 		contains(t, "message", get(v, "attempts.0.message"), "scripted usage limit")
 	})
 }

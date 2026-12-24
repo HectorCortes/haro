@@ -27,7 +27,8 @@ const (
 )
 
 // CompleteStep closes a step because the orchestrator accepted its work.
-func (e *Engine) CompleteStep(ctx context.Context, id, step string) (*StepResult, error) {
+// message is the commit message, or "" for a generic one.
+func (e *Engine) CompleteStep(ctx context.Context, id, step, message string) (*StepResult, error) {
 	s, err := e.open(ctx, id)
 	if err != nil {
 		return nil, err
@@ -47,7 +48,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step string) (*StepResult
 		return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
 	}
 	res := &StepResult{Step: step, Attempts: []AttemptView{}}
-	if err := s.closeStep(ctx, st, def, res); err != nil {
+	if err := s.closeStep(ctx, st, def, message, res); err != nil {
 		return nil, err
 	}
 	return s.result(ctx, st, res)
@@ -55,7 +56,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step string) (*StepResult
 
 // closeStep validates and keeps the artifacts, commits the work and records
 // the step as completed. If it is cut short, closing again continues safely.
-func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, res *StepResult) error {
+func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
 	if _, err := s.checkBranch(ctx); err != nil {
 		return err
 	}
@@ -71,7 +72,10 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	if err != nil {
 		return err
 	}
-	message := fmt.Sprintf("haro(%s): %s\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.Workflow, st.ID, s.exec.ID, st.ID, st.Attempt)
+	if message = strings.TrimSpace(message); message == "" {
+		message = fmt.Sprintf("haro(%s): %s", s.exec.Workflow, st.ID)
+	}
+	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
 	if err := s.wt.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
 		return fail("commit_failed", "%v", err)
 	}

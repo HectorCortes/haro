@@ -34,6 +34,11 @@ var (
 	errTimeout   = errors.New("timeout")
 )
 
+// blockedError is why an agent that is still running cannot continue.
+type blockedError string
+
+func (e blockedError) Error() string { return string(e) }
+
 // RunOptions changes how one attempt runs.
 type RunOptions struct {
 	Harness, Model, Effort, Feedback string
@@ -124,7 +129,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	if def.Type == workflow.Command && st.Status == awaitingClose {
 		// A command that succeeded closes itself.
-		if err := s.closeStep(ctx, st, def, res); err != nil {
+		if err := s.closeStep(ctx, st, def, "", res); err != nil {
 			var known *Error
 			if !errors.As(err, &known) {
 				return nil, err
@@ -350,6 +355,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
 	defer cancel()
+	ctx, stopBlocked := context.WithCancelCause(ctx)
+	defer stopBlocked(nil)
 
 	stdoutLog, err := createLog(filepath.Join(dir, "stdout.log"))
 	if err != nil {
@@ -383,7 +390,12 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			env = append(env, k+"="+v)
 		}
 		parser = adapter.NewParser()
-		reader, diagnostics = &lines{each: parser.Line}, &lines{each: parser.Diagnostic}
+		reader, diagnostics = &lines{each: parser.Line}, &lines{each: func(line []byte) {
+			parser.Diagnostic(line)
+			if why := parser.Blocked(); why != "" {
+				stopBlocked(blockedError(why))
+			}
+		}}
 		cmd.Stdin = strings.NewReader(prompt)
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog, diagnostics)
 	}
@@ -403,9 +415,12 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	}
 	needed := s.neededDenials(c.Harness, res.Denials)
 	var exit *exec.ExitError
+	var blocked blockedError
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errCancelled):
 		a.Status, a.Reason = cancelled, cancelled
+	case errors.As(cause, &blocked):
+		a.Reason, a.Message = "agent_failed", string(blocked)
 	case errors.Is(cause, errTimeout):
 		a.Reason, a.Message = "timeout", strings.TrimSpace(fmt.Sprintf("stopped after %s\n%s", limit, lastLine(stderr.String())))
 	case cause != nil:

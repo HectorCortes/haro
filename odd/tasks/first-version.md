@@ -50,3 +50,6 @@ The product definition is the specification. References below use its section na
 - Found and fixed: a rule that denies an OpenCode tool for every input removes the tool, and the attempt appears as an unavailable tool. Haro took the step as successful. It affected both versions.
 - Seen once, not reproduced: OpenCode 1.18.31 kept running until the timeout in two local cases while 1.19.6 ran at the same time. Haro stopped it as expected.
 - Pending: OpenCode 1.19.6 with a real model through Haro.
+- Trial in a public repository (2026-12-24, `dustin/go-humanize`, temporary clone): an orchestrator agent drove Haro using only `haro guide`. It stopped for design approval, repeated the design with the user's feedback, implemented, tested, fell back from OpenCode (real quota exhausted) to Claude for verification, and reported. The result passed acceptance tests the agents never saw; the base branch was untouched.
+- Friction found and fixed: an exhausted quota now gives way to the next agent at once instead of at the timeout, and `step complete --message` sets the commit message.
+- T5 remains open: the trial used a public repository, not one of the user's.

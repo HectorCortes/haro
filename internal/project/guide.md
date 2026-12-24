@@ -17,7 +17,7 @@ Follow the workflow's `instructions`. If the user names a branch, pass it with `
 
 Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
 
-- `awaiting_close`: read the agent's output. Accept it with `haro step complete <execution> <step>`, or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
+- `awaiting_close`: read the agent's output. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
 - `completed`: command steps close themselves.
 - `failed`: read `reason` and `message`. For `permission_denied`, ask the user before changing any permission.
 
