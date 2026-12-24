@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -43,13 +44,15 @@ type parser struct{ res agent.Result }
 
 func (p *parser) Line(line []byte) {
 	var ev struct {
-		Type      string   `json:"type"`
-		Subtype   string   `json:"subtype"`
-		SessionID string   `json:"session_id"`
-		IsError   bool     `json:"is_error"`
-		Result    string   `json:"result"`
-		Errors    []string `json:"errors"`
-		Cost      float64  `json:"total_cost_usd"`
+		Type      string          `json:"type"`
+		Subtype   string          `json:"subtype"`
+		SessionID string          `json:"session_id"`
+		IsError   bool            `json:"is_error"`
+		Result    string          `json:"result"`
+		Errors    []string        `json:"errors"`
+		Cost      float64         `json:"total_cost_usd"`
+		Message   json.RawMessage `json:"message"`
+		Parent    string          `json:"parent_tool_use_id"`
 		Denials   []struct {
 			Tool  string         `json:"tool_name"`
 			Input map[string]any `json:"tool_input"`
@@ -60,6 +63,9 @@ func (p *parser) Line(line []byte) {
 	}
 	if ev.SessionID != "" {
 		p.res.SessionID = ev.SessionID
+	}
+	if ev.Type == "assistant" && ev.Parent == "" { // subagents choose their own model
+		p.answered(ev.Message)
 	}
 	if ev.Type != "result" {
 		return
@@ -76,6 +82,18 @@ func (p *parser) Line(line []byte) {
 		return
 	}
 	p.res.Finished = true
+}
+
+// answered records the model of a message. Claude Code marks with <synthetic>
+// the messages it writes itself.
+func (p *parser) answered(message json.RawMessage) {
+	var m struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(message, &m) != nil || m.Model == "" || m.Model == "<synthetic>" || slices.Contains(p.res.Models, m.Model) {
+		return
+	}
+	p.res.Models = append(p.res.Models, m.Model)
 }
 
 func (p *parser) Diagnostic([]byte) {}

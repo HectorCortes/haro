@@ -73,6 +73,7 @@ Every agent step also ends with a result that Haro asks for, checks and records:
 - Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
 - The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
 - If an agent lacks a permission the step fails and says which. Claude Code's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.
+- The report shows, for each attempt, the model you asked for (`model`) and, with Claude Code, the exact ones that answered (`models_used`). OpenCode does not say which model answered.
 - Full output is kept in `.haro/state/`, unredacted and readable only by you.
 
 ### Release verification notes

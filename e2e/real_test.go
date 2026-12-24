@@ -122,7 +122,10 @@ steps:
 	run := func(id, step string, args ...string) {
 		t.Helper()
 		v := p.step("awaiting_close", id, step, args...)
-		t.Logf("%s: %s cost=%s", step, get(v, "attempts.0.harness"), get(v, "attempts.0.cost_usd"))
+		t.Logf("%s: %s models=%s cost=%s", step, get(v, "attempts.0.harness"), get(v, "attempts.0.models_used"), get(v, "attempts.0.cost_usd"))
+		if get(v, "attempts.0.harness") == "claude" {
+			contains(t, "model that answered", get(v, "attempts.0.models_used"), "claude-")
+		}
 		p.ok("step", "complete", id, step)
 	}
 	defer func() {

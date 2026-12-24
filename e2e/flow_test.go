@@ -73,6 +73,9 @@ func TestFullFlow(t *testing.T) {
 	want(t, "changes", get(r, "changes"), "[map[path:app.txt status:modified] map[path:feature.txt status:added]]")
 	want(t, "git agrees", p.git("diff", "--name-only", "main", branch), "app.txt\nfeature.txt")
 	want(t, "cost", get(r, "cost_usd"), "1.25")
+	want(t, "requested model", get(r, "steps.0.history.0.model"), "m1")
+	want(t, "model that answered", get(r, "steps.0.history.0.models_used"), "[claude-exact-1]")
+	want(t, "unknown when the CLI does not say it", get(r, "steps.1.history.0.models_used"), "")
 	want(t, "user checkout untouched", p.read(p.dir+"/app.txt"), "uncommitted user work\n")
 	want(t, "user branch untouched", p.git("branch", "--show-current"), "main")
 	want(t, "nothing of haro is left to commit", p.git("status", "--porcelain"), "M app.txt")
@@ -86,6 +89,19 @@ func TestInitTemplateIsValidAndKeepsExistingFiles(t *testing.T) {
 	p.write(".haro/config.yaml", "version: 1\n")
 	want(t, "created again", get(p.ok("init"), "created"), "[]")
 	want(t, "config kept", p.read(p.dir+"/.haro/config.yaml"), "version: 1\n")
+}
+
+func TestSuggestedTestStepWorksOnceUncommented(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, "")
+	const file = ".haro/workflows/feature/workflow.yaml"
+	text := p.read(p.dir + "/" + file)
+	text = strings.NewReplacer("  # - id: test", "  - id: test", "  #   ", "    ", "depends_on: [implement]\n    agents", "depends_on: [test]\n    agents").Replace(text)
+	p.write(file, text)
+	v := p.ok("workflows", "describe", "feature")
+	want(t, "step", get(v, "steps.2.id"), "test")
+	want(t, "command", get(v, "steps.2.run"), "npm test")
+	want(t, "verify", get(v, "steps.3.depends_on"), "[test]")
 }
 
 func TestMissingArtifactCannotBeClosed(t *testing.T) {

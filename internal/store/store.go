@@ -10,15 +10,19 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // database driver
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
-// upgrade turns version 1 into version 2, which added the agents' results.
-const upgrade = `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`
+// upgrades holds, at position n, the change from version n to n+1.
+var upgrades = [schemaVersion]string{
+	1: `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
+	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
+}
 
 const schema = `
 CREATE TABLE executions (
@@ -40,6 +44,7 @@ CREATE TABLE attempts (
 	reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
 	feedback TEXT NOT NULL DEFAULT '', denials TEXT NOT NULL DEFAULT '[]', cost_usd REAL NOT NULL DEFAULT 0,
 	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
+	models_used TEXT NOT NULL DEFAULT '[]',
 	PRIMARY KEY (execution_id, step_id, number),
 	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
 );
@@ -75,21 +80,24 @@ type Step struct {
 
 // Attempt is one run of a step.
 type Attempt struct {
-	Step      string   `json:"step"`
-	Number    int      `json:"number"`
-	Status    string   `json:"status"`
-	Harness   string   `json:"harness,omitempty"`
-	Model     string   `json:"model,omitempty"`
-	Effort    string   `json:"effort,omitempty"`
-	SessionID string   `json:"session_id,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
-	Message   string   `json:"message,omitempty"`
-	Output    string   `json:"output,omitempty"`
-	Feedback  string   `json:"feedback,omitempty"`
-	Denials   []string `json:"denied_permissions,omitempty"`
-	CostUSD   float64  `json:"cost_usd,omitempty"`
-	StartedAt string   `json:"started_at"`
-	EndedAt   string   `json:"ended_at,omitempty"`
+	Step    string `json:"step"`
+	Number  int    `json:"number"`
+	Status  string `json:"status"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// ModelsUsed lists the models that answered, if the CLI says so. Model is
+	// what was requested.
+	ModelsUsed []string `json:"models_used,omitempty"`
+	SessionID  string   `json:"session_id,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	Message    string   `json:"message,omitempty"`
+	Output     string   `json:"output,omitempty"`
+	Feedback   string   `json:"feedback,omitempty"`
+	Denials    []string `json:"denied_permissions,omitempty"`
+	CostUSD    float64  `json:"cost_usd,omitempty"`
+	StartedAt  string   `json:"started_at"`
+	EndedAt    string   `json:"ended_at,omitempty"`
 	// Result is what the agent reported, or nil if it reported nothing valid.
 	Result *Result `json:"result,omitempty"`
 }
@@ -162,13 +170,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	switch version {
-	case schemaVersion:
+	switch {
+	case version == schemaVersion:
 		return nil
-	case 0, 1:
+	case version >= 0 && version < schemaVersion:
 		change := schema
-		if version == 1 {
-			change = upgrade
+		if version > 0 {
+			change = strings.Join(upgrades[version:], "\n")
 		}
 		if _, err := tx.ExecContext(ctx, change+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
 			return err
@@ -260,14 +268,21 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 	if err != nil && t.err == nil {
 		t.err = err
 	}
+	if a.ModelsUsed == nil {
+		a.ModelsUsed = []string{}
+	}
+	models, err := json.Marshal(a.ModelsUsed)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
 	result := []byte{}
 	if a.Result != nil {
 		if result, err = json.Marshal(a.Result); err != nil && t.err == nil {
 			t.err = err
 		}
 	}
-	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=? WHERE execution_id=? AND step_id=? AND number=?`,
-		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), execution, a.Step, a.Number)
+	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=? WHERE execution_id=? AND step_id=? AND number=?`,
+		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), execution, a.Step, a.Number)
 }
 
 // SaveArtifact records a validated artifact.
@@ -341,9 +356,12 @@ func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
-		var denials, result string
+		var denials, result, models string
 		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
-			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result); err != nil {
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models); err != nil {
+			return a, err
+		}
+		if err := json.Unmarshal([]byte(models), &a.ModelsUsed); err != nil {
 			return a, err
 		}
 		if result != "" {
@@ -352,7 +370,7 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 			}
 		}
 		return a, json.Unmarshal([]byte(denials), &a.Denials)
-	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result
+	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used
 		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
 }
 

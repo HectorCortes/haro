@@ -6,7 +6,16 @@ import (
 	"testing"
 )
 
-func TestStateOfThePreviousVersionIsKept(t *testing.T) {
+func TestStateOfPreviousVersionsIsKept(t *testing.T) {
+	for name, downgrade := range map[string]string{
+		"1": "ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
+		"2": "ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
+	} {
+		t.Run(name, func(t *testing.T) { testUpgrade(t, downgrade) })
+	}
+}
+
+func testUpgrade(t *testing.T, downgrade string) {
 	ctx, path := context.Background(), filepath.Join(t.TempDir(), "haro.db")
 	s, err := Open(ctx, path)
 	if err != nil {
@@ -19,7 +28,7 @@ func TestStateOfThePreviousVersionIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(ctx, "ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;"); err != nil {
+	if _, err := s.db.ExecContext(ctx, downgrade); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -31,11 +40,11 @@ func TestStateOfThePreviousVersionIsKept(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Result != nil {
 		t.Fatalf("%+v %v", list, err)
 	}
-	list[0].Status, list[0].Result = "succeeded", &Result{Outcome: "pass", Summary: "ok"}
+	list[0].Status, list[0].Result, list[0].ModelsUsed = "succeeded", &Result{Outcome: "pass", Summary: "ok"}, []string{"m"}
 	if err := s.Update(ctx, func(tx *Tx) { tx.FinishAttempt("e", &list[0]) }); err != nil {
 		t.Fatal(err)
 	}
-	if list, err = s.Attempts(ctx, "e", "a"); err != nil || list[0].Result == nil || list[0].Result.Summary != "ok" {
+	if list, err = s.Attempts(ctx, "e", "a"); err != nil || list[0].Result == nil || list[0].Result.Summary != "ok" || len(list[0].ModelsUsed) != 1 {
 		t.Fatalf("%+v %v", list, err)
 	}
 }

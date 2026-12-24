@@ -412,7 +412,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		reader.flush() // the last line may not end in a newline
 		diagnostics.flush()
 		res = parser.Result()
-		a.Output, a.SessionID, a.Denials, a.CostUSD = res.Text, res.SessionID, res.Denials, res.CostUSD
+		a.Output, a.SessionID, a.Denials, a.CostUSD, a.ModelsUsed = res.Text, res.SessionID, res.Denials, res.CostUSD, res.Models
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}

@@ -20,6 +20,9 @@ type Result struct {
 	// Denials lists the actions the CLI refused for lack of permission.
 	Denials []string
 	CostUSD float64
+	// Models lists the models that answered, in order of appearance. It is
+	// empty when the CLI does not say.
+	Models []string
 }
 
 // Parser reads the CLI's output line by line.

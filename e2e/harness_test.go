@@ -48,6 +48,7 @@ RESULT='{"outcome":"pass","summary":"done","findings":[]}'
 
 const fakeClaude = `
 echo '{"type":"system","subtype":"init","session_id":"c-1"}'
+echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_id":null}'
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
 D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'

@@ -19,6 +19,13 @@ steps:
     instructions: steps/implement.md
     requires: [design.md]
 
+  # Recommended: run your project's tests before verifying. Uncomment this
+  # step, set your command, and change depends_on of verify to [test].
+  # - id: test
+  #   type: command
+  #   depends_on: [implement]
+  #   run: npm test
+
   - id: verify
     type: agent
     depends_on: [implement]
