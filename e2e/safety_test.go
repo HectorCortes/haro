@@ -172,8 +172,7 @@ func TestArtifactsFolderReplacedByALink(t *testing.T) {
 	p := newFlow(t)
 	id, wt, _ := p.start()
 	p.agent("design", `rm -rf .haro/artifacts; ln -s .. .haro/artifacts; echo D > design.md`)
-	p.step("awaiting_close", id, "design")
-	p.fails("invalid_artifacts", "step", "complete", id, "design")
+	want(t, "reason", get(p.step("failed", id, "design"), "reason"), "invalid_result")
 	p.fails("invalid_artifacts", "step", "run", id, "design")
 	want(t, "nothing moved", p.read(wt+"/design.md"), "D\n")
 }

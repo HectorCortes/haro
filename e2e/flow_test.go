@@ -207,8 +207,8 @@ func TestFeedbackReopenAndCascade(t *testing.T) {
 	p.step("awaiting_close", id, "implement")
 	p.ok("step", "complete", id, "implement")
 	p.step("completed", id, "check")
-	p.agent("verify", `echo FAIL > .haro/artifacts/verification.md`)
-	p.step("awaiting_close", id, "verify")
+	p.agent("verify", `echo BUG > .haro/artifacts/verification.md; RESULT='{"outcome":"fail","summary":"bug"}'`)
+	p.step("failed", id, "verify")
 
 	p.fails("feedback_required", "step", "reopen", id, "implement")
 	p.fails("cascade_required", "step", "reopen", id, "implement", "--feedback", "BUG-1")
@@ -221,6 +221,7 @@ func TestFeedbackReopenAndCascade(t *testing.T) {
 	p.step("completed", id, "check")
 	p.agent("verify", `echo PASS > .haro/artifacts/verification.md`)
 	p.step("awaiting_close", id, "verify")
+	contains(t, "later steps know what changed", p.prompt("verify"), "Feedback given to design", "SHORTER", "Feedback given to implement", "BUG-1", "BUG-2")
 	p.ok("step", "complete", id, "verify")
 	want(t, "final content", p.git("show", branch+":feature.txt"), "fixed")
 	want(t, "history kept", p.git("rev-list", "--count", "main.."+branch), "2")
@@ -530,6 +531,7 @@ func TestInvalidDefinitions(t *testing.T) {
 		"dep":       {step("type: command, run: x, depends_on: [z]"), `unknown step "z"`},
 		"requires":  {step("type: command, run: x, requires: [z]"), `no step produces "z"`},
 		"escape":    {step("type: command, run: x, produces: [../z]"), "without '..'"},
+		"reserved":  {step("type: command, run: x, produces: [Result.json]"), "reserved"},
 		"harness":   {step("type: agent, agents: [{harness: gemini}], instructions: steps/design.md"), "gemini"},
 		"flag":      {step("type: agent, agents: [{harness: claude, model: --x}], instructions: steps/design.md"), "invalid model"},
 		"outside":   {step("type: agent, agents: [{harness: claude}], instructions: ../../../app.txt"), "instructions"},

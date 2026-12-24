@@ -309,7 +309,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			return nil, err
 		}
 	}
-	if err := s.clearProduced(def, filepath.Join(dir, "previous")); err != nil {
+	if err := s.clearProduced(append([]string{workflow.ResultFile}, def.Produces...), filepath.Join(dir, "previous")); err != nil {
 		return nil, err
 	}
 	id := s.exec.ID
@@ -323,6 +323,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	}
 
 	s.execute(ctx, def, c, prompt, dir, a)
+	if def.Type == workflow.Agent {
+		s.judge(a, dir)
+	}
 
 	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
 	for i := range a.Denials {

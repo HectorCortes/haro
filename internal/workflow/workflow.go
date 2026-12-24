@@ -19,6 +19,10 @@ import (
 // Version is the only supported workflow version.
 const Version = 1
 
+// ResultFile is where agents report the result of a step. No step can produce
+// a file with this name.
+const ResultFile = "result.json"
+
 // Step types.
 const (
 	Command = "command"
@@ -231,6 +235,9 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 		for _, a := range s.Produces {
 			if !filepath.IsLocal(filepath.FromSlash(a)) || filepath.ToSlash(filepath.Clean(a)) != a || a == "." {
 				return fmt.Errorf("steps.%s.produces: %q must be a relative path without '..'", s.ID, a)
+			}
+			if strings.EqualFold(a, ResultFile) {
+				return fmt.Errorf("steps.%s.produces: %q is reserved for the result of each step", s.ID, a)
 			}
 			if other := producers[a]; other != "" {
 				return fmt.Errorf("steps.%s.produces: %q is already produced by %s", s.ID, a, other)

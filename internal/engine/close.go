@@ -157,15 +157,15 @@ func (s *session) readProduced(def *workflow.Step) (map[string][]byte, error) {
 	return files, nil
 }
 
-// clearProduced moves the files of an earlier attempt out of the worktree, so
-// that an old result cannot pass for a new one.
-func (s *session) clearProduced(def *workflow.Step, to string) error {
+// clearProduced moves files that an attempt left in the artifacts folder out
+// of the worktree, so that an old result cannot pass for a new one.
+func (s *session) clearProduced(names []string, to string) error {
 	root, err := os.OpenRoot(s.wt.Dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	for _, name := range def.Produces {
+	for _, name := range names {
 		// Opening the folder through root proves it is inside the worktree.
 		dir, err := root.OpenRoot(path.Dir(path.Join(artifactsDir, name)))
 		if errors.Is(err, fs.ErrNotExist) {

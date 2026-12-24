@@ -39,6 +39,9 @@ const (
 	interrupted = "interrupted"
 )
 
+// reportedFailure is the reason of a step whose agent said that it failed.
+const reportedFailure = "reported_failure"
+
 // artifactsDir is where agents leave artifacts, inside the worktree. It is
 // never committed.
 const artifactsDir = ".haro/artifacts"
@@ -342,6 +345,8 @@ type StepView struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 	Attempts  int      `json:"attempts"`
 	Commit    string   `json:"commit,omitempty"`
+	// Result is what the agent reported in the latest attempt.
+	Result *store.Result `json:"result,omitempty"`
 }
 
 // StatusView is the public state of an execution.
@@ -367,7 +372,15 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	open := s.openStep()
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		v.Steps = append(v.Steps, StepView{st.ID, def.Type, st.Status, st.Reason, def.DependsOn, st.Attempt, st.Commit})
+		step := StepView{ID: st.ID, Type: def.Type, Status: st.Status, Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
+		if st.Status != pending && st.Status != running && st.Attempt > 0 {
+			attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+			if err != nil {
+				return nil, err
+			}
+			step.Result = attempts[len(attempts)-1].Result
+		}
+		v.Steps = append(v.Steps, step)
 		if open == nil && !s.exec.Cancelled && (st.Status == pending || st.Status == failed) && len(s.blockers(def)) == 0 {
 			v.Ready = append(v.Ready, st.ID)
 		}
@@ -393,6 +406,11 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			fmt.Sprintf("haro step run %s %s --feedback <text>", id, open.ID))
 	default:
 		for _, r := range v.Ready {
+			if st, _, err := s.step(r); err == nil && st.Reason == reportedFailure {
+				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
+					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r))
+				continue
+			}
 			v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r))
 		}
 	}
@@ -463,15 +481,30 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		return nil, err
 	}
 	defer s.close()
-	st, _, err := s.step(step)
+	st, def, err := s.step(step)
 	if err != nil {
 		return nil, err
 	}
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
-	if st.Status != pending || st.Attempt > 0 {
-		return nil, fail("invalid_state", "only a step that never ran can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
+	reported := st.Status == failed && st.Reason == reportedFailure
+	if !reported && (st.Status != pending || st.Attempt > 0) {
+		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
+	}
+	if reported && exists(s.wt.Dir) {
+		changes, err := s.wt.Changes(ctx, s.uncommitted())
+		if err != nil {
+			return nil, err
+		}
+		if len(changes) > 0 {
+			return nil, fail("unclosed_changes", "%s cannot be skipped because there are uncommitted changes: %s. Discard them in the worktree first",
+				step, brief(changes)).with("changes", changes).with("worktree", s.wt.Dir)
+		}
+		// Its files are not artifacts, but they explain the failure.
+		if err := s.clearProduced(def.Produces, filepath.Join(s.evidenceDir(step, st.Attempt), "produced")); err != nil {
+			return nil, err
+		}
 	}
 	st.Status, st.Reason = skipped, reason
 	if err := s.st.Update(ctx, func(tx *store.Tx) {

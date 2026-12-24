@@ -23,9 +23,21 @@ type toolCall struct {
 
 var artifactLine = regexp.MustCompile(`(?m)^\s*- (/.*/\.haro/artifacts/.+)$`)
 
-// plan decides what the scripted model does for a prompt: the calls after the
-// word SCRIPT, or the work that the real scenarios ask for.
+var resultPath = regexp.MustCompile(`/.*/\.haro/artifacts/result\.json`)
+
+// plan decides what the scripted model does for a prompt: its work and, when
+// Haro asks for it, the result of the step.
 func plan(prompt string) []toolCall {
+	calls := work(prompt)
+	if file := resultPath.FindString(prompt); file != "" {
+		calls = append(calls, toolCall{"write", obj{"filePath": file, "content": `{"outcome":"pass","summary":"scripted","findings":[]}`}})
+	}
+	return calls
+}
+
+// work returns the calls after the word SCRIPT, or what the real scenarios
+// ask for.
+func work(prompt string) []toolCall {
 	if _, script, ok := strings.Cut(prompt, "SCRIPT "); ok {
 		var calls []toolCall
 		_ = json.NewDecoder(strings.NewReader(script)).Decode(&calls)

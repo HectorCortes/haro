@@ -109,7 +109,7 @@ steps:
   - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
 `, env...)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
-	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
+	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. Write in your file whether it does what the task asks. The step fails if it does not. Do not use the shell.")
 	// The check asks for something the task does not say, so that the first
 	// implementation fails and has to be reopened with feedback. It is outside
 	// the repository, where the agent would find it.
@@ -134,7 +134,7 @@ steps:
 		}
 		want(t, "user checkout untouched", p.git("status", "--porcelain", "--", ".", ":(exclude).atl"), "")
 	}()
-	id, wt, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
+	id, _, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
 	run(id, "design")
 	run(id, "implement")
 	failed := p.step("failed", id, "check")
@@ -144,7 +144,6 @@ steps:
 	run(id, "implement")
 	p.step("completed", id, "check")
 	p.step("awaiting_close", id, "verify")
-	contains(t, "verdict", p.read(wt+"/.haro/artifacts/verification.md"), "")
 	p.ok("step", "complete", id, "verify")
 	r := p.ok("report", id)
 	want(t, "status", get(r, "status"), "completed")

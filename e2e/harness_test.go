@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, FAIL or TEXT.
+// may set DENY, FAIL, TEXT or RESULT.
 const fakePrelude = `#!/bin/sh
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
@@ -40,7 +40,9 @@ printf '%s\n' "$@" > "$call.args.tmp"; cat > "$call.prompt.tmp"
 mv "$call.args.tmp" "$call.args"; mv "$call.prompt.tmp" "$FAKE/last-$HARO_STEP.prompt"
 [ -r /proc/$$/environ ] && tr '\0' '\n' < /proc/$$/environ | grep '^PWD=' > "$FAKE/pwd-$HARO_STEP"
 TEXT=done
+RESULT='{"outcome":"pass","summary":"done","findings":[]}'
 [ -f "$FAKE/$HARO_STEP.sh" ] && . "$FAKE/$HARO_STEP.sh"
+[ "$RESULT" = none ] || { mkdir -p .haro/artifacts; printf '%s' "$RESULT" > .haro/artifacts/result.json; }
 [ "$NAME_FAIL" = NAME ] && FAIL=boom
 `
 

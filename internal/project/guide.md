@@ -17,9 +17,11 @@ Follow the workflow's `instructions`. If the user names a branch, pass it with `
 
 Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
 
-- `awaiting_close`: read the agent's output. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
+- `awaiting_close`: the agent reported success in its `result` (`outcome`, `summary`, `findings`). That is its own account: read it, and check the work when it matters. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
 - `completed`: command steps close themselves.
 - `failed`: read `reason` and `message`. For `permission_denied`, ask the user before changing any permission.
+  - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
+  - `invalid_result`: the agent did not leave a valid result. Run the step again.
 
 If a run answers `unclosed_changes`, another unfinished step left uncommitted files. Look at them in the worktree: if they belong in the result, repeat with `--accept-changes`.
 

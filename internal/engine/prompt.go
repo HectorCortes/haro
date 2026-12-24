@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -31,6 +33,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
 	operating := fmt.Sprintf(operatingText, s.wt.Dir, s.exec.Branch)
+	operating += fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
 	if len(def.Produces) > 0 {
 		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {
@@ -44,6 +47,26 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 	section("How to work", operating)
 	if s.exec.Task != "" {
 		section("Task", s.exec.Task)
+	}
+	// Without it, a later step would judge the work by requirements that changed.
+	ancestors := s.flow.Ancestors(def.ID)
+	for _, st := range s.steps {
+		if !ancestors[st.ID] {
+			continue
+		}
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+		if err != nil {
+			return "", err
+		}
+		var given []string
+		for _, a := range attempts {
+			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
+				given = append(given, a.Feedback)
+			}
+		}
+		if len(given) > 0 {
+			section("Feedback given to "+st.ID, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(given, "\n\n"))
+		}
 	}
 	section("Step: "+def.ID, def.InstructionsText)
 	for _, k := range def.Skills {
@@ -69,6 +92,13 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 		prior := fmt.Sprintf("This step was attempted before. Its changes are still in the worktree: review them and continue from there.\n\nResult of attempt %d: %s", last.Number, last.Status)
 		if last.Message != "" {
 			prior += "\n" + last.Message
+		}
+		if last.Result != nil {
+			result, err := json.Marshal(last.Result)
+			if err != nil {
+				return "", err
+			}
+			prior += "\n\nThe result it reported:\n\n" + string(result)
 		}
 		if last.Output != "" {
 			prior += "\n\nIts final message:\n\n" + redact.Bound(last.Output, maxPriorText)

@@ -15,7 +15,10 @@ import (
 	_ "modernc.org/sqlite" // database driver
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
+
+// upgrade turns version 1 into version 2, which added the agents' results.
+const upgrade = `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`
 
 const schema = `
 CREATE TABLE executions (
@@ -36,7 +39,7 @@ CREATE TABLE attempts (
 	harness TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
 	reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
 	feedback TEXT NOT NULL DEFAULT '', denials TEXT NOT NULL DEFAULT '[]', cost_usd REAL NOT NULL DEFAULT 0,
-	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '',
+	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (execution_id, step_id, number),
 	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
 );
@@ -87,6 +90,28 @@ type Attempt struct {
 	CostUSD   float64  `json:"cost_usd,omitempty"`
 	StartedAt string   `json:"started_at"`
 	EndedAt   string   `json:"ended_at,omitempty"`
+	// Result is what the agent reported, or nil if it reported nothing valid.
+	Result *Result `json:"result,omitempty"`
+}
+
+// Outcomes an agent can report.
+const (
+	Pass = "pass"
+	Fail = "fail"
+)
+
+// Result is the agent's own account of an attempt.
+type Result struct {
+	Outcome  string    `json:"outcome"`
+	Summary  string    `json:"summary"`
+	Findings []Finding `json:"findings"`
+}
+
+// Finding is a problem or note in a Result.
+type Finding struct {
+	File    string `json:"file,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Message string `json:"message"`
 }
 
 // Artifact is a validated file produced by an attempt.
@@ -140,8 +165,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	switch version {
 	case schemaVersion:
 		return nil
-	case 0:
-		if _, err := tx.ExecContext(ctx, schema+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
+	case 0, 1:
+		change := schema
+		if version == 1 {
+			change = upgrade
+		}
+		if _, err := tx.ExecContext(ctx, change+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -231,8 +260,14 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 	if err != nil && t.err == nil {
 		t.err = err
 	}
-	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=? WHERE execution_id=? AND step_id=? AND number=?`,
-		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, execution, a.Step, a.Number)
+	result := []byte{}
+	if a.Result != nil {
+		if result, err = json.Marshal(a.Result); err != nil && t.err == nil {
+			t.err = err
+		}
+	}
+	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=? WHERE execution_id=? AND step_id=? AND number=?`,
+		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), execution, a.Step, a.Number)
 }
 
 // SaveArtifact records a validated artifact.
@@ -306,13 +341,18 @@ func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
-		var denials string
+		var denials, result string
 		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
-			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt); err != nil {
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result); err != nil {
 			return a, err
 		}
+		if result != "" {
+			if err := json.Unmarshal([]byte(result), &a.Result); err != nil {
+				return a, err
+			}
+		}
 		return a, json.Unmarshal([]byte(denials), &a.Denials)
-	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at
+	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result
 		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
 }
 
