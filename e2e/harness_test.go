@@ -38,6 +38,7 @@ n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
 printf '%s\n' "$@" > "$call.args.tmp"; cat > "$call.prompt.tmp"
 mv "$call.args.tmp" "$call.args"; mv "$call.prompt.tmp" "$FAKE/last-$HARO_STEP.prompt"
+[ -r /proc/$$/environ ] && tr '\0' '\n' < /proc/$$/environ | grep '^PWD=' > "$FAKE/pwd-$HARO_STEP"
 TEXT=done
 [ -f "$FAKE/$HARO_STEP.sh" ] && . "$FAKE/$HARO_STEP.sh"
 [ "$NAME_FAIL" = NAME ] && FAIL=boom

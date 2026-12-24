@@ -179,7 +179,7 @@ func (s *session) shell(ctx context.Context, line string, timeout time.Duration)
 	defer cancel()
 	out := newCapture()
 	cmd := process.Shell(line)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, gitrepo.CleanEnv(), out, out
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(gitrepo.CleanEnv(), "PWD="+s.wt.Dir), out, out
 	err := process.Run(ctx, cmd)
 	if ctx.Err() != nil {
 		err = ctx.Err()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -22,6 +23,9 @@ type Harness struct {
 	Agent  string            `yaml:"agent"`
 	Allow  []string          `yaml:"allow"`
 	Env    map[string]string `yaml:"env"`
+	// Optional lists tools, by name or pattern, whose denial is recorded but
+	// does not fail a step.
+	Optional []string `yaml:"optional"`
 }
 
 // Worktree configures how each execution's folder is prepared.
@@ -43,8 +47,7 @@ type Config struct {
 
 // Load reads and validates the configuration under root.
 func Load(root string) (*Config, error) {
-	path := filepath.Join(root, ".haro", "config.yaml")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(root, ".haro", "config.yaml"))
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +61,11 @@ func Load(root string) (*Config, error) {
 		return nil, fmt.Errorf(".haro/config.yaml: version must be %d, found %d", Version, c.Version)
 	}
 	for name, h := range c.Harnesses {
+		for _, pattern := range h.Optional {
+			if _, err := path.Match(pattern, ""); err != nil {
+				return nil, fmt.Errorf(".haro/config.yaml: harnesses.%s.optional: invalid pattern %q", name, pattern)
+			}
+		}
 		for _, rule := range h.Allow {
 			if strings.TrimSpace(rule) == "" || strings.HasPrefix(rule, "-") {
 				return nil, fmt.Errorf(".haro/config.yaml: harnesses.%s.allow: invalid rule %q", name, rule)

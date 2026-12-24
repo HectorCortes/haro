@@ -53,7 +53,7 @@ steps:
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
-	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\nworktree:\n  ignore: [.atl]\n")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\n    optional: ['mcp__*']\nworktree:\n  ignore: [.atl]\n")
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
 	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task following the design. Use only file editing tools, not the shell.")
 	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
@@ -71,6 +71,9 @@ steps:
 		t.Logf("%s: %s cost=%s", step, get(v, "attempts.0.harness"), get(v, "attempts.0.cost_usd"))
 		p.ok("step", "complete", id, step)
 	}
+	defer func() {
+		want(t, "user checkout untouched", p.git("status", "--porcelain", "--", ".", ":(exclude).atl"), "")
+	}()
 	id, wt, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
 	run(id, "design")
 	run(id, "implement")

@@ -38,6 +38,9 @@ func TestFullFlow(t *testing.T) {
 	want(t, "branch", branch, "haro/flow-"+id)
 
 	d := p.step("awaiting_close", id, "design")
+	if pwd := p.fake + "/pwd-design"; isThere(pwd) { // OpenCode trusts PWD over its real directory
+		want(t, "PWD", p.read(pwd), "PWD="+wt+"\n")
+	}
 	want(t, "carried", get(d, "carried_changes.0"), "")
 	contains(t, "design prompt", p.prompt("design"), "Add the feature", "INSTRUCTIONS-design", "SKILL-CONTENT", ".haro/artifacts/design.md", branch)
 	args := p.read(p.fake + "/calls/00-claude-design.args")
@@ -113,6 +116,18 @@ func TestDeniedPermissionFailsTheStepWithoutTryingAnotherAgent(t *testing.T) {
 	v = p.step("failed", id, "implement")
 	want(t, "opencode reason", get(v, "reason"), "permission_denied")
 	want(t, "calls", p.calls(), "claude-design claude-design opencode-implement")
+}
+
+func TestDenialOfAnOptionalToolIsOnlyRecorded(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    optional: ['Ba*']\n")
+	p.agent("design", `DENY="npm test"; echo d > .haro/artifacts/design.md`)
+	id, _, _ := p.start()
+	v := p.step("awaiting_close", id, "design")
+	contains(t, "recorded", get(v, "attempts.0.denied_permissions"), "Bash(npm test)")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    optional: ['[']\n")
+	p.fails("invalid_config", "status")
 }
 
 func TestAlternativesAndOverrides(t *testing.T) {

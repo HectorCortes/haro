@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -310,7 +311,9 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		cmd.Stdin = strings.NewReader(prompt)
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog)
 	}
-	cmd.Dir, cmd.Env = s.wt.Dir, env
+	// Some CLIs trust PWD over the directory they run in; an inherited value
+	// would send their work to the user's checkout.
+	cmd.Dir, cmd.Env = s.wt.Dir, append(env, "PWD="+s.wt.Dir)
 	runErr := process.Run(ctx, cmd)
 
 	var res agent.Result
@@ -320,6 +323,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
+	needed := s.neededDenials(c.Harness, res.Denials)
 	var exit *exec.ExitError
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errCancelled):
@@ -334,9 +338,10 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "command_failed", runErr.Error()
 	case parser == nil:
 		a.Status = succeeded
-	case len(res.Denials) > 0:
+	case len(needed) > 0:
 		a.Reason = "permission_denied"
-		a.Message = "the agent was denied: " + strings.Join(res.Denials, ", ") + ". Allow it in the project's configuration and run the step again."
+		a.Message = "the agent was denied: " + strings.Join(needed, ", ") +
+			". Allow it, or list it as optional if the work does not need it, and run the step again."
 	case res.Failure != "":
 		a.Reason, a.Message = "agent_failed", res.Failure
 	case runErr != nil:
@@ -346,6 +351,21 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	default:
 		a.Status = succeeded
 	}
+}
+
+// neededDenials leaves out the denied tools the project declared optional.
+func (s *session) neededDenials(harness string, denials []string) []string {
+	var needed []string
+	for _, d := range denials {
+		tool, _, _ := strings.Cut(d, "(")
+		if !slices.ContainsFunc(s.cfg.Harnesses[harness].Optional, func(pattern string) bool {
+			ok, _ := path.Match(pattern, tool)
+			return ok
+		}) {
+			needed = append(needed, d)
+		}
+	}
+	return needed
 }
 
 // StepOutput returns every attempt of a step.
