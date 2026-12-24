@@ -1,0 +1,21 @@
+version: 1
+
+# Agent CLIs. Haro never bypasses their permissions: whatever is not allowed
+# here, or in the CLI's own configuration, makes the step fail.
+harnesses:
+  claude:
+    # Rules in Claude Code's --allowedTools format. Add the commands your
+    # project needs, for example "Bash(npm test)" or "Bash(go test *)".
+    allow: [Read, Glob, Grep, Edit, Write]
+  opencode:
+    # OpenCode agent to use. Its permissions are set in opencode.json.
+    agent: build
+
+# How to prepare the folder where each execution works.
+worktree:
+  # Git-ignored files to copy from your checkout, for example [.env].
+  copy: []
+  # Commands to run once, for example ["npm ci"].
+  setup: []
+  # Paths that must never be committed, such as files created by your tools.
+  ignore: []

@@ -1,0 +1,405 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/process"
+	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+const (
+	defaultCommandTimeout = 10 * time.Minute
+	defaultAgentTimeout   = time.Hour
+	cancelPoll            = 200 * time.Millisecond
+)
+
+var (
+	errCancelled = errors.New("cancelled")
+	errTimeout   = errors.New("timeout")
+)
+
+// RunOptions changes how one attempt runs.
+type RunOptions struct {
+	Harness, Model, Effort, Feedback string
+}
+
+// AttemptView is an attempt with the location of its full evidence.
+type AttemptView struct {
+	store.Attempt
+	Evidence string `json:"evidence"`
+}
+
+// StepResult is the outcome of running or closing a step.
+type StepResult struct {
+	Step           string           `json:"step"`
+	Status         string           `json:"status"`
+	Reason         string           `json:"reason,omitempty"`
+	Attempts       []AttemptView    `json:"attempts"`
+	Unavailable    []string         `json:"unavailable_harnesses,omitempty"`
+	CarriedChanges []string         `json:"carried_changes,omitempty"`
+	Artifacts      []store.Artifact `json:"artifacts,omitempty"`
+	Commit         string           `json:"commit,omitempty"`
+	NotInBranch    []string         `json:"not_in_branch,omitempty"`
+	State          *StatusView      `json:"execution"`
+}
+
+// RunStep runs one attempt of a step, or several when an agent fails and the
+// step declares alternatives.
+func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*StepResult, error) {
+	s, err := e.open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	st, def, err := s.step(step)
+	if err != nil {
+		return nil, err
+	}
+	if s.exec.Cancelled {
+		return nil, s.cancelledError()
+	}
+	if done(st.Status) {
+		return nil, fail("invalid_state", "%s is %s; reopen it to run it again", step, st.Status)
+	}
+	if blockers := s.blockers(def); len(blockers) > 0 {
+		return nil, fail("dependencies_pending", "%s depends on unfinished steps: %s", step, strings.Join(blockers, ", ")).with("steps", blockers)
+	}
+	if open := s.openStep(); open != nil && open.ID != step {
+		return nil, fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
+	}
+	candidates, unavailable, err := s.candidates(def, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureWorktree(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.restoreArtifacts(ctx, def); err != nil {
+		return nil, err
+	}
+	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}}
+	if st.Status != awaitingClose && st.Attempt == 0 {
+		if res.CarriedChanges, err = s.wt.Changes(ctx, s.uncommitted()); err != nil {
+			return nil, err
+		}
+	}
+
+	feedback := joinFeedback(st, o.Feedback)
+	ctx, stop := s.watchCancel(ctx)
+	defer stop()
+	for i, c := range candidates {
+		a, err := s.attempt(ctx, st, def, c, feedback, i < len(candidates)-1)
+		if err != nil {
+			return nil, err
+		}
+		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
+		if a.Status != failed || a.Reason != "agent_failed" {
+			break
+		}
+	}
+	if def.Type == workflow.Command && st.Status == awaitingClose {
+		// A command that succeeded closes itself.
+		if err := s.closeStep(ctx, st, def, res); err != nil {
+			var known *Error
+			if !errors.As(err, &known) {
+				return nil, err
+			}
+			st.Status, st.Reason = failed, known.Code+": "+known.Message
+			if err := s.st.Update(ctx, func(tx *store.Tx) {
+				tx.SaveStep(id, st)
+				tx.Event(id, step, "step_failed", map[string]any{"reason": st.Reason})
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s.result(ctx, st, res)
+}
+
+func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (*StepResult, error) {
+	res.Status, res.Reason, res.Commit = st.Status, st.Reason, st.Commit
+	var err error
+	res.State, err = s.finish(ctx)
+	return res, err
+}
+
+// watchCancel ends the context when another process asks to cancel.
+func (s *session) watchCancel(parent context.Context) (context.Context, func()) {
+	path := s.runDir(s.exec.ID, "cancel")
+	_ = os.Remove(path) // a request left by an earlier attempt
+	ctx, cancel := context.WithCancelCause(parent)
+	finished := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(cancelPoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-finished:
+				return
+			case <-tick.C:
+				if exists(path) {
+					_ = os.Remove(path)
+					cancel(errCancelled)
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() { close(finished); cancel(nil) }
+}
+
+// candidates returns the agents to try, in order, and the ones not installed.
+func (s *session) candidates(def *workflow.Step, o RunOptions) ([]workflow.Candidate, []string, error) {
+	overridden := o.Harness != "" || o.Model != "" || o.Effort != ""
+	if def.Type == workflow.Command {
+		if overridden {
+			return nil, nil, fail("invalid_argument", "%s is a command step; harness, model and effort do not apply", def.ID)
+		}
+		if o.Feedback != "" {
+			return nil, nil, fail("invalid_argument", "%s is a command step; feedback does not apply", def.ID)
+		}
+		return []workflow.Candidate{{}}, nil, nil
+	}
+	list := slices.Clone(def.Agents)
+	if overridden {
+		// The override goes first; the declared agents remain alternatives.
+		first := workflow.Candidate{Harness: cmp.Or(o.Harness, list[0].Harness)}
+		if i := slices.IndexFunc(list, func(c workflow.Candidate) bool { return c.Harness == first.Harness }); i >= 0 && o.Model == "" {
+			first.Model, first.Effort = list[i].Model, list[i].Effort
+		}
+		first.Model, first.Effort = cmp.Or(o.Model, first.Model), cmp.Or(o.Effort, first.Effort)
+		if err := first.Validate(s.known); err != nil {
+			return nil, nil, fail("invalid_argument", "%v", err)
+		}
+		list = append([]workflow.Candidate{first}, slices.DeleteFunc(list, func(c workflow.Candidate) bool { return c == first })...)
+	}
+	var available []workflow.Candidate
+	var missing []string
+	for _, c := range list {
+		if _, err := exec.LookPath(s.binary(c.Harness)); err != nil {
+			missing = append(missing, fmt.Sprintf("%s: %v", c.Harness, err))
+			continue
+		}
+		available = append(available, c)
+	}
+	if len(available) == 0 {
+		return nil, nil, fail("no_agent_available", "none of the agents for %s is installed", def.ID).with("harnesses", missing)
+	}
+	return available, missing, nil
+}
+
+func (s *session) binary(harness string) string {
+	return cmp.Or(s.cfg.Harnesses[harness].Binary, s.agents[harness].Binary())
+}
+
+func (s *session) evidenceDir(step string, number int) string {
+	return s.runDir(s.exec.ID, "attempts", step, strconv.Itoa(number))
+}
+
+// attempt runs a step once and records the outcome.
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, feedback string, hasNext bool) (*store.Attempt, error) {
+	var prompt string
+	var err error
+	if def.Type == workflow.Agent {
+		if prompt, err = s.prompt(ctx, def, feedback); err != nil {
+			return nil, err
+		}
+	}
+	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+	dir := s.evidenceDir(st.ID, a.Number)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if prompt != "" {
+		if err := os.WriteFile(filepath.Join(dir, "prompt.md"), []byte(prompt), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	id := s.exec.ID
+	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
+	if err := s.st.Update(ctx, func(tx *store.Tx) {
+		tx.SaveStep(id, st)
+		tx.CreateAttempt(id, a)
+		tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
+	}); err != nil {
+		return nil, err
+	}
+
+	s.execute(ctx, def, c, prompt, dir, a)
+
+	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
+	for i := range a.Denials {
+		a.Denials[i] = redact.Text(a.Denials[i])
+	}
+	switch {
+	case a.Status == succeeded:
+		st.Status = awaitingClose
+	case a.Reason == "agent_failed" && hasNext:
+		// Stays running: the next agent starts right away.
+	default:
+		st.Status, st.Reason = failed, a.Reason
+	}
+	return a, s.st.Update(ctx, func(tx *store.Tx) {
+		tx.FinishAttempt(id, a)
+		tx.SaveStep(id, st)
+		tx.Event(id, st.ID, "attempt_"+a.Status, map[string]any{"attempt": a.Number, "reason": a.Reason, "denied_permissions": a.Denials})
+	})
+}
+
+// execute runs the program of an attempt and fills in its outcome.
+func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, prompt, dir string, a *store.Attempt) {
+	a.Status = failed
+	limit := defaultCommandTimeout
+	if def.Type == workflow.Agent {
+		limit = defaultAgentTimeout
+	}
+	if def.TimeoutSeconds > 0 {
+		limit = time.Duration(def.TimeoutSeconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
+	defer cancel()
+
+	stdoutLog, err := createLog(filepath.Join(dir, "stdout.log"))
+	if err != nil {
+		a.Reason, a.Message = "start_failed", err.Error()
+		return
+	}
+	defer stdoutLog.Close()
+	stderrLog, err := createLog(filepath.Join(dir, "stderr.log"))
+	if err != nil {
+		a.Reason, a.Message = "start_failed", err.Error()
+		return
+	}
+	defer stderrLog.Close()
+
+	var cmd *exec.Cmd
+	var parser agent.Parser
+	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID)
+	stdout, stderr := newCapture(), newCapture()
+	if def.Type == workflow.Command {
+		cmd = process.Shell(def.Run)
+		for k, v := range def.Env {
+			env = append(env, k+"="+v)
+		}
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, stdoutLog), io.MultiWriter(stderr, stderrLog)
+	} else {
+		h := s.cfg.Harnesses[c.Harness]
+		adapter := s.agents[c.Harness]
+		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow})...)
+		for k, v := range h.Env {
+			env = append(env, k+"="+v)
+		}
+		parser = adapter.NewParser()
+		reader := &lines{each: parser.Line}
+		defer reader.flush()
+		cmd.Stdin = strings.NewReader(prompt)
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog)
+	}
+	cmd.Dir, cmd.Env = s.wt.Dir, env
+	runErr := process.Run(ctx, cmd)
+
+	var res agent.Result
+	if parser != nil {
+		res = parser.Result()
+		a.Output, a.SessionID, a.Denials, a.CostUSD = res.Text, res.SessionID, res.Denials, res.CostUSD
+	} else {
+		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	}
+	var exit *exec.ExitError
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errCancelled):
+		a.Status, a.Reason = cancelled, cancelled
+	case errors.Is(cause, errTimeout):
+		a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
+	case cause != nil:
+		a.Status, a.Reason = interrupted, interrupted
+	case runErr != nil && !errors.As(runErr, &exit) && parser == nil:
+		a.Reason, a.Message = "start_failed", runErr.Error()
+	case parser == nil && runErr != nil:
+		a.Reason, a.Message = "command_failed", runErr.Error()
+	case parser == nil:
+		a.Status = succeeded
+	case len(res.Denials) > 0:
+		a.Reason = "permission_denied"
+		a.Message = "the agent was denied: " + strings.Join(res.Denials, ", ") + ". Allow it in the project's configuration and run the step again."
+	case res.Failure != "":
+		a.Reason, a.Message = "agent_failed", res.Failure
+	case runErr != nil:
+		a.Reason, a.Message = "agent_failed", strings.TrimSpace(runErr.Error()+"\n"+stderr.String())
+	case !res.Finished:
+		a.Reason, a.Message = "agent_failed", strings.TrimSpace("the agent ended without reporting a result\n"+stderr.String())
+	default:
+		a.Status = succeeded
+	}
+}
+
+// StepOutput returns every attempt of a step.
+func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView, error) {
+	s, err := e.load(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := s.step(step); err != nil {
+		return nil, err
+	}
+	attempts, err := e.st.Attempts(ctx, id, step)
+	list := []AttemptView{}
+	for _, a := range attempts {
+		list = append(list, AttemptView{a, s.evidenceDir(step, a.Number)})
+	}
+	return list, err
+}
+
+// WaitView is the state of a step after waiting for it.
+type WaitView struct {
+	Step     string       `json:"step"`
+	Status   string       `json:"status"`
+	Finished bool         `json:"finished"`
+	Attempt  *AttemptView `json:"last_attempt,omitempty"`
+	State    *StatusView  `json:"execution"`
+}
+
+// WaitStep waits until a step stops running, or until the timeout.
+func (e *Engine) WaitStep(ctx context.Context, id, step string, timeout time.Duration) (*WaitView, error) {
+	for deadline := time.Now().Add(timeout); ; {
+		state, err := e.Status(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(state.Steps, func(v StepView) bool { return v.ID == step })
+		if i < 0 {
+			return nil, fail("step_not_found", "execution %s has no step %q", id, step)
+		}
+		if finished := state.Steps[i].Status != running; finished || time.Now().After(deadline) {
+			v := &WaitView{Step: step, Status: state.Steps[i].Status, Finished: finished, State: state}
+			attempts, err := e.StepOutput(ctx, id, step)
+			if len(attempts) > 0 {
+				v.Attempt = &attempts[len(attempts)-1]
+			}
+			return v, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// LogPath returns where a detached run of a step writes its output.
+func (e *Engine) LogPath(id string) string { return e.runDir(id, "detached.log") }

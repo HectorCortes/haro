@@ -1,0 +1,30 @@
+version: 1
+description: Design, implement and verify a change.
+
+steps:
+  - id: design
+    type: agent
+    agents:
+      - harness: claude
+      - harness: opencode
+    instructions: steps/design.md
+    produces: [design.md]
+
+  - id: implement
+    type: agent
+    depends_on: [design]
+    agents:
+      - harness: claude
+      - harness: opencode
+    instructions: steps/implement.md
+    requires: [design.md]
+
+  - id: verify
+    type: agent
+    depends_on: [implement]
+    agents:
+      - harness: claude
+      - harness: opencode
+    instructions: steps/verify.md
+    requires: [design.md]
+    produces: [verification.md]

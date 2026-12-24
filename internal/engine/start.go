@@ -1,0 +1,264 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/process"
+	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/store"
+)
+
+const setupTimeout = 15 * time.Minute
+
+// StartOptions describes a new execution.
+type StartOptions struct {
+	Workflow, Task string
+	// Branch and Base are optional.
+	Branch, Base string
+}
+
+// StartView is the result of starting an execution.
+type StartView struct {
+	*StatusView
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// Start creates an execution with its own branch and worktree.
+func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) {
+	flow, err := e.Workflow(o.Workflow)
+	if err != nil {
+		return nil, err
+	}
+	definition, err := json.Marshal(flow)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.ToLower(rand.Text()[:8])
+	exec := store.Execution{ID: id, Workflow: flow.Name, Definition: string(definition), Task: o.Task, Branch: o.Branch}
+	if exec.Branch == "" {
+		exec.Branch = "haro/" + flow.Name + "-" + id
+	}
+	isNew, err := e.resolveBranch(ctx, &exec, o.Base)
+	if err != nil {
+		return nil, err
+	}
+	steps := make([]string, len(flow.Steps))
+	for i, s := range flow.Steps {
+		steps[i] = s.ID
+	}
+	if err := os.MkdirAll(e.runDir(id), 0o700); err != nil {
+		return nil, err
+	}
+	if err := e.st.Update(ctx, func(tx *store.Tx) {
+		tx.CreateExecution(exec, steps)
+		tx.Event(id, "", "execution_started", map[string]any{"branch": exec.Branch, "base_commit": exec.BaseCommit, "new_branch": isNew})
+	}); err != nil {
+		return nil, err
+	}
+	if isNew {
+		err = e.repo.AddWorktreeNewBranch(ctx, e.worktree(id), exec.Branch, exec.BaseCommit)
+	} else {
+		err = e.repo.AddWorktree(ctx, e.worktree(id), exec.Branch)
+	}
+	if err != nil {
+		_ = e.st.Update(ctx, func(tx *store.Tx) { tx.DeleteExecution(id) })
+		return nil, fail("worktree_failed", "%v", err)
+	}
+	s, err := e.open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	view, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if dirty, err := e.repo.Changes(ctx, []string{".haro"}); err == nil && len(dirty) > 0 {
+		view.Warnings = append(view.Warnings, "your checkout has uncommitted changes; this execution starts from a commit and does not include them")
+	}
+	return &StartView{view, flow.Guide}, nil
+}
+
+// resolveBranch decides where the execution starts and whether its branch
+// must be created.
+func (e *Engine) resolveBranch(ctx context.Context, exec *store.Execution, base string) (isNew bool, err error) {
+	if !e.repo.ValidBranchName(ctx, exec.Branch) {
+		return false, fail("invalid_branch", "%q is not a valid branch name", exec.Branch)
+	}
+	if tip := e.repo.BranchCommit(ctx, exec.Branch); tip != "" {
+		if base != "" {
+			return false, fail("branch_exists", "branch %s already exists, so it cannot start from another base", exec.Branch)
+		}
+		if err := e.branchFree(ctx, exec.Branch); err != nil {
+			return false, err
+		}
+		exec.BaseCommit, exec.HeadCommit = tip, tip
+		return false, nil
+	}
+	if base == "" {
+		remotes, err := e.repo.RemoteBranches(ctx, exec.Branch)
+		if err != nil {
+			return false, err
+		}
+		if len(remotes) > 1 {
+			return false, fail("ambiguous_branch", "branch %s exists in several remotes; choose one as base", exec.Branch).with("remotes", remotes)
+		}
+		base = "HEAD"
+		if len(remotes) == 1 {
+			base = remotes[0]
+		}
+	}
+	commit, err := e.repo.Commit(ctx, base)
+	if err != nil {
+		return false, fail("invalid_base", "%q is not a commit in this repository", base)
+	}
+	exec.BaseCommit, exec.HeadCommit = commit, commit
+	return true, nil
+}
+
+func (e *Engine) branchFree(ctx context.Context, branch string) error {
+	path, err := e.repo.CheckedOutAt(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if path != "" && exists(path) {
+		return fail("branch_in_use", "branch %s is checked out at %s; git does not allow using it twice", branch, path).with("path", path)
+	}
+	return nil
+}
+
+// ensureWorktree leaves the worktree on its branch and prepared.
+func (s *session) ensureWorktree(ctx context.Context) error {
+	if !exists(s.wt.Dir) {
+		if s.repo.BranchCommit(ctx, s.exec.Branch) == "" {
+			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)
+		}
+		if err := s.branchFree(ctx, s.exec.Branch); err != nil {
+			return err
+		}
+		if err := s.repo.AddWorktree(ctx, s.wt.Dir, s.exec.Branch); err != nil {
+			return fail("worktree_failed", "%v", err)
+		}
+		s.exec.Prepared = false
+	}
+	if _, err := s.checkBranch(ctx); err != nil {
+		return err
+	}
+	if s.exec.Prepared {
+		return nil
+	}
+	for _, p := range s.cfg.Worktree.Copy {
+		if err := s.copyIn(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, line := range s.cfg.Worktree.Setup {
+		out, err := s.shell(ctx, line, setupTimeout)
+		if err != nil {
+			return fail("setup_failed", "preparing the worktree failed at %q: %v", line, err).with("output", redact.Visible(out))
+		}
+	}
+	s.exec.Prepared = true
+	return s.st.Update(ctx, func(tx *store.Tx) {
+		tx.SaveExecution(s.exec)
+		tx.Event(s.exec.ID, "", "worktree_prepared", nil)
+	})
+}
+
+func (s *session) shell(ctx context.Context, line string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out := newCapture()
+	cmd := process.Shell(line)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, gitrepo.CleanEnv(), out, out
+	err := process.Run(ctx, cmd)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return out.String(), err
+}
+
+// copyIn copies one file or folder from the main checkout. Only files git
+// ignores are accepted: anything else belongs in a commit.
+func (s *session) copyIn(ctx context.Context, name string) error {
+	src := filepath.Join(s.root, filepath.FromSlash(name))
+	info, err := os.Stat(src)
+	if err != nil {
+		return fail("setup_failed", "worktree.copy: %s does not exist in your checkout", name)
+	}
+	if info.IsDir() { // rules such as "dir/" only match folders that exist
+		if err := os.MkdirAll(filepath.Join(s.wt.Dir, filepath.FromSlash(name)), 0o755); err != nil {
+			return err
+		}
+	}
+	if !s.wt.IsIgnored(ctx, name) {
+		return fail("setup_failed", "worktree.copy: %s is not ignored by git, so it would end up in the branch", name)
+	}
+	from, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = from.Close() }()
+	to, err := os.OpenRoot(s.wt.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = to.Close() }()
+	err = fs.WalkDir(from.FS(), filepath.ToSlash(filepath.Clean(name)), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return to.MkdirAll(p, 0o755)
+		}
+		if err := to.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return errors.New(p + " is not a regular file")
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := from.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return to.WriteFile(p, data, info.Mode().Perm())
+	})
+	if err != nil {
+		return fail("setup_failed", "worktree.copy: %v", err)
+	}
+	return nil
+}
+
+// checkBranch verifies that the worktree is on the agreed branch and that
+// recorded work is still in its history. It returns the current commit.
+func (s *session) checkBranch(ctx context.Context) (string, error) {
+	if current := s.wt.CurrentBranch(ctx); current != s.exec.Branch {
+		if current == "" {
+			current = "a detached commit"
+		}
+		return "", fail("branch_changed", "the worktree must be on %s but it is on %s; return it to %s to continue",
+			s.exec.Branch, current, s.exec.Branch).with("worktree", s.wt.Dir)
+	}
+	head, err := s.wt.Commit(ctx, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if !s.wt.IsAncestor(ctx, s.exec.HeadCommit, head) {
+		return "", fail("history_rewritten", "commit %s is no longer in the history of %s; closed work may have been lost",
+			s.exec.HeadCommit, s.exec.Branch).with("worktree", s.wt.Dir)
+	}
+	return head, nil
+}

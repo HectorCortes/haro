@@ -1,0 +1,91 @@
+//go:build !windows
+
+package e2e
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// TestReal drives the real agent CLIs with the user's own accounts, so it only
+// runs with HARO_REAL=1. Models can be changed with HARO_REAL_CLAUDE_MODEL and
+// HARO_REAL_OPENCODE_MODEL.
+func TestReal(t *testing.T) {
+	if os.Getenv("HARO_REAL") != "1" {
+		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
+	}
+	model := func(name, fallback string) string {
+		if v := os.Getenv(name); v != "" {
+			return v
+		}
+		return fallback
+	}
+	claude := "{harness: claude, model: " + model("HARO_REAL_CLAUDE_MODEL", "haiku") + "}"
+	opencode := "{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}"
+	for name, a := range map[string][3]string{
+		"claude":   {claude, claude, claude},
+		"opencode": {opencode, opencode, opencode},
+		"mixed":    {claude, opencode, claude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			realFlow(t, a)
+		})
+	}
+}
+
+func realFlow(t *testing.T, agents [3]string) {
+	p := newProject(t, `version: 1
+steps:
+  - {id: design, type: agent, agents: [`+agents[0]+`], instructions: steps/design.md, produces: [design.md], timeout_seconds: 300}
+  - {id: implement, type: agent, depends_on: [design], agents: [`+agents[1]+`], instructions: steps/implement.md, requires: [design.md], timeout_seconds: 300}
+  - {id: check, type: command, depends_on: [implement], run: "sh check.sh"}
+  - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
+`)
+	// The real CLIs need the user's environment.
+	p.env = nil
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "CLAUDE") {
+			p.env = append(p.env, kv)
+		}
+	}
+	p.git("config", "user.name", "T")
+	p.git("config", "user.email", "t@example.invalid")
+	p.git("config", "commit.gpgsign", "false")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\nworktree:\n  ignore: [.atl]\n")
+	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
+	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task following the design. Use only file editing tools, not the shell.")
+	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
+	// The check asks for something the task does not say, so that the first
+	// implementation fails and has to be reopened with feedback.
+	p.write("check.sh", `out=$(sh greet.sh Ada) || exit 1
+[ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "first line must be: Hello, Ada"; exit 1; }
+[ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "last line must be: Goodbye, Ada"; exit 1; }
+`)
+	p.commit("project")
+
+	run := func(id, step string, args ...string) {
+		t.Helper()
+		v := p.step("awaiting_close", id, step, args...)
+		t.Logf("%s: %s cost=%s", step, get(v, "attempts.0.harness"), get(v, "attempts.0.cost_usd"))
+		p.ok("step", "complete", id, step)
+	}
+	id, wt, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
+	run(id, "design")
+	run(id, "implement")
+	failed := p.step("failed", id, "check")
+	feedback := get(failed, "attempts.0.output")
+	contains(t, "feedback", feedback, "Goodbye")
+	p.ok("step", "reopen", id, "implement", "--cascade", "--feedback", "The requirement grew. This check failed: "+feedback)
+	run(id, "implement")
+	p.step("completed", id, "check")
+	p.step("awaiting_close", id, "verify")
+	contains(t, "verdict", p.read(wt+"/.haro/artifacts/verification.md"), "")
+	p.ok("step", "complete", id, "verify")
+	r := p.ok("report", id)
+	want(t, "status", get(r, "status"), "completed")
+	want(t, "changes", get(r, "changes"), "[map[path:greet.sh status:added]]")
+	want(t, "git agrees", p.git("diff", "--name-only", "main", branch), "greet.sh")
+	t.Logf("total cost: %s", get(r, "cost_usd"))
+}

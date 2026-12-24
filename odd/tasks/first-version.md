@@ -1,0 +1,35 @@
+# First version
+
+Objective: build the first version defined in [docs/product/first-version.md](../../docs/product/first-version.md) on a new core.
+Branch: `feat/first-version`. Delivery: ask on publish. Tests: `go test ./...`; real CLIs: `HARO_REAL=1 go test ./e2e -run Real`.
+
+## Specs
+
+The product definition is the specification. References below use its section names.
+
+- S1: Included 1-2 (projects, workflows, command and agent steps).
+- S2: Included 3-4 (OpenCode or Claude Code, model per step, alternatives, complete context).
+- S3: Included 5 and Branches (worktree, branch, preparation).
+- S4: Included 6 (explicit close, artifact validation, commit).
+- S5: Included 7 (feedback, reopen, skip, cancel, resume).
+- S6: Included 8 (status, evidence, report, structured responses).
+- S7: Fixed rules.
+- S8: Done when.
+
+## Tasks
+
+- [x] T0 Probe permissions of the real CLIs (S7). Inline.
+- [x] T1 New core: workflow, state, git, agents, engine, CLI (S1-S7). Inline.
+- [x] T2 End-to-end scenarios with simulated CLIs (S1-S7). Inline.
+- [ ] T3 End-to-end scenarios with real CLIs (S8). Inline.
+- [ ] T4 README and CI (S1). Inline.
+- [ ] T5 Try it in one of the user's repositories (S8). Needs the user.
+
+## Log
+
+- L1 (2026-12-24, user): "Núcleo nuevo. Rehago el núcleo, rescato piezas sueltas y empiezo probando permisos en los CLIs reales"
+- T0 evidence, Claude Code 2.1.245: with `dontAsk` and no allow list every tool is denied, yet the process exits 0 with `is_error: false`; denials are listed in `result.permission_denials`. With `--allowedTools` the work succeeds. Events can follow the `result` event.
+- T0 evidence, OpenCode 1.18.31: errors are objects, not strings. "ask" is auto-rejected in `run`, and "deny" is enforced, only when the active agent does not override it: a default agent with legacy `tools: {bash: true, edit: true}` ran denied tools. Haro therefore selects the `build` agent explicitly.
+- T0 evidence: user-level hooks can create files in every worktree (`.atl/`), so commits need a configurable ignore list.
+- T1/T2 exception to test-first: the core was written before its scenarios. The first scenario run then failed on real defects (exclusions rejected by `git add`, staged deletions, folder rules in `worktree.copy`), which were fixed and pinned.
+- The deferred code (background service, ACP, supervised mode, composition, path claims) was removed from this branch; it remains in `main` and in history.
