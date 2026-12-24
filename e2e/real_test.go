@@ -5,6 +5,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -112,6 +113,12 @@ steps:
 		p.ok("step", "complete", id, step)
 	}
 	defer func() {
+		if t.Failed() { // show where the agents wrote
+			logs, _ := filepath.Glob(p.dir + "/.haro/state/runs/*/attempts/*/*/stdout.log")
+			for _, log := range logs {
+				t.Log(log, regexp.MustCompile(`"file_?[pP]ath":"[^"]*"`).FindAllString(p.read(log), -1))
+			}
+		}
 		want(t, "user checkout untouched", p.git("status", "--porcelain", "--", ".", ":(exclude).atl"), "")
 	}()
 	id, wt, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")

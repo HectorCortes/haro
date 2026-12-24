@@ -41,3 +41,4 @@ The product definition is the specification. References below use its section na
 - Decision: a step cannot build on uncommitted changes of another unfinished step unless the orchestrator passes `--accept-changes`.
 - T0 addition: OpenCode reports the rejections of subagents only on standard error; the adapter reads them there.
 - Known limit: new files that git ignores are removed with a finished worktree and listed when the step is closed.
+- Real-CLI repeats (2026-12-24): Claude sometimes tried a tool outside its allow list, or wrote artifacts to its own scratch folder. The prompt now names the allowed tools and absolute paths; five of five repeats of the Claude flow then passed (before: failures in most repeats).

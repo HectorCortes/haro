@@ -262,7 +262,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	}
 	var prompt string
 	if def.Type == workflow.Agent {
-		if prompt, err = s.prompt(record, def, feedback, previous); err != nil {
+		if prompt, err = s.prompt(record, def, c.Harness, feedback, previous); err != nil {
 			return nil, err
 		}
 	}

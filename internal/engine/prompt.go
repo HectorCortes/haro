@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -16,7 +17,8 @@ const (
 	maxPriorText  = 64 * 1024
 	operatingText = `You are running one step of a workflow managed by Haro. Work only on this step.
 
-- Work inside the current directory. It is a dedicated git worktree on branch %q.
+- Work only inside %s. It is a dedicated git worktree on branch %q.
+- Write every file there, using absolute paths. Never use a temporary or scratch folder for results: they would be lost.
 - Do not switch branches, commit, push, or rewrite history. Haro commits your changes when the step is closed.
 - Do not run the haro command.
 - If you lack a permission, do not work around it: stop and say which one you need.
@@ -24,16 +26,20 @@ const (
 )
 
 // prompt builds the complete context of an attempt, always in the same order.
-func (s *session) prompt(ctx context.Context, def *workflow.Step, feedback string, previous map[string][]byte) (string, error) {
+func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedback string, previous map[string][]byte) (string, error) {
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
-	operating := fmt.Sprintf(operatingText, s.exec.Branch)
+	operating := fmt.Sprintf(operatingText, s.wt.Dir, s.exec.Branch)
 	if len(def.Produces) > 0 {
-		operating += "\n- This step must leave these files, which are kept outside the commit:"
+		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {
-			operating += "\n  - " + artifactsDir + "/" + a
+			operating += "\n  - " + filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), filepath.FromSlash(a))
 		}
+	}
+	if allow := s.cfg.Harnesses[harness].Allow; len(allow) > 0 {
+		operating += "\n- These are the only tools you may use: " + strings.Join(allow, ", ") +
+			". Any other attempt, even a harmless one such as listing files in a shell, is denied and makes the step fail."
 	}
 	section("How to work", operating)
 	if s.exec.Task != "" {

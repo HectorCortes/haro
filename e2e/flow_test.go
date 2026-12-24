@@ -42,7 +42,7 @@ func TestFullFlow(t *testing.T) {
 		want(t, "PWD", p.read(pwd), "PWD="+wt+"\n")
 	}
 	want(t, "carried", get(d, "carried_changes.0"), "")
-	contains(t, "design prompt", p.prompt("design"), "Add the feature", "INSTRUCTIONS-design", "SKILL-CONTENT", ".haro/artifacts/design.md", branch)
+	contains(t, "design prompt", p.prompt("design"), "Add the feature", "INSTRUCTIONS-design", "SKILL-CONTENT", wt+"/.haro/artifacts/design.md", "Read, Glob, Grep, Edit, Write", ".haro/artifacts/design.md", branch)
 	args := p.read(p.fake + "/calls/00-claude-design.args")
 	contains(t, "claude args", args, "dontAsk", "--model\nm1", "--effort\nhigh", "--allowedTools\nRead")
 	p.fails("dependencies_pending", "step", "run", id, "verify")
