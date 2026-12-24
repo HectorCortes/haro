@@ -6,7 +6,7 @@ harnesses:
   claude:
     # Rules in Claude Code's --allowedTools format. Add the commands your
     # project needs, for example "Bash(npm test)" or "Bash(go test *)".
-    allow: [Read, Glob, Grep, Edit, Write, "Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)"]
+    allow: [Read, Glob, Grep, Edit, Write, "Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)", "Bash(git diff *)"]
     # Tools whose denial is recorded but does not fail the step, for example
     # "mcp__*" if your personal setup adds tools the work does not need.
     optional: ["mcp__*"]

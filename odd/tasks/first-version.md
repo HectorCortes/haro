@@ -23,7 +23,7 @@ The product definition is the specification. References below use its section na
 - [x] T2 End-to-end scenarios with simulated CLIs (S1-S7). Inline.
 - [x] T3 End-to-end scenarios with real CLIs (S8). Inline.
 - [x] T4 README and CI (S1). Inline.
-- [ ] T5 Try it in one of the user's repositories (S8). Needs the user.
+- [x] T5 Try it in one of the user's repositories (S8): Haro itself.
 
 ## Log
 
@@ -60,3 +60,5 @@ The product definition is the specification. References below use its section na
 - Risk: the persisted format changes, but no released version uses it; the upgrade is pinned in `internal/store/store_test.go`. No independent verification was run.
 - Model that answered (2026-12-24, approved by the user): attempts record `models_used` next to the requested `model`. Claude Code reports it in each message; messages of subagents and messages it writes itself are left out. OpenCode's events do not include the model, so the field is absent. State version 3, upgraded from 1 and 2. Checked with real Claude Code (`haiku` recorded as `claude-haiku-5-5`).
 - Suggested test step (2026-12-24, approved by the user): the initial workflow includes a commented `test` step before `verify`; a test uncomments it and checks that the workflow is valid.
+- T5 evidence (2026-12-24): Haro corrected the CI check names in its own repository (`fix/ci-check-names`, commit `0272859`), with Claude Code 2.1.245 on every agent step. Each step succeeded on the first attempt and the checkout was untouched. An independent comparison of both YAML files found no difference other than the three job names. OpenCode was not used: its free quota was still exhausted.
+- Friction found: closing a step lists an ignored folder twice (`.atl/` and `.atl`) when git and `worktree.ignore` both ignore it. The verifier could not compare the change with its base because it lacked `git diff`; this repository's configuration now allows it.
