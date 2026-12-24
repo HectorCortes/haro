@@ -95,6 +95,10 @@ func (p *parser) Line(line []byte) {
 	case "tool_use":
 		state := ev.Part.State
 		switch action := describe(ev.Part.Tool, state.Input); {
+		case ev.Part.Tool == "invalid":
+			if tool := removedTool(state.Input); tool != "" {
+				p.denied = append(p.denied, tool)
+			}
 		case state.Status != "error":
 		case strings.Contains(state.Error, ruleMessage):
 			p.denied = append(p.denied, action)
@@ -122,6 +126,33 @@ func (p *parser) Result() agent.Result {
 	p.res.Denials = append(slices.Clone(p.denied), rejected...)
 	p.res.Text = strings.Join(p.texts, "\n")
 	return p.res
+}
+
+// alternatives lists, for each built-in tool, the ones that do the same work.
+// Which editing tool OpenCode offers depends on the model.
+var alternatives = map[string][]string{
+	"bash": nil, "read": nil, "glob": nil, "grep": nil, "webfetch": nil, "task": nil,
+	"edit":        {"write", "apply_patch"},
+	"write":       {"edit", "apply_patch"},
+	"apply_patch": {"edit", "write"},
+}
+
+// removedTool returns the built-in tool the agent tried to use and OpenCode
+// did not offer. A rule that denies a tool for every input removes it.
+func removedTool(input map[string]any) string {
+	tool, _ := input["tool"].(string)
+	message, _ := input["error"].(string)
+	same, builtIn := alternatives[tool]
+	_, list, found := strings.Cut(message, "Available tools: ")
+	if !builtIn || !found || !strings.Contains(message, "unavailable tool") {
+		return ""
+	}
+	for _, offered := range strings.Split(strings.TrimSuffix(list, "."), ", ") {
+		if slices.Contains(same, offered) {
+			return ""
+		}
+	}
+	return tool
 }
 
 func errorMessage(raw json.RawMessage) string {

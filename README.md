@@ -97,6 +97,7 @@ Requirements: Go (stable version; see `go.mod`).
 ```sh
 go test ./...
 HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code and OpenCode accounts
+HARO_REAL_LOCAL=1 go test ./e2e -run LocalModel -v   # installed OpenCode, scripted local model: no account or cost
 ```
 
 CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. Tagged releases additionally publish a static binary; see [Installation](#installation).

@@ -10,6 +10,17 @@ import (
 	"testing"
 )
 
+func realAgents() (claude, opencode string) {
+	model := func(name, fallback string) string {
+		if v := os.Getenv(name); v != "" {
+			return v
+		}
+		return fallback
+	}
+	return "{harness: claude, model: " + model("HARO_REAL_CLAUDE_MODEL", "haiku") + "}",
+		"{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}"
+}
+
 // TestReal drives the real agent CLIs with the user's own accounts, so it only
 // runs with HARO_REAL=1. Models can be changed with HARO_REAL_CLAUDE_MODEL and
 // HARO_REAL_OPENCODE_MODEL.
@@ -17,14 +28,7 @@ func TestReal(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	model := func(name, fallback string) string {
-		if v := os.Getenv(name); v != "" {
-			return v
-		}
-		return fallback
-	}
-	claude := "{harness: claude, model: " + model("HARO_REAL_CLAUDE_MODEL", "haiku") + "}"
-	opencode := "{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}"
+	claude, opencode := realAgents()
 	for name, a := range map[string][3]string{
 		"claude":   {claude, claude, claude},
 		"opencode": {opencode, opencode, opencode},
@@ -42,10 +46,8 @@ func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	for name, agent := range map[string]string{
-		"claude":   "{harness: claude, model: haiku}",
-		"opencode": "{harness: opencode, model: opencode/deepseek-v4.1-flash-free}",
-	} {
+	claude, opencode := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			realInterruption(t, agent)
@@ -53,12 +55,12 @@ func TestRealInterruption(t *testing.T) {
 	}
 }
 
-func realInterruption(t *testing.T, agent string) {
+func realInterruption(t *testing.T, agent string, env ...string) {
 	p := realProject(t, `version: 1
 steps:
   - {id: first, type: command, run: "echo one >> one.txt"}
   - {id: implement, type: agent, depends_on: [first], agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
-`)
+`, env...)
 	id, wt, branch := p.start("--task", "Create two.txt containing: two")
 	p.step("completed", id, "first")
 	cmd := p.cmd("step", "run", id, "implement")
@@ -78,7 +80,7 @@ steps:
 	want(t, "files", p.git("diff", "--name-only", "main", branch), "one.txt\ntwo.txt")
 }
 
-func realProject(t *testing.T, workflow string) *proj {
+func realProject(t *testing.T, workflow string, env ...string) *proj {
 	t.Helper()
 	p := newProject(t, workflow)
 	// The real CLIs need the user's environment.
@@ -88,7 +90,7 @@ func realProject(t *testing.T, workflow string) *proj {
 			p.env = append(p.env, kv)
 		}
 	}
-	p.env = append(p.env, "FAKE="+p.fake)
+	p.env = append(append(p.env, "FAKE="+p.fake), env...)
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
@@ -98,14 +100,14 @@ func realProject(t *testing.T, workflow string) *proj {
 	return p
 }
 
-func realFlow(t *testing.T, agents [3]string) {
+func realFlow(t *testing.T, agents [3]string, env ...string) {
 	p := realProject(t, `version: 1
 steps:
   - {id: design, type: agent, agents: [`+agents[0]+`], instructions: steps/design.md, produces: [design.md], timeout_seconds: 300}
   - {id: implement, type: agent, depends_on: [design], agents: [`+agents[1]+`], instructions: steps/implement.md, requires: [design.md], timeout_seconds: 300}
   - {id: check, type: command, depends_on: [implement], run: "sh $FAKE/check.sh"}
   - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
-`)
+`, env...)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
 	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. The first line of your file must be PASS if it does what the task asks, or FAIL. Do not use the shell.")
 	// The check asks for something the task does not say, so that the first

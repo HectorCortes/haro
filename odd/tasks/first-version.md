@@ -46,3 +46,7 @@ The product definition is the specification. References below use its section na
 - An agent that times out now gives way to the declared alternative, and the message says why. Found when the free OpenCode model reached its usage limit and OpenCode kept retrying in silence.
 - Pending: repeat `TestReal/opencode` and `TestRealInterruption/opencode` on the final code once that limit resets. They last passed at `219d349`; `mixed` last passed at `b54f10c`.
 - Known limit: a background process that an agent detaches and that outlives a successful step is not stopped.
+- Latest CLI versions (2026-12-24, user request): Claude Code 2.1.358 and OpenCode 1.19.6, installed in a temporary folder without install scripts; the user's installations were not changed. Claude Code passes the full flow and the interruption (twice each) with a real model. OpenCode passes flow, interruption, permissions, subagent, provider error and usage limit against a scripted local model (`e2e/local_model_test.go`), because the free quota was still exhausted; the mixed flow passes with real Claude Code. OpenCode 1.18.31 passes the same local suite.
+- Found and fixed: a rule that denies an OpenCode tool for every input removes the tool, and the attempt appears as an unavailable tool. Haro took the step as successful. It affected both versions.
+- Seen once, not reproduced: OpenCode 1.18.31 kept running until the timeout in two local cases while 1.19.6 ran at the same time. Haro stopped it as expected.
+- Pending: OpenCode 1.19.6 with a real model through Haro.
