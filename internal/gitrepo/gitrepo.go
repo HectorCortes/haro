@@ -402,6 +402,13 @@ func (r Repo) Diff(ctx context.Context, from, to string) ([]Change, error) {
 	return changes, nil
 }
 
+// Patch returns the full diff between two commits, whatever the user's diff
+// settings are.
+func (r Repo) Patch(ctx context.Context, from, to string) (string, error) {
+	return r.git(ctx, "-c", "core.quotePath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color",
+		"--no-ext-diff", "--no-textconv", "--find-renames", from, to, "--")
+}
+
 // LogEntry is one commit.
 type LogEntry struct {
 	Commit  string `json:"commit"`

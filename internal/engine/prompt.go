@@ -83,6 +83,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 		}
 		section("Artifact: "+name, text)
 	}
+	if changes, err := s.changesSoFar(ctx); err != nil {
+		return "", err
+	} else if changes != "" {
+		section("Changes so far", changes)
+	}
 	attempts, err := s.st.Attempts(ctx, s.exec.ID, def.ID)
 	if err != nil {
 		return "", err
