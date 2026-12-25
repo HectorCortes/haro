@@ -110,9 +110,11 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 func (s *session) notInBranch(ctx context.Context) []string {
 	ignored, _ := s.wt.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
 	for _, p := range s.cfg.Worktree.Ignore {
-		if exists(filepath.Join(s.wt.Dir, filepath.FromSlash(p))) {
-			ignored = append(ignored, p)
+		// Git may ignore the same path, a folder above it or files inside it.
+		if !exists(filepath.Join(s.wt.Dir, filepath.FromSlash(p))) || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
+			continue
 		}
+		ignored = append(slices.DeleteFunc(ignored, func(i string) bool { return within(i, p) }), p)
 	}
 	ignored = append(ignored, s.undeclaredArtifacts()...)
 	if extra := len(ignored) - maxNotInBranch; extra > 0 {
@@ -121,7 +123,13 @@ func (s *session) notInBranch(ctx context.Context) []string {
 	return ignored
 }
 
-// undeclaredArtifacts lists files in the artifacts folder no step declares.
+// within reports whether a path is dir or is inside it.
+func within(p, dir string) bool {
+	return strings.HasPrefix(path.Clean(filepath.ToSlash(p))+"/", path.Clean(filepath.ToSlash(dir))+"/")
+}
+
+// undeclaredArtifacts lists files in the artifacts folder that neither a step
+// declares nor Haro writes.
 func (s *session) undeclaredArtifacts() []string {
 	var list []string
 	base := filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir))
@@ -129,7 +137,7 @@ func (s *session) undeclaredArtifacts() []string {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if name, err := filepath.Rel(base, p); err == nil && s.flow.Producer(filepath.ToSlash(name)) == nil {
+		if name, err := filepath.Rel(base, p); err == nil && name != workflow.ChangesFile && s.flow.Producer(filepath.ToSlash(name)) == nil {
 			list = append(list, artifactsDir+"/"+filepath.ToSlash(name))
 		}
 		return nil

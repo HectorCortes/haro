@@ -479,6 +479,51 @@ steps:
 	p.fails("setup_failed", "step", "run", id, "a")
 }
 
+func TestIgnoredFilesAreReportedOnce(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: a, type: command, run: "mkdir -p .tool deps/cache only out/x; touch .tool/x deps/cache/y only/z out/x/1 out/x/2.log"}
+`)
+	p.write(".gitignore", ".tool\ndeps/\n*.log\n")
+	p.write(".haro/config.yaml", "version: 1\nworktree:\n  ignore: [.tool, deps/cache, only/, out]\n")
+	p.commit("config")
+	id, _, _ := p.start()
+	want(t, "reported", get(p.step("completed", id, "a"), "not_in_branch"), "[.tool/ deps/ only/ out]")
+}
+
+func TestAgentsSeeWhatChangedWithoutGit(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, branch := p.start()
+	diff := wt + "/.haro/artifacts/changes.diff"
+	p.step("awaiting_close", id, "design")
+	if strings.Contains(p.prompt("design"), "changes.diff") || isThere(diff) {
+		t.Fatal("nothing has changed yet")
+	}
+	p.ok("step", "complete", id, "design")
+	p.agent("implement", `echo feature > "new ñ.txt"; echo more >> app.txt; RESULT='`+reported+`'`)
+	p.step("failed", id, "implement")
+	p.agent("implement", `echo feature > feature.txt`)
+	p.step("awaiting_close", id, "implement")
+	contains(t, "changes of the earlier attempt", p.prompt("implement"), "- app.txt\n", "- new ñ.txt\n")
+	p.ok("step", "complete", id, "implement")
+	p.step("completed", id, "check")
+
+	p.agent("verify", `cp .haro/artifacts/changes.diff "$FAKE/seen"; echo broken > .haro/artifacts/changes.diff; echo V > .haro/artifacts/verification.md`)
+	for range 2 { // what an agent does to the file does not reach the next one
+		p.step("awaiting_close", id, "verify")
+		contains(t, "prompt", p.prompt("verify"), diff)
+		contains(t, "diff", p.read(p.fake+"/seen"), "+more", "+++ b/feature.txt", "+++ b/new ñ.txt")
+	}
+	v := p.ok("step", "complete", id, "verify")
+	want(t, "not an undeclared file", get(v, "not_in_branch"), "")
+	want(t, "not committed", p.git("ls-tree", "-r", "--name-only", branch, ".haro/artifacts"), "")
+	if isThere(wt) {
+		t.Fatal("the worktree was kept")
+	}
+}
+
 func TestFailedCommitHookKeepsTheWork(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
@@ -548,6 +593,7 @@ func TestInvalidDefinitions(t *testing.T) {
 		"requires":  {step("type: command, run: x, requires: [z]"), `no step produces "z"`},
 		"escape":    {step("type: command, run: x, produces: [../z]"), "without '..'"},
 		"reserved":  {step("type: command, run: x, produces: [Result.json]"), "reserved"},
+		"changes":   {step("type: command, run: x, produces: [changes.diff]"), "reserved"},
 		"harness":   {step("type: agent, agents: [{harness: gemini}], instructions: steps/design.md"), "gemini"},
 		"flag":      {step("type: agent, agents: [{harness: claude, model: --x}], instructions: steps/design.md"), "invalid model"},
 		"outside":   {step("type: agent, agents: [{harness: claude}], instructions: ../../../app.txt"), "instructions"},

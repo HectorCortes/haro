@@ -67,6 +67,8 @@ Files in `produces` are written to `.haro/artifacts/` in the worktree. They are 
 
 Every agent step also ends with a result that Haro asks for, checks and records: `outcome` (`pass` or `fail`), `summary` and `findings`. You do not configure it. A step whose result is `fail`, missing or invalid cannot be closed, so a failed verification stops the workflow until it is fixed, repeated, or skipped with a reason. See it with `haro status` and `haro report`. The agent writes it to `.haro/artifacts/result.json`, so it needs permission to write files.
 
+Agents do not need git to review the work: Haro leaves the diff of everything earlier steps changed in `.haro/artifacts/changes.diff` and tells them to read it.
+
 ### What to expect
 
 - Each execution works in its own folder, so your checkout is not touched. It starts from a commit: uncommitted changes are not included.

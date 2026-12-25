@@ -202,6 +202,17 @@ steps:
 			}
 		})
 	}
+	t.Run("reads the changes without a shell", func(t *testing.T) {
+		p := realProject(t, `version: 1
+steps:
+  - {id: change, type: command, run: "echo CHANGED-LINE > app.txt"}
+  - {id: verify, type: agent, depends_on: [change], agents: [`+agent+`], instructions: steps/verify.md, timeout_seconds: 60}
+`, env(obj{"permission": obj{"bash": obj{"*": "deny"}}})...)
+		id, wt, _ := p.start()
+		p.step("completed", id, "change")
+		v := p.step("awaiting_close", id, "verify", "--feedback", `SCRIPT [{"tool":"read","args":{"filePath":"`+wt+`/.haro/artifacts/changes.diff"}}]`)
+		contains(t, "what it read", printed(t, v), "+CHANGED-LINE")
+	})
 	t.Run("provider error", func(t *testing.T) {
 		v, _ := run(t, "REJECT-REQUEST", 60, nil)
 		want(t, "reason", get(v, "reason"), "agent_failed")
