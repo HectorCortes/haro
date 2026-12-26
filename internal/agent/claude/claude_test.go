@@ -28,9 +28,9 @@ func TestModels(t *testing.T) {
 }
 
 func TestArgsLimitPaths(t *testing.T) {
-	in := agent.Invocation{Allow: []string{"Read", "Write", "Edit(*)", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y"}
+	in := agent.Invocation{Allow: []string{"Read", "Edit,Write", "Edit(*) Glob", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y 🚀"}
 	got := strings.Join(Adapter{}.Args(in), "\n")
-	want := "--allowedTools\nRead\nEdit(//data/my repo ?1?/w/**)\nEdit(docs/**)\nBash(npm test)\n--disallowedTools\nRead(//home/?/?x???y/**)\nEdit(//home/?/?x???y/**)"
+	want := "--allowedTools\nRead\nEdit(//data/my repo ?1?/w/**)\nGlob\nEdit(docs/**)\nBash(npm test)\n--disallowedTools\nRead(//home/?/?x???y */**)\nEdit(//home/?/?x???y */**)"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("want %s\ngot %s", want, got)
 	}

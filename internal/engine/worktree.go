@@ -54,10 +54,46 @@ func (e *Engine) placeWorktree(id string) error {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ownerFile), []byte(e.root), 0o600); err != nil {
+	dir = filepath.Join(dir, id)
+	if err := e.claim(dir); err != nil {
 		return err
 	}
-	return os.WriteFile(e.runDir(id, "worktree.path"), []byte(filepath.Join(dir, id)), 0o600)
+	return os.WriteFile(e.runDir(id, "worktree.path"), []byte(dir), 0o600)
+}
+
+// claim prepares the folder that holds a worktree of this project. Worktrees
+// kept in the checkout by an earlier version need nothing.
+func (e *Engine) claim(worktree string) error {
+	if within(worktree, e.state()) {
+		return nil
+	}
+	project := filepath.Dir(worktree)
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		return err
+	}
+	// The data folder may be inside a repository, even this one.
+	if err := writeOnce(filepath.Join(filepath.Dir(project), ".gitignore"), "*\n"); err != nil {
+		return err
+	}
+	return writeOnce(filepath.Join(project, ownerFile), e.root)
+}
+
+// writeOnce leaves a file with this content, never a partial one that another
+// process could read.
+func writeOnce(path, content string) error {
+	if data, err := os.ReadFile(path); err == nil && string(data) == content {
+		return nil
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".haro-tmp-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }() // fails once renamed
+	_, err = f.WriteString(content)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // worktree returns where the worktree of an execution is. Executions without a
@@ -73,16 +109,27 @@ func (e *Engine) worktree(id string) (string, error) {
 	return string(data), err
 }
 
-// checkoutOf returns the checkout that owns the worktree at root, or root.
-func checkoutOf(root string) string {
-	if owner, err := os.ReadFile(filepath.Join(filepath.Dir(root), ownerFile)); err == nil {
-		return string(owner)
+// checkoutOf returns the checkout that owns the worktree that contains root, or
+// root itself when there is none.
+func checkoutOf(root string) (string, error) {
+	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
+		file := filepath.Join(dir, ownerFile)
+		owner, err := os.ReadFile(file)
+		if err == nil && filepath.IsAbs(string(owner)) {
+			return string(owner), nil
+		}
+		if err == nil {
+			return "", fail("worktree_failed", "%s is damaged; run haro from your checkout: 'haro resume <execution>' repairs it", file)
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
 	}
 	owned := filepath.Join(string(filepath.Separator)+".haro", "state", "runs") + string(filepath.Separator)
 	if i := strings.LastIndex(root, owned); i > 0 {
-		return root[:i]
+		return root[:i], nil
 	}
-	return root
+	return root, nil
 }
 
 // offLimits returns the user's checkout, which agents must not touch, or "" if
@@ -95,31 +142,40 @@ func (s *session) offLimits() string {
 }
 
 // move renames a file or folder, or copies it when the destination is on
-// another file system.
+// another file system. A copy that is cut short leaves the original in place
+// and can be repeated.
 func move(from, to string) error {
 	err := os.Rename(from, to)
 	if err == nil {
 		return nil
 	}
 	info, statErr := os.Lstat(from)
-	if statErr != nil || exists(to) {
+	if statErr != nil {
+		return err
+	}
+	partial := to + ".partial"
+	if err := os.RemoveAll(partial); err != nil {
 		return err
 	}
 	switch {
 	case info.IsDir():
-		err = os.CopyFS(to, os.DirFS(from))
+		err = os.CopyFS(partial, os.DirFS(from))
 	case info.Mode()&fs.ModeSymlink != 0:
 		var target string
 		if target, err = os.Readlink(from); err == nil {
-			err = os.Symlink(target, to)
+			err = os.Symlink(target, partial)
 		}
 	case info.Mode().IsRegular():
 		var data []byte
 		if data, err = os.ReadFile(from); err == nil {
-			err = os.WriteFile(to, data, info.Mode().Perm())
+			err = os.WriteFile(partial, data, info.Mode().Perm())
 		}
 	}
+	if err == nil {
+		err = os.Rename(partial, to)
+	}
 	if err != nil {
+		_ = os.RemoveAll(partial)
 		return fmt.Errorf("moving %s: %w", from, err)
 	}
 	return os.RemoveAll(from)

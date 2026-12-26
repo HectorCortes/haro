@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, DENY_READ, FAIL, TEXT or RESULT.
+// may set DENY, DENY_READ, DENY_NOTEBOOK, FAIL, TEXT or RESULT.
 const fakePrelude = `#!/bin/sh
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
@@ -52,6 +52,7 @@ echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
 D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}}]'
+[ -n "$DENY_NOTEBOOK" ] && D='[{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"'"$DENY_NOTEBOOK"'"}}]'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'
 echo '{"type":"system","subtype":"task_summary"}'
 `

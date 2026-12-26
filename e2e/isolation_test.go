@@ -39,6 +39,10 @@ func TestReachingForTheCheckoutIsBlockedButNotFatal(t *testing.T) {
 	const work = `; echo D > .haro/artifacts/design.md`
 	p.agent("design", `DENY_READ="`+p.dir+`x/app.txt"`+work)
 	want(t, "another folder", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+	p.agent("design", `DENY="`+p.dir+`/gradlew test"`+work)
+	want(t, "a command is not a reach", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+	p.agent("design", `DENY_NOTEBOOK="`+p.dir+`/n.ipynb"`+work)
+	p.step("awaiting_close", id, "design")
 	p.agent("design", `DENY_READ="`+p.dir+`/app.txt"`+work)
 	v := p.step("awaiting_close", id, "design")
 	contains(t, "recorded", get(v, "attempts.0.denied_permissions"), "Read("+p.dir+"/app.txt)")
@@ -93,4 +97,39 @@ func TestWorktreeInsideTheCheckoutStillWorks(t *testing.T) {
 	p.ok("step", "complete", id, "design")
 	p.dir = old
 	want(t, "from inside", get(p.ok("status", id), "execution_id"), id)
+}
+
+func TestDataFolderInsideTheRepository(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	p.env = append(p.env, "XDG_STATE_HOME="+p.dir+"/.local/state")
+	id, wt, _ := p.start()
+	contains(t, "worktree", wt, p.dir+"/.local/state/")
+	want(t, "status", p.git("status", "--porcelain"), "")
+	want(t, "warnings", get(p.ok("run", "flow"), "warnings"), "")
+	p.step("awaiting_close", id, "design")
+	p.ok("step", "complete", id, "design")
+	p.step("awaiting_close", id, "implement")
+	want(t, "changes", get(p.ok("status", id), "uncommitted_changes"), "[app.txt feature.txt]")
+}
+
+func TestTheProjectIsFoundFromAnywhereInAWorktree(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, _ := p.start()
+	from := func(dir string) *proj { q := *p; q.dir = dir; return &q }
+	p.git("init", "-q", wt+"/deep/nested")
+	want(t, "nested repository", get(from(wt+"/deep/nested").ok("status", id), "execution_id"), id)
+
+	marker := filepath.Dir(wt) + "/.haro-checkout"
+	p.write(marker, "")
+	from(wt).fails("worktree_failed", "status", id)
+	if isThere(wt + "/.haro/state") {
+		t.Fatal("the worktree was taken for a project")
+	}
+	if err := os.RemoveAll(p.dir + "/../data"); err != nil {
+		t.Fatal(err)
+	}
+	p.ok("resume", id)
+	want(t, "restored", get(from(wt).ok("status", id), "execution_id"), id)
 }

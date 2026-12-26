@@ -50,8 +50,8 @@ func (Adapter) Args(in agent.Invocation) []string {
 // that change files; it ignores the ones written as Write(path).
 func limited(allow []string, worktree string) []string {
 	var rules []string
-	for _, rule := range allow {
-		switch strings.TrimSuffix(strings.TrimSpace(rule), "(*)") {
+	for _, rule := range split(allow) {
+		switch strings.TrimSuffix(rule, "(*)") {
 		case "Edit", "Write", "MultiEdit", "NotebookEdit":
 			if worktree != "" {
 				rule = "Edit(" + rulePath(worktree) + ")"
@@ -64,9 +64,32 @@ func limited(allow []string, worktree string) []string {
 	return rules
 }
 
-// special matches what may have a meaning in a rule. Claude Code has no way to
-// escape it, so any single character is accepted in its place.
-var special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
+// split separates the rules written together, as in "Edit, Write", which Claude
+// Code accepts. Spaces and commas inside parentheses belong to the rule.
+func split(allow []string) []string {
+	var rules []string
+	for _, text := range allow {
+		depth := 0
+		rules = append(rules, strings.FieldsFunc(text, func(c rune) bool {
+			switch c {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			return depth <= 0 && (c == ' ' || c == ',')
+		})...)
+	}
+	return rules
+}
+
+// Characters that may have a meaning in a rule. Claude Code has no way to
+// escape them, so any character is accepted in their place. The ones beyond
+// the basic plane, such as emoji, count as more than one.
+var (
+	wide    = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
+	special = regexp.MustCompile(`[^A-Za-z0-9/._ *-]`)
+)
 
 // rulePath returns the pattern for everything under an absolute path.
 func rulePath(dir string) string {
@@ -75,7 +98,9 @@ func rulePath(dir string) string {
 	if volume != "" {
 		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
 	}
-	return "/" + special.ReplaceAllString(dir, "?") + "/**"
+	dir = strings.ReplaceAll(dir, "*", "?")
+	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "*"), "?")
+	return "/" + dir + "/**"
 }
 
 func (Adapter) NewParser() agent.Parser { return &parser{} }
@@ -112,7 +137,16 @@ func (p *parser) Line(line []byte) {
 	}
 	p.res.Text, p.res.CostUSD = ev.Result, ev.Cost
 	for _, d := range ev.Denials {
-		p.res.Denials = append(p.res.Denials, describe(d.Tool, d.Input))
+		denial := describe(d.Tool, d.Input)
+		p.res.Denials = append(p.res.Denials, denial)
+		for _, key := range pathKeys {
+			if file, ok := d.Input[key].(string); ok && d.Tool != "Bash" {
+				if p.res.DeniedFiles == nil {
+					p.res.DeniedFiles = map[string]string{}
+				}
+				p.res.DeniedFiles[denial] = file
+			}
+		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 		p.res.Failure = strings.TrimSpace(ev.Result + " " + strings.Join(ev.Errors, "; "))
@@ -142,8 +176,11 @@ func (p *parser) Blocked() string { return "" }
 
 func (p *parser) Result() agent.Result { return p.res }
 
+// pathKeys are the inputs of Claude Code's tools that name a file or folder.
+var pathKeys = []string{"file_path", "notebook_path", "path"}
+
 func describe(tool string, input map[string]any) string {
-	for _, key := range []string{"command", "file_path", "path", "url", "pattern"} {
+	for _, key := range slices.Concat([]string{"command"}, pathKeys, []string{"url", "pattern"}) {
 		if v, ok := input[key].(string); ok && v != "" {
 			return fmt.Sprintf("%s(%s)", tool, v)
 		}

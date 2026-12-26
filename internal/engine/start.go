@@ -167,6 +167,9 @@ func (e *Engine) worktreeError(branch string, err error) *Error {
 
 // ensureWorktree leaves the worktree on its branch and prepared.
 func (s *session) ensureWorktree(ctx context.Context) error {
+	if err := s.claim(s.wt.Dir); err != nil {
+		return fail("worktree_failed", "%v", err)
+	}
 	if !exists(s.wt.Dir) {
 		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
 		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool { return st.Attempt > 0 })

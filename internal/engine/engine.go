@@ -83,7 +83,9 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 		return nil, fail("not_a_repository", "Haro needs a git repository: %v", err)
 	}
 	// Inside an execution's worktree the project is the one that owns it.
-	root = checkoutOf(root)
+	if root, err = checkoutOf(root); err != nil {
+		return nil, err
+	}
 	cfg, err := config.Load(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fail("not_initialized", "this project has no .haro/config.yaml; run 'haro init'")

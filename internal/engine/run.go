@@ -455,9 +455,9 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 func (s *session) neededDenials(harness string, res agent.Result) []string {
 	var needed []string
 	for _, d := range res.Denials {
-		tool, target, _ := strings.Cut(d, "(")
-		target = strings.TrimSuffix(target, ")")
-		if dir := s.offLimits(); res.Finished && dir != "" && filepath.IsAbs(target) && within(target, dir) {
+		tool, _, _ := strings.Cut(d, "(")
+		file := res.DeniedFiles[d]
+		if dir := s.offLimits(); res.Finished && dir != "" && filepath.IsAbs(file) && within(file, dir) {
 			continue
 		}
 		if !slices.ContainsFunc(s.cfg.Harnesses[harness].Optional, func(pattern string) bool {
