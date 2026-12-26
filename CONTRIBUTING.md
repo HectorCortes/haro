@@ -31,17 +31,15 @@ Types used: `feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `chore`.
 A PR is only integrated if all of the following are met:
 
 - **Green CI**: `go build ./...`, `go vet ./...`, `go test ./... -race`, golangci-lint and govulncheck pass on the PR.
-- **Contract respected**: `deltas-acceptance.md` is the contract for what "complete" means. The PR must **reference the IDs of the criteria** it touches (for example, `v2-broker/F-01`, `v2-adapter/U-03`) in its description.
-- **Bounded scope**: small, reviewable changes. If the PR touches several specs, split it into several PRs.
-- **Consistent documentation**: if the change alters normative behavior, it must be reconciled with `docs/v2/` and with the criteria of `deltas-acceptance.md`.
+- **Within the product definition**: the change fits [docs/product/first-version.md](docs/product/first-version.md), or updates it with the maintainer's agreement.
+- **Bounded scope**: small, reviewable changes. If the PR does several things, split it into several PRs.
+- **Consistent documentation**: if the change alters behavior, it updates the README and the guide that agents read (`internal/project/guide.md`).
 
-## How development is structured
+## Where things are defined
 
-Each spec of `deltas-acceptance.md` is developed as an **SDD change** under `openspec/`, with the cycle `proposal → spec → design → tasks → apply → verify → archive`. Completed changes are archived in `openspec/changes/archive/`; current specs live in `openspec/specs/`.
-
-- The criteria of `deltas-acceptance.md` are the source of each change's acceptance criteria.
-- A delta is complete only when all its P0 and P1 criteria pass and the change is archived.
-- Review `docs/v2/haro-constitucion.md` and `docs/reference/` before touching behavior: the constitution is normative and the reference is the oracle of v1 behavior during the migration.
+- [docs/product/first-version.md](docs/product/first-version.md) defines what the first version does. Propose a change to it in an issue before implementing something it does not include.
+- [odd/tasks/first-version.md](odd/tasks/first-version.md) records the decisions, measurements and evidence behind the current code.
+- `deltas-acceptance.md`, `docs/v2/` and `docs/reference/` describe a wider, later design. `openspec/` holds the history of the earlier core.
 
 ## Reporting bugs and requesting features
 

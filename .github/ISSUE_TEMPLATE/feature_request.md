@@ -15,10 +15,7 @@ labels: enhancement
 
 ## Suggested acceptance criteria
 
-<!-- Following the deltas-acceptance.md format (ids like F-<n> functional and U-<n> unit, with verification):
-- `v2-<spec>/F-01` — ...
-- `v2-<spec>/U-01` — ...
--->
+<!-- How to tell that it works. -->
 
 ## Alternatives considered
 

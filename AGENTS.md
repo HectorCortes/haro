@@ -10,17 +10,21 @@ This repository is about AI coding agents and is worked on with agents. These co
 
 ## Sources of truth
 
-1. **`deltas-acceptance.md`** — the contract: 92 acceptance criteria organized in specs, with IDs like `v2-no-regresion/F-01` (`F-<n>` functional, `U-<n>` unit). A criterion is met only when its verification passes reproducibly.
-2. **`docs/v2/haro-constitucion.md`** — project regulations (traceability, fail-closed, methodological neutrality, core without provider literals, stability rules).
-3. **`docs/v2/haro-especificacion-tecnica.md`** — v2 technical specification (YAML schema, SQLite DDL, interfaces, JSON-RPC/ACP protocols).
-4. **`docs/reference/`** — v1 behavior (migration oracle; v1 contracts are preserved unless v2 regulations say otherwise).
+1. **`docs/product/first-version.md`** — what the first version does. It prevails for that version.
+2. **`odd/tasks/first-version.md`** — logbook: decisions, measurements and evidence behind the current code.
 
-On conflict between sources, the constitution and the contract prevail. Do not modify existing documents without an SDD change that justifies it.
+Written for a wider, later design:
+
+3. **`deltas-acceptance.md`** — the contract: 92 acceptance criteria organized in specs, with IDs like `v2-no-regresion/F-01` (`F-<n>` functional, `U-<n>` unit). A criterion is met only when its verification passes reproducibly.
+4. **`docs/v2/haro-constitucion.md`** — project regulations (traceability, fail-closed, methodological neutrality, core without provider literals, stability rules).
+5. **`docs/v2/haro-especificacion-tecnica.md`** — v2 technical specification (YAML schema, SQLite DDL, interfaces, JSON-RPC/ACP protocols).
+6. **`docs/reference/`** — v1 behavior (migration oracle; v1 contracts are preserved unless v2 regulations say otherwise).
+
+For anything the first version does not define, the constitution and the contract prevail. Do not modify existing documents without a change that justifies it.
 
 ## Stack
 
-- **Pure Go, no cgo** (SQLite via `modernc.org/sqlite`), CLI, JSON-RPC over Unix socket, YAML.
-- **`go.mod` does not exist yet**: it will be created in the spike phase. Do not generate it in advance.
+- **Pure Go, no cgo** (SQLite via `modernc.org/sqlite`), CLI with JSON output, YAML. There is no background service.
 - **Security posture**: no third-party installation scripts or hooks that execute external code are incorporated into the repo (project policy; dependency installation goes through the standard package manager).
 
 ## Out of scope
@@ -29,7 +33,9 @@ On conflict between sources, the constitution and the contract prevail. Do not m
 
 ## Development flow
 
-- Each spec of `deltas-acceptance.md` is developed as an **SDD change** in `openspec/` (cycle `proposal → spec → design → tasks → apply → verify → archive`); completed changes are archived in `openspec/changes/archive/`.
+- Record decisions and evidence of a change in its logbook under `odd/tasks/`. `openspec/` holds the history of the earlier core and is not updated.
+- A change of behavior updates `README.md`, `internal/project/guide.md` and, if it changes what the product does, `docs/product/first-version.md`.
+- Each release needs `docs/releases/<tag>.md`; the release workflow publishes it as the notes.
 - **Gate**: green CI (`go build ./...`, `go vet ./...`, `go test ./... -race`, golangci-lint, govulncheck). Locally, at least `go test ./...`.
 - **Conventional commits** (`feat(...)`, `fix(...)`, `docs(...)`, `refactor(...)`, `test(...)`, `chore(...)`) and small PRs as work units.
 - When adding build or coverage artifacts, add the corresponding entries to `.gitignore` without deleting existing ones.
