@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,17 +35,28 @@ func (Adapter) Args(in agent.Invocation) []string {
 	if in.Effort != "" {
 		args = append(args, "--effort", in.Effort)
 	}
+	if in.Session != "" {
+		args = append(args, "--resume", in.Session)
+	}
 	allow, deny, ask := gitRules(in)
 	if ask && in.Haro != "" {
 		args = append(args, "--settings", hookSettings(in))
 	}
-	if allow = append(limited(in.Allow, in.Worktree), allow...); len(allow) > 0 {
+	if allow = append(limited(in), allow...); len(allow) > 0 {
 		args = append(append(args, "--allowedTools"), allow...)
 	}
 	if in.Checkout != "" {
 		// Rules for Read also cover searches, and those for Edit, every tool
 		// that changes files.
-		deny = append([]string{"Read(" + rulePath(in.Checkout) + ")", "Edit(" + rulePath(in.Checkout) + ")"}, deny...)
+		// What is not allowed is denied anyway: these prevail over broader
+		// rules, so they must go when there is access to a part.
+		for _, r := range []struct{ tool, mode string }{{"Edit", agent.Write}, {"Read", agent.Read}} {
+			if !slices.ContainsFunc(in.Access, func(a agent.Access) bool {
+				return (a.Mode == agent.Write || r.mode == agent.Read) && slices.ContainsFunc(a.Paths(), func(p string) bool { return contains(in.Checkout, p) || contains(p, in.Checkout) })
+			}) {
+				deny = append([]string{r.tool + "(" + rulePath(in.Checkout) + "/**)"}, deny...)
+			}
+		}
 	}
 	if len(deny) > 0 {
 		args = append(append(args, "--disallowedTools"), deny...)
@@ -52,20 +64,87 @@ func (Adapter) Args(in agent.Invocation) []string {
 	return args
 }
 
-// limited replaces the rules that allow changing any file by one that covers
-// the worktree. Claude Code has a single kind of path rule for all the tools
-// that change files; it ignores the ones written as Write(path).
-func limited(allow []string, worktree string) []string {
-	var rules []string
-	for _, rule := range split(allow) {
-		switch strings.TrimSuffix(rule, "(*)") {
-		case "Edit", "Write", "MultiEdit", "NotebookEdit":
-			if worktree != "" {
-				rule = "Edit(" + rulePath(worktree) + ")"
+// Env implements agent.Adapter.
+func (Adapter) Env(agent.Invocation) []string { return nil }
+
+// Usable implements agent.Adapter.
+func (Adapter) Usable(list []agent.Access) []agent.Access {
+	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool { return slices.ContainsFunc(a.Paths(), ambiguous) })
+}
+
+// ambiguous reports whether the rules for a path would also cover another one
+// that exists, because of a character that cannot be written in a rule.
+func ambiguous(path string) bool {
+	for ; path != filepath.Dir(path); path = filepath.Dir(path) {
+		name := filepath.Base(path)
+		if !special.MatchString(name) {
+			continue
+		}
+		pattern := special.ReplaceAllString(name, "?")
+		entries, _ := os.ReadDir(filepath.Dir(path))
+		for _, e := range entries {
+			if e.Name() != name && matches(pattern, e.Name()) {
+				return true
 			}
 		}
+	}
+	return false
+}
+
+func contains(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// matches compares a name with one that has ? in place of any character.
+func matches(pattern, name string) bool {
+	p, n := []rune(pattern), []rune(name)
+	for i := range p {
+		if len(p) != len(n) || p[i] != '?' && p[i] != n[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// limited replaces the rules that allow using any file by ones that cover the
+// worktree and the access granted. Claude Code has a single kind of path rule
+// for all the tools that change files; it ignores the ones written as
+// Write(path).
+func limited(in agent.Invocation) []string {
+	var rules []string
+	add := func(rule string) {
 		if !slices.Contains(rules, rule) {
 			rules = append(rules, rule)
+		}
+	}
+	readers := []string{"Read"}
+	for _, rule := range split(in.Allow) {
+		tool := strings.TrimSuffix(rule, "(*)")
+		switch tool {
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			tool = "Edit"
+		case "Read":
+		case "Glob", "Grep":
+			readers = append(readers, tool)
+		default:
+			tool = ""
+		}
+		if tool != "" && in.Worktree != "" {
+			rule = tool + "(" + rulePath(in.Worktree) + "/**)"
+		}
+		add(rule)
+	}
+	for _, a := range in.Access {
+		tools := readers
+		if a.Mode == agent.Write {
+			tools = append(slices.Clone(readers), "Edit")
+		}
+		for _, tool := range tools {
+			for _, path := range a.Paths() {
+				add(tool + "(" + rulePath(path) + ")")
+				add(tool + "(" + rulePath(path) + "/**)")
+			}
 		}
 	}
 	return rules
@@ -90,28 +169,34 @@ func split(allow []string) []string {
 	return rules
 }
 
-// Characters that may have a meaning in a rule. Claude Code has no way to
-// escape them, so any character is accepted in their place. The ones beyond
-// the basic plane, such as emoji, count as two.
-var (
-	wide    = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
-	special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
-)
+// special has the characters that are not known to be taken literally in a rule.
+// Claude Code has no way to escape them, so any character is accepted in their
+// place. Parentheses and commas could even end the rule and add another one.
+var special = regexp.MustCompile(`[^\p{L}\p{M}\p{N}\p{So}/._ +@=~'#%&!;:$-]`)
 
-// rulePath returns the pattern for everything under an absolute path.
+// rulePath returns the pattern for an absolute path.
 func rulePath(dir string) string {
 	volume := filepath.VolumeName(dir)
 	dir = filepath.ToSlash(strings.TrimPrefix(dir, volume))
 	if volume != "" {
 		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
 	}
-	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "??"), "?")
-	return "/" + dir + "/**"
+	dir = special.ReplaceAllString(dir, "?")
+	return "/" + dir
 }
 
 func (Adapter) NewParser() agent.Parser { return &parser{} }
 
-type parser struct{ res agent.Result }
+type parser struct {
+	res   agent.Result
+	calls map[string]call // file tools used, by their identifier
+	rules []call          // the ones a rule denied
+}
+
+type call struct {
+	Tool  string         `json:"tool_name"`
+	Input map[string]any `json:"tool_input"`
+}
 
 func (p *parser) Line(line []byte) {
 	var ev struct {
@@ -124,10 +209,7 @@ func (p *parser) Line(line []byte) {
 		Cost      float64         `json:"total_cost_usd"`
 		Message   json.RawMessage `json:"message"`
 		Parent    string          `json:"parent_tool_use_id"`
-		Denials   []struct {
-			Tool  string         `json:"tool_name"`
-			Input map[string]any `json:"tool_input"`
-		} `json:"permission_denials"`
+		Denials   []call          `json:"permission_denials"`
 	}
 	if json.Unmarshal(line, &ev) != nil {
 		return
@@ -138,18 +220,37 @@ func (p *parser) Line(line []byte) {
 	if ev.Type == "assistant" && ev.Parent == "" { // subagents choose their own model
 		p.answered(ev.Message)
 	}
+	if ev.Type == "assistant" || ev.Type == "user" {
+		p.watch(ev.Message)
+	}
 	if ev.Type != "result" {
 		return
 	}
 	p.res.Text, p.res.CostUSD = ev.Result, ev.Cost
-	for _, d := range ev.Denials {
+	for i, d := range append(ev.Denials, p.rules...) {
 		denial := describe(d.Tool, d.Input)
+		if i >= len(ev.Denials) {
+			if p.res.ByRule == nil {
+				p.res.ByRule = map[string]bool{}
+			}
+			p.res.ByRule[denial] = true
+			if slices.Contains(p.res.Denials, denial) {
+				continue
+			}
+		}
 		p.res.Denials = append(p.res.Denials, denial)
 		if file := target(d.Tool, d.Input); file != "" {
 			if p.res.DeniedFiles == nil {
-				p.res.DeniedFiles = map[string]string{}
+				p.res.DeniedFiles = map[string]agent.Access{}
 			}
-			p.res.DeniedFiles[denial] = file
+			mode := ""
+			switch d.Tool {
+			case "Read", "Glob", "Grep":
+				mode = agent.Read
+			case "Edit", "Write", "MultiEdit", "NotebookEdit":
+				mode = agent.Write
+			}
+			p.res.DeniedFiles[denial] = agent.Access{Path: file, Mode: mode}
 		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
@@ -160,6 +261,41 @@ func (p *parser) Line(line []byte) {
 		return
 	}
 	p.res.Finished = true
+}
+
+// ruleDenied is what Claude Code answers when a rule denies a file. Some
+// versions leave these out of the list of denials.
+const ruleDenied = "denied by your permission settings"
+
+// watch finds the files that a rule denied.
+func (p *parser) watch(message json.RawMessage) {
+	var m struct {
+		Content []struct {
+			Type    string          `json:"type"`
+			ID      string          `json:"id"`
+			Name    string          `json:"name"`
+			Input   map[string]any  `json:"input"`
+			Use     string          `json:"tool_use_id"`
+			IsError bool            `json:"is_error"`
+			Content json.RawMessage `json:"content"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(message, &m) != nil {
+		return // the content can also be plain text
+	}
+	for _, c := range m.Content {
+		switch {
+		case c.Type == "tool_use" && target(c.Name, c.Input) != "":
+			if p.calls == nil {
+				p.calls = map[string]call{}
+			}
+			p.calls[c.ID] = call{c.Name, c.Input}
+		case c.Type == "tool_result" && c.IsError && strings.Contains(string(c.Content), ruleDenied):
+			if used, ok := p.calls[c.Use]; ok {
+				p.rules = append(p.rules, used)
+			}
+		}
+	}
 }
 
 // answered records the model of a message. Claude Code marks with <synthetic>
@@ -189,11 +325,20 @@ func target(tool string, input map[string]any) string {
 	switch tool {
 	case "Bash":
 		return ""
-	case "Glob": // its pattern can be a whole path
-		keys = append(slices.Clone(keys), "pattern")
+	case "Glob": // its pattern can be a whole path, which prevails
+		if v, _ := input["pattern"].(string); filepath.IsAbs(v) {
+			keys = []string{"pattern"}
+		} else {
+			keys = append(slices.Clone(keys), "pattern")
+		}
 	}
 	for _, key := range keys {
 		if v, ok := input[key].(string); ok && v != "" {
+			if key == "pattern" { // only the part before the wildcards is a path
+				if i := strings.IndexAny(v, "*?[{"); i >= 0 {
+					v = v[:strings.LastIndex(v[:i], "/")+1]
+				}
+			}
 			return v
 		}
 	}

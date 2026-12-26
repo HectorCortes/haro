@@ -46,10 +46,11 @@ func gitRules(in agent.Invocation) (allow, deny []string, ask bool) {
 type policy struct {
 	Worktree, Checkout string
 	Git                []string
+	Access             []agent.Access
 }
 
 func hookArg(in agent.Invocation) string {
-	data, _ := json.Marshal(policy{in.Worktree, in.Checkout, (Adapter{}).Git(in)})
+	data, _ := json.Marshal(policy{in.Worktree, in.Checkout, (Adapter{}).Git(in), in.Access})
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
@@ -97,7 +98,7 @@ var assignment = regexp.MustCompile(`^\w+=`)
 
 func (p policy) decide(cwd, command string) (decision, reason string) {
 	commands, sure := parse(command)
-	cwd = real(cwd)
+	cwd = agent.Real(cwd)
 	found := false
 	for i, words := range commands {
 		for len(words) > 0 && assignment.MatchString(words[0]) {
@@ -124,7 +125,7 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 			if (name == "diff" || name == "blame") && p.Checkout != "" && slices.ContainsFunc(append(paths(args, dir), dir), p.offLimits) {
 				return "deny", "The folder " + p.Checkout + " belongs to the user and is off limits. Use the same file in your worktree."
 			}
-			if !ok || !p.ownRepository(dir) || !p.allowed(name, args, dir) {
+			if !ok || !p.ownRepository(dir) && !p.readCheckout(dir) || !p.allowed(name, args, dir) {
 				sure = false
 			}
 		default:
@@ -140,7 +141,11 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 }
 
 func (p policy) offLimits(path string) bool {
-	return inside(path, p.Checkout) && !inside(path, p.Worktree)
+	return inside(path, p.Checkout) && !p.readable(path)
+}
+
+func (p policy) readable(path string) bool {
+	return inside(path, p.Worktree) || slices.ContainsFunc(p.Access, func(a agent.Access) bool { return inside(path, resolve(a.Path, ".")) })
 }
 
 // gitCall separates a git command from the options before it.
@@ -176,7 +181,7 @@ func (p policy) allowed(name string, args []string, dir string) bool {
 		}
 	}
 	return !slices.ContainsFunc(paths(args, dir), func(path string) bool {
-		return !inside(path, p.Worktree)
+		return !p.readable(path)
 	})
 }
 
@@ -218,40 +223,33 @@ func resolve(dir, path string) string {
 		}
 	}
 	// Links are followed before "..", as the system does.
-	at := real(dir)
+	at := agent.Real(dir)
 	if filepath.IsAbs(path) {
 		at = filepath.VolumeName(path) + string(filepath.Separator)
 		path = path[len(filepath.VolumeName(path)):]
 	}
 	for _, part := range strings.FieldsFunc(filepath.ToSlash(path), func(c rune) bool { return c == '/' }) {
-		at = real(filepath.Join(at, part))
+		at = agent.Real(filepath.Join(at, part))
 	}
 	return at
 }
 
-// real follows links in a path without "..", and keeps what does not exist.
-func real(path string) string {
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		return r
+// readCheckout reports whether git, run in dir, uses the user's checkout, and
+// the agent can read all of it but not change it nor its configuration.
+func (p policy) readCheckout(dir string) bool {
+	if p.Checkout == "" || agent.Real(p.Checkout) != dir || !p.readable(dir) {
+		return false
 	}
-	if to, err := os.Readlink(path); err == nil { // a link to nothing
-		if !filepath.IsAbs(to) {
-			to = filepath.Join(filepath.Dir(path), to)
-		}
-		return to
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return path
-	}
-	return filepath.Join(real(parent), filepath.Base(path))
+	return !slices.ContainsFunc(p.Access, func(a agent.Access) bool {
+		return a.Mode == agent.Write && (inside(resolve(a.Path, "."), p.Checkout) || inside(dir, a.Path))
+	})
 }
 
 // ownRepository reports whether git, run in dir, uses the repository of the
 // worktree. Any other could have a configuration that makes git run programs,
 // and the agent can write one.
 func (p policy) ownRepository(dir string) bool {
-	root := real(p.Worktree)
+	root := agent.Real(p.Worktree)
 	if !inside(dir, root) {
 		return false
 	}
@@ -268,7 +266,7 @@ func (p policy) ownRepository(dir string) bool {
 }
 
 func inside(path, dir string) bool {
-	rel, err := filepath.Rel(real(dir), path)
+	rel, err := filepath.Rel(agent.Real(dir), path)
 	return err == nil && filepath.IsLocal(rel)
 }
 

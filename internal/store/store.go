@@ -14,17 +14,27 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // database driver
+
+	"github.com/HectorCortes/haro/internal/agent"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
 	1: `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
 	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
+	3: `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
 }
 
-const schema = `
+const approvals = `
+CREATE TABLE approvals (
+	execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE, path TEXT NOT NULL, access TEXT NOT NULL,
+	link TEXT NOT NULL, step_id TEXT NOT NULL, at TEXT NOT NULL,
+	PRIMARY KEY (execution_id, path, link)
+);`
+
+const schema = approvals + `
 CREATE TABLE executions (
 	id TEXT PRIMARY KEY, workflow TEXT NOT NULL, definition TEXT NOT NULL, task TEXT NOT NULL,
 	branch TEXT NOT NULL, base_commit TEXT NOT NULL, head_commit TEXT NOT NULL,
@@ -44,7 +54,7 @@ CREATE TABLE attempts (
 	reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
 	feedback TEXT NOT NULL DEFAULT '', denials TEXT NOT NULL DEFAULT '[]', cost_usd REAL NOT NULL DEFAULT 0,
 	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
-	models_used TEXT NOT NULL DEFAULT '[]',
+	models_used TEXT NOT NULL DEFAULT '[]', access TEXT NOT NULL DEFAULT '[]',
 	PRIMARY KEY (execution_id, step_id, number),
 	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
 );
@@ -95,17 +105,20 @@ type Attempt struct {
 	Output     string   `json:"output,omitempty"`
 	Feedback   string   `json:"feedback,omitempty"`
 	Denials    []string `json:"denied_permissions,omitempty"`
-	CostUSD    float64  `json:"cost_usd,omitempty"`
-	StartedAt  string   `json:"started_at"`
-	EndedAt    string   `json:"ended_at,omitempty"`
+	// Access lists what the agent needs the user to approve.
+	Access    []agent.Access `json:"access_requested,omitempty"`
+	CostUSD   float64        `json:"cost_usd,omitempty"`
+	StartedAt string         `json:"started_at"`
+	EndedAt   string         `json:"ended_at,omitempty"`
 	// Result is what the agent reported, or nil if it reported nothing valid.
 	Result *Result `json:"result,omitempty"`
 }
 
 // Outcomes an agent can report.
 const (
-	Pass = "pass"
-	Fail = "fail"
+	Pass        = "pass"
+	Fail        = "fail"
+	NeedsAccess = "needs_access"
 )
 
 // Result is the agent's own account of an attempt.
@@ -120,6 +133,14 @@ type Finding struct {
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
 	Message string `json:"message"`
+}
+
+// Approval is access outside the worktree that the user approved for an
+// execution, because a step asked for it.
+type Approval struct {
+	agent.Access
+	Step string `json:"step"`
+	At   string `json:"-"`
 }
 
 // Artifact is a validated file produced by an attempt.
@@ -275,14 +296,29 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 	if err != nil && t.err == nil {
 		t.err = err
 	}
+	if a.Access == nil {
+		a.Access = []agent.Access{}
+	}
+	access, err := json.Marshal(a.Access)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
 	result := []byte{}
 	if a.Result != nil {
 		if result, err = json.Marshal(a.Result); err != nil && t.err == nil {
 			t.err = err
 		}
 	}
-	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=? WHERE execution_id=? AND step_id=? AND number=?`,
-		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), execution, a.Step, a.Number)
+	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=?, access=? WHERE execution_id=? AND step_id=? AND number=?`,
+		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), string(access), execution, a.Step, a.Number)
+}
+
+// Approve records access for an execution. The last decision about a path
+// replaces the previous one.
+func (t *Tx) Approve(execution, step string, a agent.Access) {
+	t.exec(`INSERT INTO approvals (execution_id,path,access,link,step_id,at) VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET access=excluded.access`,
+		execution, a.Path, a.Mode, a.Link, step, now())
+	t.exec(`UPDATE approvals SET access=? WHERE execution_id=? AND path=?`, a.Mode, execution, a.Path)
 }
 
 // SaveArtifact records a validated artifact.
@@ -356,12 +392,15 @@ func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
-		var denials, result, models string
+		var denials, result, models, access string
 		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
-			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models); err != nil {
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models, &access); err != nil {
 			return a, err
 		}
 		if err := json.Unmarshal([]byte(models), &a.ModelsUsed); err != nil {
+			return a, err
+		}
+		if err := json.Unmarshal([]byte(access), &a.Access); err != nil {
 			return a, err
 		}
 		if result != "" {
@@ -370,8 +409,17 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 			}
 		}
 		return a, json.Unmarshal([]byte(denials), &a.Denials)
-	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used
+	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used,access
 		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
+}
+
+// Approvals returns what the user approved for an execution, oldest first.
+func (s *Store) Approvals(ctx context.Context, execution string) ([]Approval, error) {
+	return query(ctx, s, func(scan func(...any) error) (Approval, error) {
+		var a Approval
+		err := scan(&a.Path, &a.Mode, &a.Link, &a.Step, &a.At)
+		return a, err
+	}, `SELECT path,access,link,step_id,at FROM approvals WHERE execution_id=? ORDER BY at, path`, execution)
 }
 
 // Artifacts returns the artifacts validated for one attempt.

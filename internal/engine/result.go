@@ -21,6 +21,7 @@ const resultText = `
 - When you finish, write the result of this step to %s, as JSON with exactly these fields:
   {"outcome": "pass", "summary": "one or two sentences", "findings": [{"file": "path/in/the/repository", "line": 1, "message": "what is wrong"}]}
   - outcome: "pass" if you did everything the step asks and, when the step checks something, the check is satisfactory. Otherwise "fail".
+    "needs_access" only if you stopped because you were denied a file or folder outside your worktree that the step needs. Say in summary what for, and whether you must change it or only read it.
   - findings: problems or notes that matter, or []. Leave out file or line when they do not apply.
   Haro reads this file. Without it, or if it is not valid JSON, the step fails.`
 
@@ -69,8 +70,8 @@ func parseResult(data []byte) (*store.Result, error) {
 	if err := json.Unmarshal(data, r); err != nil {
 		return nil, err
 	}
-	if r.Outcome != store.Pass && r.Outcome != store.Fail {
-		return nil, fmt.Errorf("outcome must be %q or %q, found %q", store.Pass, store.Fail, r.Outcome)
+	if r.Outcome != store.Pass && r.Outcome != store.Fail && r.Outcome != store.NeedsAccess {
+		return nil, fmt.Errorf("outcome must be %q, %q or %q, found %q", store.Pass, store.Fail, store.NeedsAccess, r.Outcome)
 	}
 	if strings.TrimSpace(r.Summary) == "" {
 		return nil, errors.New("summary is required")
@@ -90,17 +91,30 @@ func parseResult(data []byte) (*store.Result, error) {
 }
 
 // judge records what the agent reported and fails an attempt that ended well
-// but whose result is missing, invalid or negative.
+// but whose result is missing, invalid or negative. An agent that could not go
+// on without some access is not a failure: the user decides.
 func (s *session) judge(a *store.Attempt, evidence string) {
 	r, err := s.collectResult(evidence)
 	a.Result = r
+	if len(a.Access) > 0 {
+		asks := err == nil && r.Outcome == store.NeedsAccess
+		// Denied commands are then other ways it tried to reach the place.
+		if asks && a.Reason == "permission_denied" || a.Status == succeeded && (asks || err != nil) {
+			a.Status, a.Reason = failed, accessNeeded
+		}
+	}
+	if a.Reason == accessNeeded {
+		a.Message = "the agent needs the user's approval to " + describeAccess(a.Access)
+	} else {
+		a.Access = nil // it did not need it, or something else must be solved first
+	}
 	if a.Status != succeeded {
 		return
 	}
 	switch {
 	case err != nil:
 		a.Status, a.Reason, a.Message = failed, "invalid_result", err.Error()
-	case r.Outcome == store.Fail:
+	case r.Outcome != store.Pass:
 		a.Status, a.Reason, a.Message = failed, reportedFailure, "the agent reported a failure: "+r.Summary
 	}
 }

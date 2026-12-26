@@ -1,0 +1,274 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+const (
+	// accessNeeded is the reason of a step that cannot go on without a folder
+	// outside the worktree that nobody approved.
+	accessNeeded = "access_needed"
+	// accessDecided is the reason of a step that can go on after an approval.
+	accessDecided = "access_approved"
+	// awaitingApproval is how a step with accessNeeded is shown.
+	awaitingApproval = "awaiting_approval"
+)
+
+// shown returns the public status of a step.
+func shown(st store.Step) string {
+	if st.Status == failed && st.Reason == accessNeeded {
+		return awaitingApproval
+	}
+	return st.Status
+}
+
+// covers reports whether having a includes having b.
+func covers(a, b agent.Access) bool {
+	return within(b.Path, a.Path) && (a.Mode == agent.Write || b.Mode == agent.Read) &&
+		(b.Link == "" || slices.ContainsFunc(a.Paths(), func(p string) bool { return within(b.Link, p) }))
+}
+
+func covered(list []agent.Access, a agent.Access) bool {
+	return slices.ContainsFunc(list, func(g agent.Access) bool { return covers(g, a) })
+}
+
+// access returns the places outside the worktree a step can use: the ones its
+// definition declares and the ones approved for the execution.
+func (s *session) access(ctx context.Context, def *workflow.Step, harness string) ([]agent.Access, error) {
+	approved, err := s.st.Approvals(ctx, s.exec.ID)
+	if err != nil {
+		return nil, err
+	}
+	var list []agent.Access
+	add := func(a agent.Access) {
+		if !covered(list, a) {
+			list = append(slices.DeleteFunc(list, func(old agent.Access) bool { return covers(a, old) }), a)
+		}
+	}
+	for _, f := range def.Folders {
+		path, err := s.expand(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		a := place(path, f.Mode)
+		if a.Path == filepath.Dir(a.Path) {
+			return nil, fail("invalid_workflow", "step %s: folders cannot include the whole disk", def.ID)
+		}
+		add(a)
+	}
+	for _, a := range approved {
+		add(a.Access)
+	}
+	return s.agents[harness].Usable(list), nil
+}
+
+// expand returns the absolute form of a path written by a person, relative to
+// the user's checkout.
+func (e *Engine) expand(path string) (string, error) {
+	if rest, ok := strings.CutPrefix(filepath.ToSlash(path), "~"); ok && (rest == "" || rest[0] == '/') {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		path = home + rest
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(e.root, path)
+	}
+	return filepath.Clean(path), nil
+}
+
+// place describes a path by where it really is.
+func place(path, mode string) agent.Access {
+	a := agent.Access{Path: agent.Real(path), Mode: mode}
+	if a.Path != path {
+		a.Link = path
+	}
+	return a
+}
+
+// request turns a denied file into what to ask the user for: its folder, or
+// only the file when the folder is too much to ask for.
+func (s *session) request(a agent.Access) (agent.Access, bool) {
+	if a.Mode == "" || a.Path == "" || strings.ContainsFunc(a.Path, unicode.IsControl) {
+		return a, false
+	}
+	if !filepath.IsAbs(a.Path) {
+		a.Path = filepath.Join(s.wt.Dir, a.Path)
+	}
+	a = place(filepath.Clean(a.Path), a.Mode)
+	if within(a.Path, agent.Real(s.wt.Dir)) || a.Path == filepath.Dir(a.Path) {
+		return a, false
+	}
+	if info, err := os.Stat(a.Path); err == nil && info.IsDir() {
+		return a, true
+	}
+	home, _ := os.UserHomeDir()
+	dir := filepath.Dir(a.Path)
+	if within(agent.Real(home), dir) || dir == filepath.Dir(dir) {
+		return a, true
+	}
+	if a.Link != "" {
+		// The folder of a link to a file is another place.
+		if parent := place(filepath.Dir(a.Link), a.Mode); parent.Path == dir {
+			return parent, true
+		}
+		return a, true
+	}
+	a.Path = dir
+	return a, true
+}
+
+// denied separates what an agent was refused: the actions the project must
+// allow, and the places the user can approve. If the agent could finish, it
+// did not need what it only tried to read, nor the user's checkout, which it
+// often reaches for by mistake. Asking again for what it already has would not
+// change anything.
+func (s *session) denied(harness string, res agent.Result, access []agent.Access) (actions []string, places []agent.Access, stopped bool) {
+	for _, d := range res.Denials {
+		if s.optional(harness, d) {
+			continue
+		}
+		file, ok := res.DeniedFiles[d]
+		if ok && res.Finished && filepath.IsAbs(file.Path) {
+			real := agent.Real(file.Path)
+			byMistake := file.Mode == "" && s.offLimits() != "" && within(real, agent.Real(s.root))
+			protected := file.Mode == agent.Read && res.ByRule[d] && within(real, agent.Real(s.wt.Dir))
+			if byMistake || protected {
+				continue
+			}
+		}
+		place, ok2 := s.request(file)
+		if !ok || !ok2 {
+			actions = append(actions, d)
+			continue
+		}
+		if covered(access, place) {
+			if !res.Finished || place.Mode == agent.Write {
+				actions = append(actions, d+" (already approved, but "+harness+" protects it or its settings do)")
+			}
+			continue
+		}
+		if !covered(places, place) {
+			places = append(slices.DeleteFunc(places, func(old agent.Access) bool { return covers(place, old) }), place)
+		}
+		if !res.Finished || place.Mode == agent.Write && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
+			stopped = true
+		}
+	}
+	return actions, places, stopped
+}
+
+func describeAccess(list []agent.Access) string {
+	var texts []string
+	for _, a := range list {
+		verb := "read "
+		if a.Mode == agent.Write {
+			verb = "read and write "
+		}
+		if a.Link != "" {
+			verb += a.Link + ", which is "
+		}
+		texts = append(texts, verb+a.Path)
+	}
+	return strings.Join(texts, ", ")
+}
+
+// Allow records that the user approved what a step asked for: all of it, or
+// only one folder that contains some of it. The mode replaces the one asked for,
+// unless it is "".
+func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*StatusView, error) {
+	if mode != "" && mode != agent.Read && mode != agent.Write {
+		return nil, fail("invalid_argument", "--access must be %q or %q", agent.Read, agent.Write)
+	}
+	s, err := e.open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	st, _, err := s.step(step)
+	if err != nil {
+		return nil, err
+	}
+	if s.exec.Cancelled {
+		return nil, s.cancelledError()
+	}
+	if st.Reason != accessNeeded && st.Reason != accessDecided {
+		return nil, fail("invalid_state", "%s is not waiting for an approval", step)
+	}
+	attempts, err := s.st.Attempts(ctx, id, step)
+	if err != nil {
+		return nil, err
+	}
+	last := attempts[len(attempts)-1]
+	approve := slices.Clone(last.Access)
+	if path != "" {
+		if path, err = s.expand(path); err != nil {
+			return nil, err
+		}
+		one := place(path, agent.Read)
+		var aliases []agent.Access // other names the agent uses inside it
+		asked := false
+		for _, a := range last.Access {
+			if within(a.Path, one.Path) {
+				asked = true
+				if a.Link != "" {
+					aliases = append(aliases, a)
+				}
+				if a.Mode == agent.Write {
+					one.Mode = agent.Write
+				}
+			}
+		}
+		if !asked || one.Path == filepath.Dir(one.Path) {
+			return nil, fail("invalid_argument", "%s must be a folder that contains something the step asked for: %s", path, describeAccess(last.Access))
+		}
+		approve = append([]agent.Access{one}, aliases...)
+	}
+	for i := range approve {
+		if mode != "" {
+			approve[i].Mode = mode
+		}
+	}
+	for i, a := range approve { // the same place can appear with several names
+		if slices.ContainsFunc(approve, func(b agent.Access) bool { return b.Path == a.Path && b.Mode == agent.Write }) {
+			approve[i].Mode = agent.Write
+		}
+	}
+	if len(s.agents[last.Harness].Usable(approve)) != len(approve) {
+		return nil, fail("invalid_argument", "%s cannot be given exactly that access: OpenCode cannot limit it to reading, and neither CLI can always tell apart names with wildcards. Approve another folder or --access write, or run the step with another agent", last.Harness)
+	}
+	st.Status, st.Reason = pending, accessDecided
+	if err := s.st.Update(ctx, func(tx *store.Tx) {
+		for _, a := range approve {
+			tx.Approve(id, step, a)
+			tx.Event(id, step, "access_approved", map[string]any{"path": a.Path, "link": a.Link, "access": a.Mode})
+		}
+		tx.SaveStep(id, st)
+	}); err != nil {
+		return nil, err
+	}
+	return s.view(ctx)
+}
+
+// paused returns the attempt of a step that stopped to ask for access, whose
+// session can continue.
+func (s *session) paused(ctx context.Context, st *store.Step) (*store.Attempt, error) {
+	if st.Reason != accessNeeded && st.Reason != accessDecided {
+		return nil, nil
+	}
+	attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+	if err != nil || len(attempts) == 0 || attempts[len(attempts)-1].SessionID == "" {
+		return nil, err
+	}
+	return &attempts[len(attempts)-1], nil
+}

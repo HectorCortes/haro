@@ -2,10 +2,13 @@
 package opencode
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,6 +56,111 @@ func (Adapter) Check(in agent.Invocation) error {
 	return nil
 }
 
+// Usable implements agent.Adapter. OpenCode has one permission for reading and
+// writing outside its folder. Adding a rule for edits would replace the ones of
+// the project when they are written as a single word.
+func (Adapter) Usable(list []agent.Access) []agent.Access {
+	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool {
+		return a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?") // wildcards cannot be escaped
+	})
+}
+
+// configVariable holds configuration that OpenCode adds to the one in files.
+const configVariable = "OPENCODE_CONFIG_CONTENT"
+
+// Env implements agent.Adapter.
+func (Adapter) Env(in agent.Invocation) []string {
+	if len(in.Access) == 0 {
+		return nil
+	}
+	text, ok := in.Env[configVariable]
+	if !ok {
+		text = os.Getenv(configVariable)
+	}
+	config, err := parseObject([]byte(text))
+	if err != nil {
+		return nil // the user's own stays, and the access is denied
+	}
+	permission := config.child("permission")
+	folders := permission.child("external_directory")
+	for _, a := range in.Access {
+		for _, path := range a.Paths() {
+			path = filepath.ToSlash(path)
+			folders.set(path, json.RawMessage(`"allow"`))
+			folders.set(path+"/**", json.RawMessage(`"allow"`))
+		}
+	}
+	permission.set("external_directory", folders.json())
+	config.set("permission", permission.json())
+	return []string{configVariable + "=" + string(config.json())}
+}
+
+// object is a JSON object that keeps the order of its fields: the last rule
+// that matches decides.
+type object []field
+
+type field struct {
+	key   string
+	value json.RawMessage
+}
+
+func parseObject(data []byte) (object, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || string(data) == "null" {
+		return nil, nil
+	}
+	if !json.Valid(data) || data[0] != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	var o object
+	d := json.NewDecoder(bytes.NewReader(data))
+	_, _ = d.Token()
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return nil, err
+		}
+		o.set(key.(string), value)
+	}
+	return o, nil
+}
+
+// child returns the object in a field. A single word is a rule for everything.
+func (o object) child(key string) object {
+	for _, f := range o {
+		if f.key != key {
+			continue
+		}
+		if c, err := parseObject(f.value); err == nil {
+			return c
+		}
+		return object{{"*", f.value}}
+	}
+	return nil
+}
+
+// set puts a field at the end.
+func (o *object) set(key string, value json.RawMessage) {
+	*o = append(slices.DeleteFunc(*o, func(f field) bool { return f.key == key }), field{key, value})
+}
+
+func (o object) json() json.RawMessage {
+	var b bytes.Buffer
+	for i, f := range o {
+		b.WriteByte("{,"[min(i, 1)])
+		key, _ := json.Marshal(f.key)
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(f.value)
+	}
+	b.WriteByte('}')
+	return b.Bytes()
+}
+
 func (Adapter) Git(agent.Invocation) []string { return nil }
 
 func (Adapter) Args(in agent.Invocation) []string {
@@ -63,6 +171,9 @@ func (Adapter) Args(in agent.Invocation) []string {
 	}
 	if in.Effort != "" {
 		args = append(args, "--variant", in.Effort)
+	}
+	if in.Session != "" {
+		args = append(args, "--session", in.Session)
 	}
 	return args
 }
@@ -157,6 +268,16 @@ func (p *parser) Result() agent.Result {
 		rejected = p.requested
 	}
 	p.res.Denials = append(slices.Clone(p.denied), rejected...)
+	for i, r := range p.requested {
+		folder, ok := strings.CutPrefix(r, "external_directory(")
+		if !ok || i >= len(rejected) || len(p.requested) != len(rejected) {
+			continue
+		}
+		if p.res.DeniedFiles == nil {
+			p.res.DeniedFiles = map[string]agent.Access{}
+		}
+		p.res.DeniedFiles[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(strings.TrimSuffix(folder, ")"), "/*")), Mode: agent.Write}
+	}
 	p.res.Text = strings.Join(p.texts, "\n")
 	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
 		p.res.Failure = explain(cause)

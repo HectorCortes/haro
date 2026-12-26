@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/HectorCortes/haro/internal/agent"
 )
 
 // Version is the only supported workflow version.
@@ -62,6 +64,9 @@ type Step struct {
 	Agents         []Candidate       `yaml:"agents" json:"agents,omitempty"`
 	Instructions   string            `yaml:"instructions" json:"instructions,omitempty"`
 	SkillPaths     []string          `yaml:"skills" json:"-"`
+	// Folders lists what an agent step uses outside the worktree. Relative
+	// paths start at the user's checkout.
+	Folders []agent.Access `yaml:"folders" json:"folders,omitempty"`
 
 	// Contents loaded with the definition, so an execution never depends on
 	// files that can change while it runs.
@@ -280,8 +285,8 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		if strings.TrimSpace(s.Run) == "" {
 			return errors.New("run: required for command steps")
 		}
-		if len(s.Agents) > 0 || s.Instructions != "" || len(s.SkillPaths) > 0 {
-			return errors.New("type: agents, instructions and skills only apply to agent steps")
+		if len(s.Agents) > 0 || s.Instructions != "" || len(s.SkillPaths) > 0 || len(s.Folders) > 0 {
+			return errors.New("type: agents, instructions, skills and folders only apply to agent steps")
 		}
 	case Agent:
 		if s.Run != "" || len(s.Env) > 0 {
@@ -296,6 +301,14 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		for _, c := range s.Agents {
 			if err := c.Validate(knownHarness); err != nil {
 				return fmt.Errorf("agents: %w", err)
+			}
+		}
+		for _, f := range s.Folders {
+			if f.Path == "" || filepath.Clean(f.Path) == filepath.Dir(filepath.Clean(f.Path)) && f.Path != "." {
+				return fmt.Errorf("folders: %q is not a folder that can be used", f.Path)
+			}
+			if f.Mode != agent.Read && f.Mode != agent.Write {
+				return fmt.Errorf("folders: access to %s must be %q or %q, found %q", f.Path, agent.Read, agent.Write, f.Mode)
 			}
 		}
 	default:

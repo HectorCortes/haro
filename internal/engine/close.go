@@ -434,6 +434,7 @@ type ReportView struct {
 	Uncommitted []string           `json:"uncommitted_changes,omitempty"`
 	Steps       []ReportStep       `json:"steps"`
 	CostUSD     float64            `json:"cost_usd"`
+	Access      []store.Approval   `json:"approved_access,omitempty"`
 	Events      []store.Event      `json:"events"`
 	Warnings    []string           `json:"warnings,omitempty"`
 }
@@ -475,6 +476,9 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 			}
 		}
 		r.Steps = append(r.Steps, step)
+	}
+	if r.Access, err = e.st.Approvals(ctx, id); err != nil {
+		return nil, err
 	}
 	r.Events, err = e.st.Events(ctx, id)
 	return r, err

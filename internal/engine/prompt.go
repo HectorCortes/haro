@@ -28,16 +28,47 @@ const (
 - Finish with a short summary of what you did and anything left unresolved.`
 )
 
+// continuation is what an agent that stopped to ask for access receives.
+func (s *session) continuation(before *store.Attempt, access []agent.Access, feedback string) string {
+	var approved, refused []agent.Access
+	for _, a := range before.Access {
+		if covered(access, a) {
+			approved = append(approved, a)
+		} else {
+			refused = append(refused, a)
+		}
+	}
+	text := "You stopped because you needed access outside your worktree."
+	if len(approved) > 0 {
+		text += "\n\nThe user approved it: you can " + describeAccess(approved) + "."
+	}
+	if len(refused) > 0 {
+		text += "\n\nThis was not approved: " + describeAccess(refused) + ". Do the step without it, or report a failure if that is not possible."
+	}
+	if len(access) > 0 {
+		text += "\n\nIn total, outside your worktree you can " + describeAccess(access) + "."
+	}
+	if feedback != "" {
+		text += "\n\nThe user also says:\n\n" + feedback
+	}
+	return text + "\n\nContinue the step from where you stopped, with the same rules. Your earlier files are still there." +
+		fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
+}
+
 // prompt builds the complete context of an attempt, always in the same order.
-func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedback string, previous map[string][]byte) (string, error) {
+func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedback string, previous map[string][]byte, access []agent.Access) (string, error) {
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
 	operating := fmt.Sprintf(operatingText, s.wt.Dir, s.exec.Branch)
 	operating += fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
 	if dir := s.offLimits(); dir != "" {
-		operating += fmt.Sprintf("\n- The folder %s belongs to the user and is off limits. If the task names a file in it, use the same file in your worktree.", dir)
+		operating += fmt.Sprintf("\n- %s is the user's own copy of the project. If the task names a file in it, use the same file in your worktree, unless the step is about that copy.", dir)
 	}
+	if len(access) > 0 {
+		operating += "\n- Outside your worktree you can " + describeAccess(access) + "."
+	}
+	operating += "\n- Any other file or folder outside your worktree needs the user's approval. Only if the step cannot be done without it, try to use it once with your file tools; when it is denied, stop and report needs_access. Haro asks the user, and you continue from there. Do not look for another way."
 	if len(def.Produces) > 0 {
 		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {

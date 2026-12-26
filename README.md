@@ -63,6 +63,14 @@ steps:
     timeout_seconds: 600
 ```
 
+A step that works outside the execution's folder declares where. Relative paths start at your checkout, so `.` is the checkout itself:
+
+```yaml
+    folders:
+      - {path: ., access: read}
+      - {path: ~/docs, access: write} # also allows reading
+```
+
 Files in `produces` are written to `.haro/artifacts/` in the worktree. They are validated when the step is closed, passed to the steps that list them in `requires`, and never committed.
 
 Every agent step also ends with a result that Haro asks for, checks and records: `outcome` (`pass` or `fail`), `summary` and `findings`. You do not configure it. A step whose result is `fail`, missing or invalid cannot be closed, so a failed verification stops the workflow until it is fixed, repeated, or skipped with a reason. See it with `haro status` and `haro report`. The agent writes it to `.haro/artifacts/result.json`, so it needs permission to write files.
@@ -72,7 +80,10 @@ Agents do not need git to review the work: Haro leaves the diff of everything ea
 ### What to expect
 
 - Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.
-- Agents cannot reach your checkout with their file tools. With Claude Code, Haro blocks it and limits `Edit` and `Write` to the execution's folder. OpenCode rejects paths outside that folder unless its own `external_directory` permission allows them. Neither limits what a command does, so allow only commands you trust.
+- The file tools of an agent work only in the execution's folder. When a step needs another one, your own checkout included, it stops as `awaiting_approval` and the agent that drives Haro asks you. If you agree, the agent continues where it stopped. The approval covers that folder, to read or to write, for that execution only, and the report lists it. Haro cannot tell who approved: it trusts the agent that drives it.
+- To avoid the question, declare the folders of a step in the workflow (see below).
+- OpenCode has a single permission to use a folder, so it always asks to write; a folder approved or declared as `read` is not available to it. It also compares paths as they are written, without following links inside an approved folder.
+- An approval prevails over the `external_directory` rules of your OpenCode configuration. The other rules in your own Claude Code or OpenCode settings still apply, and Claude Code protects some files, such as `.git/config`, even in an approved folder: the step then fails and says so. None of this limits what a command does, so allow only commands you trust.
 - Claude Code can consult git (`log`, `diff`, `show`, `status` and `blame`) but not change anything with it. Set `git` in `.haro/config.yaml` to a list of commands, `none` or `all`. Choose `all` with care: the execution's folder shares branches, settings and hooks with your repository, and an agent could push with your credentials. Haro checks each git command before Claude Code runs it, and approves only those it fully understands. Your own `allow` rules still apply to the rest, and Claude Code allows a few more commands that only read, unless you choose `none`.
 - Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
 - The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
