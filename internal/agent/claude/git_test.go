@@ -26,6 +26,19 @@ func TestGitDecisions(t *testing.T) {
 	if err := os.Symlink(c, w+"/link"); err != nil {
 		t.Fatal(err)
 	}
+	for _, d := range []string{base + "/git", w + "/nested/.git", w + "/bare/objects", w + "/bare/refs", w + "/bare/in"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for file, text := range map[string]string{w + "/.git": "gitdir: " + base + "/git\n", w + "/bare/HEAD": "ref: refs/heads/x\n"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(c+"/src", w+"/src/up"); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", base)
 	decide := func(git []string, command string) string {
 		t.Helper()
@@ -58,6 +71,7 @@ func TestGitDecisions(t *testing.T) {
 			"git diff /dev/null $C/private.txt", "git diff /dev/null ../repo/private.txt", "git diff /dev/null $R//repo/private.txt", "git diff /dev/null $R/./repo/private.txt",
 			`git diff /dev/null $R/"repo"/private.txt`, `git diff /dev/null .""./repo/private.txt`, "git diff /dev/null ~/repo/private.txt", "git blame --contents ../repo/private.txt a.txt",
 			"git blame --contents=$C/private.txt a.txt", "git diff --no-index a.txt $C", "git diff /dev/null link/private.txt", "cd src && git diff /dev/null ../../repo/private.txt",
+			"git diff /dev/null src/up/../private.txt", "git blame --contents src/up/../private.txt a.txt", "git blame -wS../repo/private.txt a.txt",
 			"X=1 git diff /dev/null $C/private.txt", "git diff /dev/null $C/private.txt > x", "git -C $C diff",
 		},
 		"none": {
@@ -66,6 +80,8 @@ func TestGitDecisions(t *testing.T) {
 			"git log | grep -f x y", "git log | head x.txt", "git log | grep a b", "git log $(touch x)", "git log `touch x`", `git log "$(touch x)"`, "git log $X", "git log &", "git log || git push",
 			"(git log)", "git log <(ls)", "git log *.go", "git log {a,b}", "git -c core.pager=x log", "git --exec-path=x log", "GIT_PAGER=x git log", "/x/git log", "git", "git -C", "git log 'x",
 			"cd .. && git log", "cd nowhere; git log", "git diff && cd src; git diff ../x", "cd src | git diff ../x", "git log | cd src; git diff ../x", "git diff /dev/null /etc/hostname", "git diff /dev/null ~/x", "git log -O../x", "git log =ls", "git log # x", "git log \\\n x", "git log |& cat", "git\tlog\x01",
+			`git log -1 {--grep=\},--output=../repo/a.txt}`, `git log {--grep='}',--output=x}`, "git log a{1..3}", "git log {a}", "git log ''~/x", "git log -pO../repo/private.txt -1", "git log -pO/etc/x",
+			"git -C nested status", "cd nested && git status", "git -C bare status", "cd bare/in && git status", "git -C src/up/.. log", "cd src/up/.. && git log",
 			`git commit -m "what git diff $C/a.txt does"`,
 		},
 	} {
@@ -74,6 +90,15 @@ func TestGitDecisions(t *testing.T) {
 				t.Errorf("%s: want %s, got %s", command, want, got)
 			}
 		}
+	}
+	if err := os.WriteFile(w+"/.git", []byte("gitdir: nested/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := decide(nil, "git status"); got != "none" {
+		t.Errorf("replaced .git: got %s", got)
+	}
+	if err := os.WriteFile(w+"/.git", []byte("gitdir: "+base+"/git\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for command, want := range map[string]string{`git -C $W commit -m "Explain git log --output, and $C/a.txt"`: "allow", "git log": "none", "git commit -m $(x)": "none"} {
 		if got := decide([]string{"commit"}, expand.Replace(command)); got != want {

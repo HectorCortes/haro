@@ -97,6 +97,7 @@ var assignment = regexp.MustCompile(`^\w+=`)
 
 func (p policy) decide(cwd, command string) (decision, reason string) {
 	commands, sure := parse(command)
+	cwd = real(cwd)
 	found := false
 	for i, words := range commands {
 		for len(words) > 0 && assignment.MatchString(words[0]) {
@@ -112,7 +113,8 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 				dir = resolve(cwd, words[1])
 			}
 			// Only as the first command is it certain to run.
-			if info, err := os.Stat(dir); i > 0 || len(words) != 2 || strings.HasPrefix(words[1], "-") || err != nil || !info.IsDir() || !inside(dir, p.Worktree) {
+			if info, err := os.Stat(dir); i > 0 || len(words) != 2 || strings.HasPrefix(words[1], "-") || err != nil || !info.IsDir() || !inside(dir, p.Worktree) ||
+				strings.Contains(words[1], "..") { // shells follow links after them
 				sure = false
 			}
 			cwd = dir
@@ -122,7 +124,7 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 			if (name == "diff" || name == "blame") && p.Checkout != "" && slices.ContainsFunc(append(paths(args, dir), dir), p.offLimits) {
 				return "deny", "The folder " + p.Checkout + " belongs to the user and is off limits. Use the same file in your worktree."
 			}
-			if !ok || !inside(dir, p.Worktree) || !p.allowed(name, args, dir) {
+			if !ok || !p.ownRepository(dir) || !p.allowed(name, args, dir) {
 				sure = false
 			}
 		default:
@@ -192,8 +194,9 @@ func paths(args []string, dir string) []string {
 		if _, value, ok := strings.Cut(a, "="); ok {
 			found = append(found, resolve(dir, value))
 		}
-		if len(a) > 2 && a[1] != '-' {
-			found = append(found, resolve(dir, a[2:]))
+		// Short options can be together, and the last one have a value.
+		for i := 2; i < len(a) && a[1] != '-'; i++ {
+			found = append(found, resolve(dir, a[i:]))
 		}
 	}
 	return found
@@ -214,21 +217,54 @@ func resolve(dir, path string) string {
 			return path
 		}
 	}
-	if !filepath.IsAbs(path) {
-		path = dir + string(filepath.Separator) + path
+	// Links are followed before "..", as the system does.
+	at := real(dir)
+	if filepath.IsAbs(path) {
+		at = filepath.VolumeName(path) + string(filepath.Separator)
+		path = path[len(filepath.VolumeName(path)):]
 	}
-	return real(filepath.Clean(path))
+	for _, part := range strings.FieldsFunc(filepath.ToSlash(path), func(c rune) bool { return c == '/' }) {
+		at = real(filepath.Join(at, part))
+	}
+	return at
 }
 
+// real follows links in a path without "..", and keeps what does not exist.
 func real(path string) string {
 	if r, err := filepath.EvalSymlinks(path); err == nil {
 		return r
+	}
+	if to, err := os.Readlink(path); err == nil { // a link to nothing
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(filepath.Dir(path), to)
+		}
+		return to
 	}
 	parent := filepath.Dir(path)
 	if parent == path {
 		return path
 	}
 	return filepath.Join(real(parent), filepath.Base(path))
+}
+
+// ownRepository reports whether git, run in dir, uses the repository of the
+// worktree. Any other could have a configuration that makes git run programs,
+// and the agent can write one.
+func (p policy) ownRepository(dir string) bool {
+	root := real(p.Worktree)
+	if !inside(dir, root) {
+		return false
+	}
+	for ; dir != root; dir = filepath.Dir(dir) {
+		for _, name := range []string{".git", "HEAD"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				return false
+			}
+		}
+	}
+	link, err := os.ReadFile(filepath.Join(root, ".git"))
+	at, ok := strings.CutPrefix(strings.TrimSpace(string(link)), "gitdir: ")
+	return err == nil && ok && !inside(resolve(root, at), root)
 }
 
 func inside(path, dir string) bool {
@@ -352,9 +388,14 @@ func parse(line string) (commands [][]string, sure bool) {
 			}
 			started = true
 			word.WriteString(home)
-		case (c == '#' || c == '=') && !started, strings.IndexByte("$`*?[]!", c) >= 0, c < ' ', c == 0x7f,
+		case c == '@' && revision.MatchString(rest):
+			started = true
+			n := len(revision.FindString(rest))
+			word.WriteString(line[i : i+1+n])
+			i += n
+		case c == '~' && word.Len() == 0, (c == '#' || c == '=') && !started, strings.IndexByte("$`*?[]!", c) >= 0, c < ' ', c == 0x7f,
 			c == '~' && strings.HasSuffix(word.String(), "="), c == '~' && strings.HasSuffix(word.String(), ":"),
-			c == '{' && braces(rest):
+			c == '{', c == '}':
 			sure = false
 			fallthrough
 		default:
@@ -369,9 +410,6 @@ func parse(line string) (commands [][]string, sure bool) {
 // discard matches what follows "2>" when errors are merged or thrown away.
 var discard = regexp.MustCompile(`^(&1|\s*/dev/null)(?:[\s;|]|$)`)
 
-// braces reports whether a shell would expand what follows an open brace. Git
-// uses them in revisions such as HEAD@{1}.
-func braces(rest string) bool {
-	body, _, closed := strings.Cut(rest, "}")
-	return !closed || strings.ContainsAny(body, ",{ ") || strings.Contains(body, "..")
-}
+// revision matches what follows "@" in revisions such as HEAD@{1}. Shells
+// transform other braces.
+var revision = regexp.MustCompile(`^\{[A-Za-z0-9-]+\}`)
