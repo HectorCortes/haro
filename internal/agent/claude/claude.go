@@ -34,15 +34,69 @@ func (Adapter) Args(in agent.Invocation) []string {
 	if in.Effort != "" {
 		args = append(args, "--effort", in.Effort)
 	}
-	if allow := limited(in.Allow, in.Worktree); len(allow) > 0 {
+	allow, deny := gitRules(in)
+	if allow = append(limited(in.Allow, in.Worktree), allow...); len(allow) > 0 {
 		args = append(append(args, "--allowedTools"), allow...)
 	}
 	if in.Checkout != "" {
 		// Rules for Read also cover searches, and those for Edit, every tool
 		// that changes files.
-		args = append(args, "--disallowedTools", "Read("+rulePath(in.Checkout)+")", "Edit("+rulePath(in.Checkout)+")")
+		deny = append([]string{"Read(" + rulePath(in.Checkout) + ")", "Edit(" + rulePath(in.Checkout) + ")"}, deny...)
+	}
+	if len(deny) > 0 {
+		args = append(append(args, "--disallowedTools"), deny...)
 	}
 	return args
+}
+
+// Git lets agents consult the history unless the project says otherwise.
+func (Adapter) Git(in agent.Invocation) []string {
+	if in.Git == nil {
+		return agent.GitRead
+	}
+	return in.Git
+}
+
+// Characters with a meaning in a rule for commands, or for the shell.
+const commandSpecial = "*()[]{}\\\"'`$"
+
+// gitRules returns the rules for git. Claude Code allows some commands that
+// only read by itself, but not when they name the folder, as agents often do.
+func gitRules(in agent.Invocation) (allow, deny []string) {
+	git := (Adapter{}).Git(in)
+	if len(git) == 0 {
+		return nil, []string{"Bash(git *)"}
+	}
+	if slices.Equal(git, []string{agent.GitAll}) {
+		return []string{"Bash(git *)"}, nil
+	}
+	forms := []string{"git", "git --no-pager"}
+	if dir := filepath.ToSlash(in.Worktree); dir != "" && !strings.ContainsAny(dir, commandSpecial) {
+		forms = append(forms, "git -C "+dir, `git -C "`+dir+`"`)
+	}
+	for _, c := range git {
+		for _, form := range forms {
+			allow = append(allow, "Bash("+form+" "+c+" *)")
+		}
+	}
+	for _, form := range []string{"git", "git *"} {
+		// These write to any file with --output, also when abbreviated.
+		for _, c := range []string{"log", "diff", "show"} {
+			deny = append(deny, "Bash("+form+" "+c+" *--ou*)")
+		}
+		// This one can compare, and so read, files outside the repository.
+		deny = append(deny, "Bash("+form+" diff *--no-index*)", "Bash("+form+" diff *../*)")
+	}
+	if in.Checkout != "" {
+		dir := strings.Map(func(c rune) rune {
+			if strings.ContainsRune(commandSpecial, c) {
+				return '*'
+			}
+			return c
+		}, filepath.ToSlash(in.Checkout))
+		deny = append(deny, "Bash(git *"+dir+")", "Bash(git *"+dir+" *)", "Bash(git *"+dir+"/*)")
+	}
+	return allow, deny
 }
 
 // limited replaces the rules that allow changing any file by one that covers

@@ -2,12 +2,21 @@
 // specific to one CLI lives in its own subpackage.
 package agent
 
+// GitAll stands for every git command.
+const GitAll = "all"
+
+// GitRead are the git commands to consult the history and the changes.
+var GitRead = []string{"log", "diff", "show", "status", "blame"}
+
 // Invocation is what a CLI needs to run one prompt.
 type Invocation struct {
 	Model  string
 	Effort string
 	Agent  string
 	Allow  []string
+	// Git lists the git commands the agent may use, or only GitAll. It is nil
+	// when the project does not say, and empty when it allows none.
+	Git []string
 	// Worktree is the folder the agent works in.
 	Worktree string
 	// Checkout is the user's own folder, which the agent must not reach, or
@@ -51,5 +60,8 @@ type Adapter interface {
 	// Check rejects settings the CLI cannot honor.
 	Check(Invocation) error
 	Args(Invocation) []string
+	// Git returns what Invocation.Git means for this CLI: nil if its own
+	// configuration decides.
+	Git(Invocation) []string
 	NewParser() Parser
 }
