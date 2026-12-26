@@ -6,7 +6,7 @@ steps:
     type: agent
     agents:
       - harness: claude
-      - harness: opencode
+      - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/design.md
     produces: [design.md]
 
@@ -15,7 +15,7 @@ steps:
     depends_on: [design]
     agents:
       - harness: claude
-      - harness: opencode
+      - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/implement.md
     requires: [design.md]
 
@@ -28,8 +28,9 @@ steps:
     type: agent
     depends_on: [test]
     agents:
+      # A different model from the one that implements.
+      - {harness: opencode, model: deepseek/deepseek-flash}
       - harness: claude
-      - harness: opencode
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]
