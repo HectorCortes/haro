@@ -143,7 +143,7 @@ steps:
 	failed := p.step("failed", id, "check")
 	feedback := get(failed, "attempts.0.output")
 	contains(t, "feedback", feedback, "Goodbye")
-	p.ok("step", "reopen", id, "implement", "--cascade", "--feedback", "The requirement grew. This check failed: "+feedback)
+	p.ok("step", "reopen", id, "implement", "--cascade", "--feedback", "The requirement changed. It must now print two lines, Hello, NAME and then Goodbye, NAME, instead of one. This check failed: "+feedback)
 	run(id, "implement")
 	p.step("completed", id, "check")
 	p.step("awaiting_close", id, "verify")

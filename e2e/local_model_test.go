@@ -217,15 +217,15 @@ steps:
 		"read":  `{"tool":"read","args":{"filePath":"CHECKOUT/app.txt"}}`,
 		"write": `{"tool":"write","args":{"filePath":"CHECKOUT/new.txt","content":"x"}}`,
 	} {
-		t.Run("cannot "+name+" the checkout", func(t *testing.T) {
+		t.Run("asks to "+name+" the checkout", func(t *testing.T) {
 			p := realProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
 `, env(nil)...)
 			p.write("app.txt", "USER-CONTENT")
 			id, _, _ := p.start()
-			v := p.step("failed", id, "implement", "--feedback", "SCRIPT ["+strings.ReplaceAll(call, "CHECKOUT", p.dir)+"]")
-			want(t, "reason, from "+printed(t, v), get(v, "reason"), "permission_denied")
+			v := p.step("awaiting_approval", id, "implement", "--feedback", "SCRIPT ["+strings.ReplaceAll(call, "CHECKOUT", p.dir)+"]")
+			want(t, "reason, from "+printed(t, v), get(v, "reason"), "access_needed")
 			if isThere(p.dir+"/new.txt") || strings.Contains(printed(t, v), "USER-CONTENT") {
 				t.Fatal("the agent reached the checkout")
 			}
