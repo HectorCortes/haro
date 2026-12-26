@@ -40,7 +40,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
                 [--feedback T | --feedback-file F] [--accept-changes] [--detach]
   haro step wait <execution> <step> [--timeout SECONDS]
-  haro step complete <execution> <step> [--message T]
+  haro step complete <execution> <step> [--message T] [--accept-changes]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
   haro step allow <execution> <step> [--path FOLDER] [--access read|write]   after the user approves the access
@@ -179,6 +179,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access string
+	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
 	var timeout int
@@ -253,8 +254,9 @@ func (a *App) commands(all []string) []command {
 		}},
 		{name: "step complete", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&message, "message", "", "")
+			fs.BoolVar(&accept, "accept-changes", false, "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.CompleteStep(ctx, p[0], p[1], message)
+			return e.CompleteStep(ctx, p[0], p[1], message, accept)
 		}},
 		{name: "step reopen", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			feedbackFlags(fs)

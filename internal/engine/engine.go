@@ -373,6 +373,18 @@ type StatusView struct {
 	Warnings    []string   `json:"warnings,omitempty"`
 }
 
+// strays lists new files that are also new in the user's checkout. Some tools
+// write in every folder where an agent starts. If git fails, closing the step
+// reports it.
+func (s *session) strays(ctx context.Context) []string {
+	mine, err := s.repo.Untracked(ctx, nil)
+	if err != nil || len(mine) == 0 {
+		return nil
+	}
+	theirs, _ := s.wt.Untracked(ctx, s.uncommitted())
+	return slices.DeleteFunc(theirs, func(p string) bool { return !slices.Contains(mine, p) })
+}
+
 func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
@@ -399,6 +411,11 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			v.Warnings = append(v.Warnings, err.Error())
 		}
 		v.Uncommitted = changes
+		if open != nil && open.Status == awaitingClose && len(changes) > 0 {
+			if strays := s.strays(ctx); len(strays) > 0 {
+				v.Warnings = append(v.Warnings, fmt.Sprintf("%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml before closing", open.ID, brief(strays)))
+			}
+		}
 	}
 	id := s.exec.ID
 	switch {

@@ -1,6 +1,6 @@
 # Driving Haro
 
-You are the orchestrator: you talk to the user and decide. Haro runs the steps, records them and keeps the work safe. Every command prints JSON; a failure prints `{"error": {"code", "message"}}` and exits with 1. The `next` field suggests the commands that make sense now.
+You are the orchestrator: you talk to the user and drive the work. Haro runs the steps, records them and keeps the work safe. Every command prints JSON; a failure prints `{"error": {"code", "message"}}` and exits with 1. The `next` field suggests the commands that make sense now.
 
 ## Start
 
@@ -10,6 +10,8 @@ You are the orchestrator: you talk to the user and decide. Haro runs the steps, 
 
 Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
 
+When the instructions ask for the user's approval, only the user can give it, even if you see nothing to object to. Show them what they have to decide, ask, and end your turn there: do not close the step until they answer. The execution waits as long as needed. Skip the question only if the user already told you to go on without asking.
+
 ## Each step
 
     haro step run <execution> <step> --detach
@@ -18,6 +20,7 @@ Follow the workflow's `instructions`. If the user names a branch, pass it with `
 Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
 
 - `awaiting_close`: the agent reported success in its `result` (`outcome`, `summary`, `findings`). That is its own account: read it, and check the work when it matters. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
+  Closing commits everything in `uncommitted_changes`. If it holds files that are not part of the task, such as those another tool creates, add their path to `ignore`, under `worktree` in `.haro/config.yaml`, tell the user, and then close. For files that look like that, closing answers `unexpected_files`; use `--accept-changes` only if they belong in the result. If you cannot edit the configuration, ask the user.
 - `awaiting_approval`: the agent stopped because it needs a file or folder outside the execution's folder. Show the user each `path` and `access` in `access_requested`, with the reason in `result.summary`, and ask. Never approve it yourself.
   - If the user agrees: `haro step allow <execution> <step>`, then `haro step run <execution> <step>`: the agent continues where it stopped. Limit or extend the approval with `--path <folder>` and `--access read|write`. If the summary says that the agent must also change something, ask for `write` at once. It lasts for this execution only, and the report lists it.
   - If not: `haro step run <execution> <step> --feedback "<how to go on without it>"`, or skip the step.

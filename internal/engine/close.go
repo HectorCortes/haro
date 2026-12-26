@@ -27,8 +27,9 @@ const (
 )
 
 // CompleteStep closes a step because the orchestrator accepted its work.
-// message is the commit message, or "" for a generic one.
-func (e *Engine) CompleteStep(ctx context.Context, id, step, message string) (*StepResult, error) {
+// message is the commit message, or "" for a generic one. acceptChanges commits
+// files that seem to come from another tool.
+func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acceptChanges bool) (*StepResult, error) {
 	s, err := e.open(ctx, id)
 	if err != nil {
 		return nil, err
@@ -46,6 +47,9 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string) (*S
 	}
 	if !exists(s.wt.Dir) {
 		return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
+	}
+	if strays := s.strays(ctx); len(strays) > 0 && !acceptChanges {
+		return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml and close the step again; if they are, repeat with --accept-changes", step, brief(strays)).with("files", strays)
 	}
 	res := &StepResult{Step: step, Attempts: []AttemptView{}}
 	if err := s.closeStep(ctx, st, def, message, res); err != nil {

@@ -604,3 +604,36 @@ func TestInvalidDefinitions(t *testing.T) {
 		contains(t, name, get(p.fails("invalid_workflow", "run", "flow"), "error.message"), c.message)
 	}
 }
+
+// A tool that writes in every folder where an agent starts leaves files that
+// do not belong to the task.
+func TestDoesNotCommitFilesOfOtherTools(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	p.write(".tool/cache", "x")
+	p.write("notes.txt", "mine")
+	id, _, branch := p.start()
+	p.agent("design", `mkdir -p .tool .haro/artifacts; echo y > .tool/cache; echo z > new.txt; echo D > .haro/artifacts/design.md`)
+	v := p.step("awaiting_close", id, "design")
+	want(t, "what closing commits", get(v, "execution.uncommitted_changes"), "[.tool/cache new.txt]")
+	warnings := get(v, "execution.warnings")
+	contains(t, "warning", warnings, ".tool/cache", "worktree.ignore")
+	if strings.Contains(warnings, "new.txt") || strings.Contains(warnings, "notes.txt") {
+		t.Fatal("only the file that is in both places is suspicious: " + warnings)
+	}
+	refused := p.fails("unexpected_files", "step", "complete", id, "design")
+	contains(t, "refusal", get(refused, "error.message"), ".tool/cache", "worktree.ignore", "--accept-changes")
+	want(t, "nothing committed", p.git("rev-parse", branch), p.git("rev-parse", "main"))
+	p.write(".haro/config.yaml", strings.Replace(p.read(p.dir+"/.haro/config.yaml"), "ignore: []", "ignore: [.tool]", 1))
+	want(t, "no warning once ignored", get(p.ok("status", id), "warnings"), "")
+	p.ok("step", "complete", id, "design")
+	want(t, "files", p.git("diff", "--name-only", "main", branch), "new.txt")
+
+	p.write("mine.txt", "draft")
+	p.agent("implement", `echo done > mine.txt`)
+	p.step("awaiting_close", id, "implement")
+	p.fails("unexpected_files", "step", "complete", id, "implement")
+	p.ok("step", "complete", id, "implement", "--accept-changes")
+	want(t, "accepted", p.git("diff", "--name-only", "main", branch), "mine.txt\nnew.txt")
+	want(t, "the user's file is untouched", p.read(p.dir+"/mine.txt"), "draft")
+}

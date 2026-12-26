@@ -293,6 +293,12 @@ func (r Repo) TrackedChanges(ctx context.Context, exclude []string) ([]string, e
 	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), err
 }
 
+// Untracked lists new files that git neither tracks nor ignores.
+func (r Repo) Untracked(ctx context.Context, exclude []string) ([]string, error) {
+	out, err := r.git(ctx, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, pathspec(exclude)...)...)
+	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), err
+}
+
 // Ignored lists files present in the worktree that git ignores.
 func (r Repo) Ignored(ctx context.Context, exclude []string) ([]string, error) {
 	return r.status(ctx, true, false, exclude)
