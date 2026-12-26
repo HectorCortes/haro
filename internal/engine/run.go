@@ -388,7 +388,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		h := s.cfg.Harnesses[c.Harness]
 		adapter := s.agents[c.Harness]
-		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Worktree: s.wt.Dir, Checkout: s.offLimits()})...)
+		self, _ := os.Executable() // without it, the agent only lacks git
+		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self, Worktree: s.wt.Dir, Checkout: s.offLimits()})...)
 		for k, v := range h.Env {
 			env = append(env, k+"="+v)
 		}

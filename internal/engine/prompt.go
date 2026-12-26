@@ -60,7 +60,8 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 	case slices.Equal(git, []string{agent.GitAll}):
 		operating += "\n- Do not change the user's other branches, remotes or git configuration."
 	case len(git) > 0:
-		operating += "\n- Run git from your worktree, without --output or paths outside it: those are denied."
+		operating += "\n- With git you may only use " + strings.Join(git, ", ") + ". Write each command plainly, with your worktree as its folder; you may join several with && and pipe them to head, tail, wc or grep." +
+			" Variables, redirections other than 2>&1, --output and paths outside your worktree are denied."
 	case git != nil:
 		operating += "\n- Do not use git: it is denied and makes the step fail."
 	}

@@ -1,0 +1,112 @@
+//go:build !windows
+
+package claude
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/HectorCortes/haro/internal/agent"
+)
+
+func TestGitDecisions(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, w := base+"/repo", base+"/repo-wt" // names that share a prefix
+	for _, d := range []string{c + "/src", w + "/src/app"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(c, w+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", base)
+	decide := func(git []string, command string) string {
+		t.Helper()
+		in, _ := json.Marshal(map[string]any{"cwd": w, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+		out := Adapter{}.Hook(hookArg(agent.Invocation{Worktree: w, Checkout: c, Git: git}), in)
+		if len(out) == 0 {
+			return "none"
+		}
+		var v struct {
+			H struct {
+				Event    string `json:"hookEventName"`
+				Decision string `json:"permissionDecision"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(out, &v); err != nil || v.H.Event != "PreToolUse" {
+			t.Fatalf("bad answer %s", out)
+		}
+		return v.H.Decision
+	}
+	expand := strings.NewReplacer("$W", w, "$C", c, "$R", base)
+	for want, commands := range map[string][]string{
+		"allow": {
+			"git log", "git log --oneline -5", "git -C $W log --oneline -5 -- a.txt 2>&1 | head -20", `git -C "$W" status`, "git -C '$W' status --short",
+			"git --no-pager show --stat", "git -C $W --no-pager log", "git --no-pager -C $W diff", "git diff main..HEAD", "git diff main...HEAD -- src/app/x.go",
+			"git show HEAD:src/app/x.go", "git show HEAD~1^:a.txt", "git show HEAD@{1}", "cd src && git diff --stat HEAD~1 -- ../a.txt", "cd $W && git log -1",
+			"git status && git diff; git log -1\ngit blame -L 1,5 a.txt", "git log --format='%h %s' | grep -i fix | head -n 3", `git log --grep="a \"b\" $"`,
+			"git log --author=x 2>/dev/null | wc -l", "git diff --output-indicator-new=+", "echo '---' && git status", "git diff /dev/null a.txt", `git log --"on"eline`,
+		},
+		"deny": {
+			"git diff /dev/null $C/private.txt", "git diff /dev/null ../repo/private.txt", "git diff /dev/null $R//repo/private.txt", "git diff /dev/null $R/./repo/private.txt",
+			`git diff /dev/null $R/"repo"/private.txt`, `git diff /dev/null .""./repo/private.txt`, "git diff /dev/null ~/repo/private.txt", "git blame --contents ../repo/private.txt a.txt",
+			"git blame --contents=$C/private.txt a.txt", "git diff --no-index a.txt $C", "git diff /dev/null link/private.txt", "cd src && git diff /dev/null ../../repo/private.txt",
+			"X=1 git diff /dev/null $C/private.txt", "git diff /dev/null $C/private.txt > x", "git -C $C diff",
+		},
+		"none": {
+			"ls", "echo hi", "cd src", "git commit -m x", "git branch x", "git push", "git -C $C log", "git -C $R log", "git log --output=x", "git log --outp=x", `git log --"ou"tput=x`,
+			`git log --o\utput=x`, "git log --output x", "git log -1 --o''utput=x", "git log > x", "git log >> x", "git log 2>x", "git log && touch x", "git log | tee x", "git log | sort -o x",
+			"git log | grep -f x y", "git log | head x.txt", "git log | grep a b", "git log $(touch x)", "git log `touch x`", `git log "$(touch x)"`, "git log $X", "git log &", "git log || git push",
+			"(git log)", "git log <(ls)", "git log *.go", "git log {a,b}", "git -c core.pager=x log", "git --exec-path=x log", "GIT_PAGER=x git log", "/x/git log", "git", "git -C", "git log 'x",
+			"cd .. && git log", "cd nowhere; git log", "git diff && cd src; git diff ../x", "cd src | git diff ../x", "git log | cd src; git diff ../x", "git diff /dev/null /etc/hostname", "git diff /dev/null ~/x", "git log -O../x", "git log =ls", "git log # x", "git log \\\n x", "git log |& cat", "git\tlog\x01",
+			`git commit -m "what git diff $C/a.txt does"`,
+		},
+	} {
+		for _, command := range commands {
+			if got := decide(nil, expand.Replace(command)); got != want {
+				t.Errorf("%s: want %s, got %s", command, want, got)
+			}
+		}
+	}
+	for command, want := range map[string]string{`git -C $W commit -m "Explain git log --output, and $C/a.txt"`: "allow", "git log": "none", "git commit -m $(x)": "none"} {
+		if got := decide([]string{"commit"}, expand.Replace(command)); got != want {
+			t.Errorf("list, %s: want %s, got %s", command, want, got)
+		}
+	}
+	for _, bad := range [][2]string{{"%", "{}"}, {hookArg(agent.Invocation{Worktree: w}), "x"}, {hookArg(agent.Invocation{}), `{"cwd":"/","tool_name":"Bash","tool_input":{"command":"git log"}}`}} {
+		if out := (Adapter{}).Hook(bad[0], []byte(bad[1])); len(out) != 0 {
+			t.Errorf("bad input %q answered %s", bad, out)
+		}
+	}
+}
+
+func TestArgsGit(t *testing.T) {
+	for name, c := range map[string]struct {
+		git       []string
+		has, lack []string
+	}{
+		"default": {nil, []string{`"PreToolUse"`, `'/o'\\''x/haro' hook claude `}, []string{"Bash(git"}},
+		"list":    {[]string{"log", "commit"}, []string{`"PreToolUse"`, "\nBash(git commit *)\n"}, []string{"Bash(git log", "Bash(git *)"}},
+		"all":     {[]string{agent.GitAll}, []string{"--allowedTools\nRead\nBash(git *)\n"}, []string{"PreToolUse"}},
+		"none":    {[]string{}, []string{"\nBash(git *)\n"}, []string{"PreToolUse"}},
+	} {
+		got := strings.Join(Adapter{}.Args(agent.Invocation{Git: c.git, Allow: []string{"Read"}, Haro: "/o'x/haro", Worktree: "/w", Checkout: "/c"}), "\n") + "\n"
+		for _, s := range c.has {
+			if !strings.Contains(got, s) {
+				t.Errorf("%s: missing %q in %s", name, s, got)
+			}
+		}
+		for _, s := range c.lack {
+			if strings.Contains(got, s) {
+				t.Errorf("%s: unexpected %q in %s", name, s, got)
+			}
+		}
+	}
+}

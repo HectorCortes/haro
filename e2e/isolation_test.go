@@ -25,8 +25,8 @@ func TestWorktreesAreOutsideTheCheckout(t *testing.T) {
 	}
 	p.step("awaiting_close", id, "design")
 	args := "\n" + p.args("00-claude-design")
-	contains(t, "arguments", args, "\n--allowedTools\nRead\nEdit(/"+wt+"/**)\nBash(go test *)\nBash(git log *)\n",
-		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\nBash(git -C "+wt+" log *)\n")
+	contains(t, "arguments", args, "\n--allowedTools\nRead\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
+		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\n--settings\n{", " hook claude ")
 	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame. Any other")
 	contains(t, "prompt", p.prompt("design"), "folder "+p.dir+" belongs to the user")
 	p.ok("step", "complete", id, "design")
@@ -140,8 +140,8 @@ func TestGitPermissions(t *testing.T) {
 	p := newFlow(t)
 	const config = "version: 1\nharnesses:\n  claude:\n    allow: [Read, Edit, Write]\n    git: "
 	for value, wants := range map[string][2]string{
-		"[log]": {"\nBash(git log *)\n", "Write, these git commands in a shell: log. Any other"},
-		"all":   {"\nBash(git *)\n", "Write, any git command in a shell. Any other"},
+		"[log]": {" hook claude ", "Write, these git commands in a shell: log. Any other"},
+		"all":   {"\nBash(git *)\n--dis", "Write, any git command in a shell. Any other"},
 		"none":  {"/**)\nBash(git *)\n", "Do not use git"},
 	} {
 		p.write(".haro/config.yaml", config+value+"\n")

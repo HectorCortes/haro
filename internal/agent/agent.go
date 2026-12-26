@@ -17,6 +17,8 @@ type Invocation struct {
 	// Git lists the git commands the agent may use, or only GitAll. It is nil
 	// when the project does not say, and empty when it allows none.
 	Git []string
+	// Haro is the path of this program, which a CLI can ask for permissions.
+	Haro string
 	// Worktree is the folder the agent works in.
 	Worktree string
 	// Checkout is the user's own folder, which the agent must not reach, or
@@ -51,6 +53,12 @@ type Parser interface {
 	// running, or "". It is called after each Diagnostic.
 	Blocked() string
 	Result() Result
+}
+
+// Hooker is an adapter whose CLI asks Haro for permissions, with
+// "haro hook <harness> <arg>" and the request on standard input.
+type Hooker interface {
+	Hook(arg string, input []byte) []byte
 }
 
 // Adapter translates between Haro and one agent CLI. The prompt is always
