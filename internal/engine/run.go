@@ -388,7 +388,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		h := s.cfg.Harnesses[c.Harness]
 		adapter := s.agents[c.Harness]
-		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow})...)
+		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Worktree: s.wt.Dir, Checkout: s.offLimits()})...)
 		for k, v := range h.Env {
 			env = append(env, k+"="+v)
 		}
@@ -416,7 +416,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
-	needed := s.neededDenials(c.Harness, res.Denials)
+	needed := s.neededDenials(c.Harness, res)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch cause := context.Cause(ctx); {
@@ -449,11 +449,17 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	}
 }
 
-// neededDenials leaves out the denied tools the project declared optional.
-func (s *session) neededDenials(harness string, denials []string) []string {
+// neededDenials leaves out the denied tools the project declared optional and,
+// if the agent could finish, its attempts to reach the user's checkout: Haro
+// blocks them because the work never needs them.
+func (s *session) neededDenials(harness string, res agent.Result) []string {
 	var needed []string
-	for _, d := range denials {
+	for _, d := range res.Denials {
 		tool, _, _ := strings.Cut(d, "(")
+		file := res.DeniedFiles[d]
+		if dir := s.offLimits(); res.Finished && dir != "" && filepath.IsAbs(file) && within(file, dir) {
+			continue
+		}
 		if !slices.ContainsFunc(s.cfg.Harnesses[harness].Optional, func(pattern string) bool {
 			ok, _ := path.Match(pattern, tool)
 			return ok

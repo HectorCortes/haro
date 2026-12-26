@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,10 +34,72 @@ func (Adapter) Args(in agent.Invocation) []string {
 	if in.Effort != "" {
 		args = append(args, "--effort", in.Effort)
 	}
-	if len(in.Allow) > 0 {
-		args = append(append(args, "--allowedTools"), in.Allow...)
+	if allow := limited(in.Allow, in.Worktree); len(allow) > 0 {
+		args = append(append(args, "--allowedTools"), allow...)
+	}
+	if in.Checkout != "" {
+		// Rules for Read also cover searches, and those for Edit, every tool
+		// that changes files.
+		args = append(args, "--disallowedTools", "Read("+rulePath(in.Checkout)+")", "Edit("+rulePath(in.Checkout)+")")
 	}
 	return args
+}
+
+// limited replaces the rules that allow changing any file by one that covers
+// the worktree. Claude Code has a single kind of path rule for all the tools
+// that change files; it ignores the ones written as Write(path).
+func limited(allow []string, worktree string) []string {
+	var rules []string
+	for _, rule := range split(allow) {
+		switch strings.TrimSuffix(rule, "(*)") {
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			if worktree != "" {
+				rule = "Edit(" + rulePath(worktree) + ")"
+			}
+		}
+		if !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
+// split separates the rules written together, as in "Edit, Write", which Claude
+// Code accepts. Spaces and commas inside parentheses belong to the rule.
+func split(allow []string) []string {
+	var rules []string
+	for _, text := range allow {
+		depth := 0
+		rules = append(rules, strings.FieldsFunc(text, func(c rune) bool {
+			switch c {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			return depth <= 0 && (c == ' ' || c == ',')
+		})...)
+	}
+	return rules
+}
+
+// Characters that may have a meaning in a rule. Claude Code has no way to
+// escape them, so any character is accepted in their place. The ones beyond
+// the basic plane, such as emoji, count as two.
+var (
+	wide    = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
+	special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
+)
+
+// rulePath returns the pattern for everything under an absolute path.
+func rulePath(dir string) string {
+	volume := filepath.VolumeName(dir)
+	dir = filepath.ToSlash(strings.TrimPrefix(dir, volume))
+	if volume != "" {
+		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
+	}
+	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "??"), "?")
+	return "/" + dir + "/**"
 }
 
 func (Adapter) NewParser() agent.Parser { return &parser{} }
@@ -72,7 +136,14 @@ func (p *parser) Line(line []byte) {
 	}
 	p.res.Text, p.res.CostUSD = ev.Result, ev.Cost
 	for _, d := range ev.Denials {
-		p.res.Denials = append(p.res.Denials, describe(d.Tool, d.Input))
+		denial := describe(d.Tool, d.Input)
+		p.res.Denials = append(p.res.Denials, denial)
+		if file := target(d.Tool, d.Input); file != "" {
+			if p.res.DeniedFiles == nil {
+				p.res.DeniedFiles = map[string]string{}
+			}
+			p.res.DeniedFiles[denial] = file
+		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 		p.res.Failure = strings.TrimSpace(ev.Result + " " + strings.Join(ev.Errors, "; "))
@@ -102,8 +173,28 @@ func (p *parser) Blocked() string { return "" }
 
 func (p *parser) Result() agent.Result { return p.res }
 
+// pathKeys are the inputs of Claude Code's tools that name a file or folder.
+var pathKeys = []string{"file_path", "notebook_path", "path"}
+
+// target returns the file or folder a tool was used on, or "" for commands.
+func target(tool string, input map[string]any) string {
+	keys := pathKeys
+	switch tool {
+	case "Bash":
+		return ""
+	case "Glob": // its pattern can be a whole path
+		keys = append(slices.Clone(keys), "pattern")
+	}
+	for _, key := range keys {
+		if v, ok := input[key].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func describe(tool string, input map[string]any) string {
-	for _, key := range []string{"command", "file_path", "path", "url", "pattern"} {
+	for _, key := range slices.Concat([]string{"command"}, pathKeys, []string{"url", "pattern"}) {
 		if v, ok := input[key].(string); ok && v != "" {
 			return fmt.Sprintf("%s(%s)", tool, v)
 		}

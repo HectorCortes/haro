@@ -70,6 +70,13 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err := os.MkdirAll(e.runDir(id), 0o700); err != nil {
 		return nil, err
 	}
+	if err := e.placeWorktree(id); err != nil {
+		return nil, fail("worktree_failed", "%v", err)
+	}
+	dir, err := e.worktree(id)
+	if err != nil {
+		return nil, err
+	}
 	if err := e.st.Update(ctx, func(tx *store.Tx) {
 		tx.CreateExecution(exec, steps)
 		tx.Event(id, "", "execution_started", map[string]any{"branch": exec.Branch, "base_commit": exec.BaseCommit, "new_branch": isNew})
@@ -77,9 +84,9 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 		return nil, err
 	}
 	if isNew {
-		err = e.repo.AddWorktreeNewBranch(ctx, e.worktree(id), exec.Branch, exec.BaseCommit)
+		err = e.repo.AddWorktreeNewBranch(ctx, dir, exec.Branch, exec.BaseCommit)
 	} else {
-		err = e.repo.AddWorktree(ctx, e.worktree(id), exec.Branch)
+		err = e.repo.AddWorktree(ctx, dir, exec.Branch)
 	}
 	if err != nil {
 		_ = e.st.Update(ctx, func(tx *store.Tx) { tx.DeleteExecution(id) })
@@ -160,6 +167,9 @@ func (e *Engine) worktreeError(branch string, err error) *Error {
 
 // ensureWorktree leaves the worktree on its branch and prepared.
 func (s *session) ensureWorktree(ctx context.Context) error {
+	if err := s.claim(s.wt.Dir); err != nil {
+		return fail("worktree_failed", "%v", err)
+	}
 	if !exists(s.wt.Dir) {
 		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
 		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool { return st.Attempt > 0 })

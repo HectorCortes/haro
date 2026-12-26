@@ -213,6 +213,24 @@ steps:
 		v := p.step("awaiting_close", id, "verify", "--feedback", `SCRIPT [{"tool":"read","args":{"filePath":"`+wt+`/.haro/artifacts/changes.diff"}}]`)
 		contains(t, "what it read", printed(t, v), "+CHANGED-LINE")
 	})
+	for name, call := range map[string]string{
+		"read":  `{"tool":"read","args":{"filePath":"CHECKOUT/app.txt"}}`,
+		"write": `{"tool":"write","args":{"filePath":"CHECKOUT/new.txt","content":"x"}}`,
+	} {
+		t.Run("cannot "+name+" the checkout", func(t *testing.T) {
+			p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+			p.write("app.txt", "USER-CONTENT")
+			id, _, _ := p.start()
+			v := p.step("failed", id, "implement", "--feedback", "SCRIPT ["+strings.ReplaceAll(call, "CHECKOUT", p.dir)+"]")
+			want(t, "reason, from "+printed(t, v), get(v, "reason"), "permission_denied")
+			if isThere(p.dir+"/new.txt") || strings.Contains(printed(t, v), "USER-CONTENT") {
+				t.Fatal("the agent reached the checkout")
+			}
+		})
+	}
 	t.Run("missing model", func(t *testing.T) {
 		p := realProject(t, `version: 1
 steps:

@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, FAIL, TEXT or RESULT.
+// may set DENY, DENY_READ, DENY_NOTEBOOK, FAIL, TEXT or RESULT.
 const fakePrelude = `#!/bin/sh
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
@@ -51,6 +51,8 @@ echo '{"type":"system","subtype":"init","session_id":"c-1"}'
 echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_id":null}'
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
 D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
+[ -n "$DENY_READ" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}}]'
+[ -n "$DENY_NOTEBOOK" ] && D='[{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"'"$DENY_NOTEBOOK"'"}}]'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'
 echo '{"type":"system","subtype":"task_summary"}'
 `
@@ -95,7 +97,7 @@ func newProject(t *testing.T, workflow string) *proj {
 			p.env = append(p.env, kv)
 		}
 	}
-	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "HOME="+base,
+	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.invalid")
 	p.git("init", "-q", "-b", "main")
 	p.write("app.txt", "base\n")
@@ -126,6 +128,9 @@ func (p *proj) write(name, body string) {
 		p.t.Fatal(err)
 	}
 }
+
+// run returns the folder where Haro keeps the records of an execution.
+func (p *proj) run(id string) string { return filepath.Join(p.dir, ".haro/state/runs", id) }
 
 // agent sets what the fake CLIs do on a step.
 func (p *proj) agent(step, script string) { p.t.Helper(); p.write(p.fake+"/"+step+".sh", script) }

@@ -71,7 +71,8 @@ Agents do not need git to review the work: Haro leaves the diff of everything ea
 
 ### What to expect
 
-- Each execution works in its own folder, so your checkout is not touched. It starts from a commit: uncommitted changes are not included.
+- Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.
+- Agents cannot reach your checkout with their file tools. With Claude Code, Haro blocks it and limits `Edit` and `Write` to the execution's folder. OpenCode rejects paths outside that folder unless its own `external_directory` permission allows them. Neither limits what a command does, so allow only commands you trust.
 - Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
 - The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
 - If an agent lacks a permission the step fails and says which. Claude Code's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.

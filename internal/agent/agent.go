@@ -8,6 +8,11 @@ type Invocation struct {
 	Effort string
 	Agent  string
 	Allow  []string
+	// Worktree is the folder the agent works in.
+	Worktree string
+	// Checkout is the user's own folder, which the agent must not reach, or
+	// "" when it cannot be blocked.
+	Checkout string
 }
 
 // Result is what a CLI reported.
@@ -19,7 +24,10 @@ type Result struct {
 	Failure   string
 	// Denials lists the actions the CLI refused for lack of permission.
 	Denials []string
-	CostUSD float64
+	// DeniedFiles has the path of the denials that were about one file or
+	// folder and not, for example, a command.
+	DeniedFiles map[string]string
+	CostUSD     float64
 	// Models lists the models that answered, in order of appearance. It is
 	// empty when the CLI does not say.
 	Models []string
