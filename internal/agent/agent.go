@@ -8,6 +8,11 @@ type Invocation struct {
 	Effort string
 	Agent  string
 	Allow  []string
+	// Worktree is the folder the agent works in.
+	Worktree string
+	// Checkout is the user's own folder, which the agent must not reach, or
+	// "" when it cannot be blocked.
+	Checkout string
 }
 
 // Result is what a CLI reported.

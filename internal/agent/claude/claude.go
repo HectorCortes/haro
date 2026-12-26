@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,10 +34,48 @@ func (Adapter) Args(in agent.Invocation) []string {
 	if in.Effort != "" {
 		args = append(args, "--effort", in.Effort)
 	}
-	if len(in.Allow) > 0 {
-		args = append(append(args, "--allowedTools"), in.Allow...)
+	if allow := limited(in.Allow, in.Worktree); len(allow) > 0 {
+		args = append(append(args, "--allowedTools"), allow...)
+	}
+	if in.Checkout != "" {
+		// Rules for Read also cover searches, and those for Edit, every tool
+		// that changes files.
+		args = append(args, "--disallowedTools", "Read("+rulePath(in.Checkout)+")", "Edit("+rulePath(in.Checkout)+")")
 	}
 	return args
+}
+
+// limited replaces the rules that allow changing any file by one that covers
+// the worktree. Claude Code has a single kind of path rule for all the tools
+// that change files; it ignores the ones written as Write(path).
+func limited(allow []string, worktree string) []string {
+	var rules []string
+	for _, rule := range allow {
+		switch strings.TrimSuffix(strings.TrimSpace(rule), "(*)") {
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			if worktree != "" {
+				rule = "Edit(" + rulePath(worktree) + ")"
+			}
+		}
+		if !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
+// special matches what may have a meaning in a rule. Claude Code has no way to
+// escape it, so any single character is accepted in its place.
+var special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
+
+// rulePath returns the pattern for everything under an absolute path.
+func rulePath(dir string) string {
+	volume := filepath.VolumeName(dir)
+	dir = filepath.ToSlash(strings.TrimPrefix(dir, volume))
+	if volume != "" {
+		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
+	}
+	return "/" + special.ReplaceAllString(dir, "?") + "/**"
 }
 
 func (Adapter) NewParser() agent.Parser { return &parser{} }

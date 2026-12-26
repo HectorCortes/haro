@@ -83,10 +83,7 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 		return nil, fail("not_a_repository", "Haro needs a git repository: %v", err)
 	}
 	// Inside an execution's worktree the project is the one that owns it.
-	owned := filepath.Join(string(filepath.Separator)+".haro", "state", "runs") + string(filepath.Separator)
-	if i := strings.LastIndex(root, owned); i > 0 {
-		root = root[:i]
-	}
+	root = checkoutOf(root)
 	cfg, err := config.Load(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fail("not_initialized", "this project has no .haro/config.yaml; run 'haro init'")
@@ -133,8 +130,6 @@ func (e *Engine) state(elem ...string) string {
 func (e *Engine) runDir(id string, elem ...string) string {
 	return e.state(append([]string{"runs", id}, elem...)...)
 }
-
-func (e *Engine) worktree(id string) string { return e.runDir(id, "worktree") }
 
 func (e *Engine) known(name string) bool { return e.agents[name] != nil }
 
@@ -196,7 +191,11 @@ func (e *Engine) load(ctx context.Context, id string) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{Engine: e, exec: exec, flow: &workflow.Workflow{}, wt: gitrepo.Repo{Dir: e.worktree(id)}}
+	dir, err := e.worktree(id)
+	if err != nil {
+		return nil, err
+	}
+	s := &session{Engine: e, exec: exec, flow: &workflow.Workflow{}, wt: gitrepo.Repo{Dir: dir}}
 	if err := json.Unmarshal([]byte(exec.Definition), s.flow); err != nil {
 		return nil, err
 	}

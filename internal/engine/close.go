@@ -191,7 +191,7 @@ func (s *session) clearProduced(names []string, to string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if err := os.Rename(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), target); err != nil {
+		if err := move(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), target); err != nil {
 			return err
 		}
 	}
@@ -394,7 +394,7 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 			if exists(leftover) {
 				leftover += "-" + time.Now().UTC().Format("20060102T150405.000000000")
 			}
-			err = os.Rename(filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir)), leftover)
+			err = move(filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir)), leftover)
 		}
 		switch {
 		case err != nil:

@@ -130,9 +130,9 @@ steps:
 	v, wt, _ = run("echo edited > tool/t.txt")
 	contains(t, "tracked file under ignore", get(v, "execution.warnings"), "tool/t.txt")
 	want(t, "kept", p.read(wt+"/tool/t.txt"), "edited\n")
-	v, wt, _ = run("echo note > .haro/artifacts/extra.md")
+	v, _, _ = run("echo note > .haro/artifacts/extra.md")
 	contains(t, "undeclared artifact", get(v, "not_in_branch"), "extra.md")
-	want(t, "saved", p.read(filepath.Join(filepath.Dir(wt), "leftover", "extra.md")), "note\n")
+	want(t, "saved", p.read(filepath.Join(p.run(get(v, "execution.execution_id")), "leftover", "extra.md")), "note\n")
 }
 
 func TestWorkOfAnotherOpenStepNeedsAcceptance(t *testing.T) {

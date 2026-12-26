@@ -61,13 +61,13 @@ steps:
   - {id: first, type: command, run: "echo one >> one.txt"}
   - {id: implement, type: agent, depends_on: [first], agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
 `, env...)
-	id, wt, branch := p.start("--task", "Create two.txt containing: two")
+	id, _, branch := p.start("--task", "Create two.txt containing: two")
 	p.step("completed", id, "first")
 	cmd := p.cmd("step", "run", id, "implement")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	log := filepath.Join(filepath.Dir(wt), "attempts/implement/1/stdout.log")
+	log := filepath.Join(p.run(id), "attempts/implement/1/stdout.log")
 	waitFor(t, "the agent to start", func() bool { i, err := os.Stat(log); return err == nil && i.Size() > 0 })
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func realProject(t *testing.T, workflow string, env ...string) *proj {
 			p.env = append(p.env, kv)
 		}
 	}
-	p.env = append(append(p.env, "FAKE="+p.fake), env...)
+	p.env = append(append(p.env, "FAKE="+p.fake, "XDG_STATE_HOME="+filepath.Join(filepath.Dir(p.dir), "data")), env...)
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")

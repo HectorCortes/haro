@@ -34,6 +34,9 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 
 	operating := fmt.Sprintf(operatingText, s.wt.Dir, s.exec.Branch)
 	operating += fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
+	if dir := s.offLimits(); dir != "" {
+		operating += fmt.Sprintf("\n- The folder %s belongs to the user and is off limits. If the task names a file in it, use the same file in your worktree.", dir)
+	}
 	if len(def.Produces) > 0 {
 		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {
