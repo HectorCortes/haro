@@ -1,5 +1,7 @@
 # Haro — v2 Project Constitution
 
+> **Scope: later versions.** This document was written for a wider design than the first version. For what v0.1.0 does, see [the first version definition](../product/first-version.md), which prevails for that version.
+
 > Normative manifesto. It contains only business rules and technical definitions already decided — no research, no option comparison, no justification. It is the canonical reference against which any subsequent design or implementation decision is validated. Any new rule added in the future must be consistent with it; if a future decision contradicts something here, this document is updated explicitly, never silently ignored.
 
 ---

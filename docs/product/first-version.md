@@ -1,6 +1,7 @@
 # Haro first version: product definition
 
 > Status: approved by the project owner on 2026-12-24.
+> Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -23,7 +24,8 @@ A user asks their agent to take a task through design, implementation and verifi
 5. One worktree and one branch per execution, with a configurable way to prepare the worktree (for example, installing dependencies).
 6. Agent steps are closed by the orchestrator, never automatically. On closing a step, Haro validates its declared artifacts and commits the work.
 7. Repeat with feedback, reopen, skip, cancel and resume.
-8. Status, evidence and a change report, with structured responses for the orchestrator.
+8. Access to folders outside the worktree, declared in the step or approved by the user during the run.
+9. Status, evidence and a change report, with structured responses for the orchestrator.
 
 ## Branches
 
@@ -45,14 +47,15 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 
 - Haro does not judge the work or choose the path.
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
-- Haro never bypasses permissions. If an agent needs a permission it does not have, the step fails and says so.
+- Haro never bypasses permissions. If an agent needs a folder outside its worktree, the step stops until the user approves it. If it needs any other permission it does not have, the step fails and says so.
+- An approval covers one folder, to read or to write, for one execution, and appears in the report.
 - When state is ambiguous, Haro stops and explains instead of guessing.
 - Adding another agent CLI does not require changing the core.
 
 ## Later versions
 
 - Gemini CLI, Codex and other agent CLIs.
-- Live approvals.
+- Approval of other permissions during a run, such as tools and commands.
 - A background service.
 - Workflow composition.
 - Coordination between parallel executions.
@@ -74,8 +77,8 @@ All of the following hold in a real repository, using the real agent CLIs and no
 
 ## Relationship with earlier documents
 
-The [constitution](../v2/haro-constitucion.md), the [technical specification](../v2/haro-especificacion-tecnica.md) and the [acceptance contract](../../deltas-acceptance.md) were written for a wider scope. They have not been changed. Reconciling them with this definition is pending; the known differences are:
+The [constitution](../v2/haro-constitucion.md), the [technical specification](../v2/haro-especificacion-tecnica.md) and the [acceptance contract](../../deltas-acceptance.md) were written for a wider scope. They describe a later design, and this document prevails for the first version. The known differences are:
 
-- They include the background service, live approvals, composition and path coordination, which this version defers.
+- They include the background service, approval of any permission during a run, composition and path coordination, which this version defers.
 - They do not require a result branch or a commit per step.
 - The technical specification has no per-step model, skills or worktree preparation, and no command to close an agent step.

@@ -10,9 +10,11 @@ Haro takes a task through a workflow, such as design, implementation and verific
 
 ## Status
 
-**Pre-alpha.** The first version is defined in [docs/product/first-version.md](docs/product/first-version.md). It supports **Claude Code** and **OpenCode**, and is tested on Linux. It also builds for macOS and Windows, but has not been tested there.
+**Early version.** Commands and file formats may still change. [docs/product/first-version.md](docs/product/first-version.md) defines what it does. It supports **Claude Code** and **OpenCode**, and is tested on Linux. It also builds for macOS and Windows, but has not been tested there.
 
 ## Installation
+
+You need git and at least one of the supported agent CLIs, already signed in.
 
 Install with the Go toolchain (Go 1.25+):
 
@@ -20,9 +22,10 @@ Install with the Go toolchain (Go 1.25+):
 go install github.com/HectorCortes/haro@latest
 ```
 
-Or download the static `haro` binary from a tagged [release](https://github.com/HectorCortes/haro/releases) (a `haro.sha256` checksum is published alongside it), then run it from your project root:
+Or, on Linux x86-64, download `haro` and `haro.sha256` from a [release](https://github.com/HectorCortes/haro/releases), put `haro` in your `PATH` as the agent that drives it needs to find it, and run it from your project root:
 
 ```sh
+sha256sum -c haro.sha256
 chmod +x haro
 ./haro init
 ```
@@ -81,7 +84,7 @@ Agents do not need git to review the work: Haro leaves the diff of everything ea
 
 - Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.
 - The file tools of an agent work only in the execution's folder. When a step needs another one, your own checkout included, it stops as `awaiting_approval` and the agent that drives Haro asks you. If you agree, the agent continues where it stopped. The approval covers that folder, to read or to write, for that execution only, and the report lists it. Haro cannot tell who approved: it trusts the agent that drives it.
-- To avoid the question, declare the folders of a step in the workflow (see below).
+- To avoid the question, declare the folders of a step in the [workflow](#workflows).
 - OpenCode has a single permission to use a folder, so it always asks to write; a folder approved or declared as `read` is not available to it. It also compares paths as they are written, without following links inside an approved folder.
 - An approval prevails over the `external_directory` rules of your OpenCode configuration. The other rules in your own Claude Code or OpenCode settings still apply, and Claude Code protects some files, such as `.git/config`, even in an approved folder: the step then fails and says so. None of this limits what a command does, so allow only commands you trust.
 - Claude Code can consult git (`log`, `diff`, `show`, `status` and `blame`) but not change anything with it. Set `git` in `.haro/config.yaml` to a list of commands, `none` or `all`. Choose `all` with care: the execution's folder shares branches, settings and hooks with your repository, and an agent could push with your credentials. Haro checks each git command before Claude Code runs it, and approves only those it fully understands. Your own `allow` rules still apply to the rest, and Claude Code allows a few more commands that only read, unless you choose `none`.
@@ -101,9 +104,9 @@ Agents do not need git to review the work: Haro leaves the diff of everything ea
 
 - [docs/product/first-version.md](docs/product/first-version.md) — what the first version does.
 
-Written for a wider scope than the first version, and pending reconciliation with it:
+Written for a wider, later design; the first version definition prevails over them:
 
-- [deltas-acceptance.md](deltas-acceptance.md) — verifiable acceptance criteria; the contract for what "complete" means.
+- [deltas-acceptance.md](deltas-acceptance.md) — verifiable acceptance criteria; of that design.
 - [docs/v2/haro-constitucion.md](docs/v2/haro-constitucion.md) — normative project constitution.
 - [docs/v2/haro-especificacion-tecnica.md](docs/v2/haro-especificacion-tecnica.md) — v2 technical specification (schema, DDL, interfaces, protocols).
 - [docs/reference/](docs/reference/) — v1 behavior reference (oracle of the migration).

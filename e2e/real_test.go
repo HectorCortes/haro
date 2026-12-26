@@ -114,8 +114,8 @@ steps:
 	// implementation fails and has to be reopened with feedback. It is outside
 	// the repository, where the agent would find it.
 	p.write(p.fake+"/check.sh", `out=$(sh greet.sh Ada) || exit 1
-[ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "first line must be: Hello, Ada"; exit 1; }
-[ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "last line must be: Goodbye, Ada"; exit 1; }
+[ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "for the name Ada, the first line must be: Hello, Ada"; exit 1; }
+[ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "for the name Ada, the last line must be: Goodbye, Ada"; exit 1; }
 `)
 	p.commit("project")
 
@@ -143,7 +143,7 @@ steps:
 	failed := p.step("failed", id, "check")
 	feedback := get(failed, "attempts.0.output")
 	contains(t, "feedback", feedback, "Goodbye")
-	p.ok("step", "reopen", id, "implement", "--cascade", "--feedback", "The requirement grew. This check failed: "+feedback)
+	p.ok("step", "reopen", id, "implement", "--cascade", "--feedback", "The requirement changed. It must now print two lines, Hello, NAME and then Goodbye, NAME, instead of one. This check failed: "+feedback)
 	run(id, "implement")
 	p.step("completed", id, "check")
 	p.step("awaiting_close", id, "verify")

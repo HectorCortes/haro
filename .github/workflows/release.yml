@@ -32,6 +32,9 @@ jobs:
           go-version: 'stable'
           cache: true
 
+      - name: Release notes exist for this tag
+        run: test -s "docs/releases/${GITHUB_REF_NAME}.md"
+
       - name: Distribution gate
         run: bash scripts/verify-distribution.sh
 
@@ -78,12 +81,15 @@ jobs:
           file dist/haro | grep -q 'statically linked'
 
       - name: Checksum
-        run: sha256sum dist/haro > dist/haro.sha256
+        run: |
+          cd dist
+          sha256sum haro > haro.sha256
+          sha256sum -c haro.sha256
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "docs/releases/${GITHUB_REF_NAME}.md"
 
       - name: Upload assets
         env:

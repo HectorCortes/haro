@@ -1,5 +1,7 @@
 # Haro — v2 delta acceptance criteria
 
+> **Scope: later versions.** This document was written for a wider design than the first version. For what v0.1.0 does, see [the first version definition](docs/product/first-version.md), which prevails for that version.
+
 > Purpose: **verifiable** acceptance criteria for the deltas between Shardeo v1 (Specs 1–9 delivered on `main`) and the project's v2 normative proposal. This document is **self-contained**: it does not depend on external documents or their sections; each criterion fully states the expected behavior.
 >
 > **Stack decision (locked): Pure Go, no cgo.** SQLite uses modernc.org/sqlite; YAML uses gopkg.in/yaml.v3; ACP remains the adapter protocol standard (see Conventions).

@@ -1,5 +1,7 @@
 # Haro — v2 Technical Specification
 
+> **Scope: later versions.** This document was written for a wider design than the first version. For what v0.1.0 does, see [the first version definition](../product/first-version.md), which prevails for that version.
+
 > Complements `haro-constitucion.md` (rules and principles) and `haro-arquitectura-consolidado.md` (research and architectural decision). This document contains only concrete technical artifacts: the workflow YAML schema, the persistence table DDL, the core Go interfaces, and the JSON-RPC method signatures of both internal protocols. It is the implementation reference — any divergence between the code and this document must be resolved by updating the document, not ignoring it.
 
 ---

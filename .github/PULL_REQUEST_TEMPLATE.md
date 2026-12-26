@@ -2,12 +2,9 @@
 
 <!-- What this PR does and why. -->
 
-## Acceptance criteria it touches
+## What changes for users
 
-<!-- Reference the deltas-acceptance.md IDs that this PR implements or affects, for example:
-- `v2-broker/F-01`
-- `v2-adapter/U-03`
--->
+<!-- Commands, configuration, workflows or behavior that change. "Nothing" is a valid answer. -->
 
 ## Tests run
 
@@ -19,6 +16,5 @@
 ## Checklist
 
 - [ ] The PR is a small, focused work unit.
-- [ ] The referenced acceptance criteria are verified.
-- [ ] Documentation and SDD artifacts updated (if the change requires it).
+- [ ] Documentation updated (if the change requires it).
 - [ ] Content in English, following the repository language convention.
