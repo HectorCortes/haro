@@ -2,6 +2,7 @@
 package opencode
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -72,34 +73,92 @@ func (Adapter) Env(in agent.Invocation) []string {
 	if len(in.Access) == 0 {
 		return nil
 	}
-	config := map[string]any{}
 	text, ok := in.Env[configVariable]
 	if !ok {
 		text = os.Getenv(configVariable)
 	}
-	if text != "" && json.Unmarshal([]byte(text), &config) != nil {
-		return nil // the user's own stays; the access is denied, and asked for again
+	config, err := parseObject([]byte(text))
+	if err != nil {
+		return nil // the user's own stays, and the access is denied
 	}
-	child := func(parent map[string]any, key string) map[string]any {
-		m, ok := parent[key].(map[string]any)
-		if !ok {
-			m = map[string]any{}
-			if parent[key] != nil {
-				m["*"] = parent[key]
-			}
-			parent[key] = m
-		}
-		return m
-	}
-	folders := child(child(config, "permission"), "external_directory")
+	permission := config.child("permission")
+	folders := permission.child("external_directory")
 	for _, a := range in.Access {
 		for _, path := range a.Paths() {
 			path = filepath.ToSlash(path)
-			folders[path], folders[path+"/**"] = "allow", "allow"
+			folders.set(path, json.RawMessage(`"allow"`))
+			folders.set(path+"/**", json.RawMessage(`"allow"`))
 		}
 	}
-	data, _ := json.Marshal(config)
-	return []string{configVariable + "=" + string(data)}
+	permission.set("external_directory", folders.json())
+	config.set("permission", permission.json())
+	return []string{configVariable + "=" + string(config.json())}
+}
+
+// object is a JSON object that keeps the order of its fields: the last rule
+// that matches decides.
+type object []field
+
+type field struct {
+	key   string
+	value json.RawMessage
+}
+
+func parseObject(data []byte) (object, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || string(data) == "null" {
+		return nil, nil
+	}
+	if !json.Valid(data) || data[0] != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	var o object
+	d := json.NewDecoder(bytes.NewReader(data))
+	_, _ = d.Token()
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return nil, err
+		}
+		o.set(key.(string), value)
+	}
+	return o, nil
+}
+
+// child returns the object in a field. A single word is a rule for everything.
+func (o object) child(key string) object {
+	for _, f := range o {
+		if f.key != key {
+			continue
+		}
+		if c, err := parseObject(f.value); err == nil {
+			return c
+		}
+		return object{{"*", f.value}}
+	}
+	return nil
+}
+
+// set puts a field at the end.
+func (o *object) set(key string, value json.RawMessage) {
+	*o = append(slices.DeleteFunc(*o, func(f field) bool { return f.key == key }), field{key, value})
+}
+
+func (o object) json() json.RawMessage {
+	var b bytes.Buffer
+	for i, f := range o {
+		b.WriteByte("{,"[min(i, 1)])
+		key, _ := json.Marshal(f.key)
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(f.value)
+	}
+	b.WriteByte('}')
+	return b.Bytes()
 }
 
 func (Adapter) Git(agent.Invocation) []string { return nil }

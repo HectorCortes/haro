@@ -69,10 +69,12 @@ type Result struct {
 	Failure   string
 	// Denials lists the actions the CLI refused for lack of permission.
 	Denials []string
-	// DeniedFiles has the path of the denials that were about one file or
-	// folder and not, for example, a command.
+	// DeniedFiles has the file or folder of the denials that name one. Its
+	// mode is "" when the tool is not one that Access can allow.
 	DeniedFiles map[string]Access
-	CostUSD     float64
+	// ByRule has the denials caused by a rule of the user or the project.
+	ByRule  map[string]bool
+	CostUSD float64
 	// Models lists the models that answered, in order of appearance. It is
 	// empty when the CLI does not say.
 	Models []string
@@ -114,14 +116,18 @@ type Adapter interface {
 
 // Real follows links in a path without "..", and keeps what does not exist.
 func Real(path string) string {
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		return r
-	}
-	if to, err := os.Readlink(path); err == nil { // a link to nothing
-		if !filepath.IsAbs(to) {
-			to = filepath.Join(filepath.Dir(path), to)
+	for range 40 { // links to nothing, that can form a loop
+		if r, err := filepath.EvalSymlinks(path); err == nil {
+			return r
 		}
-		return to
+		to, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(Real(filepath.Dir(path)), to)
+		}
+		path = to
 	}
 	parent := filepath.Dir(path)
 	if parent == path {

@@ -58,7 +58,11 @@ func (s *session) access(ctx context.Context, def *workflow.Step, harness string
 		if err != nil {
 			return nil, err
 		}
-		add(place(path, f.Mode))
+		a := place(path, f.Mode)
+		if a.Path == filepath.Dir(a.Path) {
+			return nil, fail("invalid_workflow", "step %s: folders cannot include the whole disk", def.ID)
+		}
+		add(a)
 	}
 	for _, a := range approved {
 		add(a.Access)
@@ -94,8 +98,11 @@ func place(path, mode string) agent.Access {
 // request turns a denied file into what to ask the user for: its folder, or
 // only the file when the folder is too much to ask for.
 func (s *session) request(a agent.Access) (agent.Access, bool) {
-	if !filepath.IsAbs(a.Path) {
+	if a.Mode == "" || a.Path == "" {
 		return a, false
+	}
+	if !filepath.IsAbs(a.Path) {
+		a.Path = filepath.Join(s.wt.Dir, a.Path)
 	}
 	a = place(filepath.Clean(a.Path), a.Mode)
 	if within(a.Path, agent.Real(s.wt.Dir)) || a.Path == filepath.Dir(a.Path) {
@@ -123,16 +130,31 @@ func (s *session) request(a agent.Access) (agent.Access, bool) {
 // denied separates what an agent was refused: the actions the project must
 // allow, and the places the user can approve. If the agent could finish, it
 // did not need what it only tried to read, nor the user's checkout, which it
-// often reaches for by mistake.
-func (s *session) denied(harness string, res agent.Result) (actions []string, places []agent.Access, stopped bool) {
+// often reaches for by mistake. Asking again for what it already has would not
+// change anything.
+func (s *session) denied(harness string, res agent.Result, access []agent.Access) (actions []string, places []agent.Access, stopped bool) {
 	for _, d := range res.Denials {
 		if s.optional(harness, d) {
 			continue
 		}
 		file, ok := res.DeniedFiles[d]
+		if ok && res.Finished && filepath.IsAbs(file.Path) {
+			real := agent.Real(file.Path)
+			byMistake := file.Mode == "" && s.offLimits() != "" && within(real, agent.Real(s.root))
+			protected := file.Mode == agent.Read && res.ByRule[d] && within(real, agent.Real(s.wt.Dir))
+			if byMistake || protected {
+				continue
+			}
+		}
 		place, ok2 := s.request(file)
 		if !ok || !ok2 {
 			actions = append(actions, d)
+			continue
+		}
+		if covered(access, place) {
+			if !res.Finished || place.Mode == agent.Write {
+				actions = append(actions, d+" (already approved, but "+harness+" protects it or its settings do)")
+			}
 			continue
 		}
 		if !covered(places, place) {
@@ -217,7 +239,7 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 		}
 	}
 	if len(s.agents[last.Harness].Usable(approve)) != len(approve) {
-		return nil, fail("invalid_argument", "%s cannot limit its access to reading, nor to a path with wildcards: approve it with --access write, or run the step with another agent", last.Harness)
+		return nil, fail("invalid_argument", "%s cannot be given exactly that access: OpenCode cannot limit it to reading, and neither CLI can always tell apart names with wildcards. Approve another folder or --access write, or run the step with another agent", last.Harness)
 	}
 	st.Status, st.Reason = pending, accessDecided
 	if err := s.st.Update(ctx, func(tx *store.Tx) {

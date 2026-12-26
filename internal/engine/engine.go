@@ -500,7 +500,7 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
-	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded)
+	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
 	if !reported && (st.Status != pending || st.Attempt > 0) {
 		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
 	}
@@ -557,12 +557,14 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		return nil, fail("invalid_state", "%s is %s; only finished steps can be reopened", step, st.Status)
 	}
 	view := &ReopenView{Reopened: step, Reset: []string{}}
-	var reset []*store.Step
+	var reset, stale []*store.Step // stale ones have a session that knows the old work
 	for i := range s.steps {
 		d := &s.steps[i]
 		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && d.Status != skipped {
 			reset = append(reset, d)
 			view.Reset = append(view.Reset, d.ID)
+		} else if s.flow.Ancestors(d.ID)[step] && d.Status == pending && d.Reason == accessDecided {
+			stale = append(stale, d)
 		}
 	}
 	if len(reset) > 0 && !cascade {
@@ -573,6 +575,10 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		st.Status, st.Reason, st.Feedback = pending, "", feedback
 		tx.SaveStep(id, st)
 		tx.Event(id, step, "step_reopened", map[string]any{"feedback": feedback, "reset": view.Reset})
+		for _, d := range stale {
+			d.Reason = ""
+			tx.SaveStep(id, d)
+		}
 		for _, d := range reset {
 			d.Status, d.Reason = pending, ""
 			tx.SaveStep(id, d)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -67,11 +68,43 @@ func (Adapter) Args(in agent.Invocation) []string {
 func (Adapter) Env(agent.Invocation) []string { return nil }
 
 // Usable implements agent.Adapter.
-func (Adapter) Usable(list []agent.Access) []agent.Access { return list }
+func (Adapter) Usable(list []agent.Access) []agent.Access {
+	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool { return slices.ContainsFunc(a.Paths(), ambiguous) })
+}
+
+// ambiguous reports whether the rules for a path would also cover another one
+// that exists, because of a character that cannot be written in a rule.
+func ambiguous(path string) bool {
+	for ; path != filepath.Dir(path); path = filepath.Dir(path) {
+		name := filepath.Base(path)
+		if !special.MatchString(name) {
+			continue
+		}
+		pattern := special.ReplaceAllString(name, "?")
+		entries, _ := os.ReadDir(filepath.Dir(path))
+		for _, e := range entries {
+			if e.Name() != name && matches(pattern, e.Name()) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func contains(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+// matches compares a name with one that has ? in place of any character.
+func matches(pattern, name string) bool {
+	p, n := []rune(pattern), []rune(name)
+	for i := range p {
+		if len(p) != len(n) || p[i] != '?' && p[i] != n[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // limited replaces the rules that allow using any file by ones that cover the
@@ -136,13 +169,9 @@ func split(allow []string) []string {
 	return rules
 }
 
-// Characters that may have a meaning in a rule. Claude Code has no way to
-// escape them, so any character is accepted in their place. The ones beyond
-// the basic plane, such as emoji, count as two.
-var (
-	wide    = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
-	special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
-)
+// special has the characters with a meaning in a rule. Claude Code has no way
+// to escape them, so any character is accepted in their place.
+var special = regexp.MustCompile(`[\[*?\\]`)
 
 // rulePath returns the pattern for an absolute path.
 func rulePath(dir string) string {
@@ -151,7 +180,7 @@ func rulePath(dir string) string {
 	if volume != "" {
 		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
 	}
-	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "??"), "?")
+	dir = special.ReplaceAllString(dir, "?")
 	return "/" + dir
 }
 
@@ -199,17 +228,26 @@ func (p *parser) Line(line []byte) {
 	p.res.Text, p.res.CostUSD = ev.Result, ev.Cost
 	for i, d := range append(ev.Denials, p.rules...) {
 		denial := describe(d.Tool, d.Input)
-		if i >= len(ev.Denials) && slices.Contains(p.res.Denials, denial) {
-			continue
+		if i >= len(ev.Denials) {
+			if p.res.ByRule == nil {
+				p.res.ByRule = map[string]bool{}
+			}
+			p.res.ByRule[denial] = true
+			if slices.Contains(p.res.Denials, denial) {
+				continue
+			}
 		}
 		p.res.Denials = append(p.res.Denials, denial)
 		if file := target(d.Tool, d.Input); file != "" {
 			if p.res.DeniedFiles == nil {
 				p.res.DeniedFiles = map[string]agent.Access{}
 			}
-			mode := agent.Write
-			if slices.Contains([]string{"Read", "Glob", "Grep"}, d.Tool) {
+			mode := ""
+			switch d.Tool {
+			case "Read", "Glob", "Grep":
 				mode = agent.Read
+			case "Edit", "Write", "MultiEdit", "NotebookEdit":
+				mode = agent.Write
 			}
 			p.res.DeniedFiles[denial] = agent.Access{Path: file, Mode: mode}
 		}
@@ -286,8 +324,12 @@ func target(tool string, input map[string]any) string {
 	switch tool {
 	case "Bash":
 		return ""
-	case "Glob": // its pattern can be a whole path
-		keys = append(slices.Clone(keys), "pattern")
+	case "Glob": // its pattern can be a whole path, which prevails
+		if v, _ := input["pattern"].(string); filepath.IsAbs(v) {
+			keys = []string{"pattern"}
+		} else {
+			keys = append(slices.Clone(keys), "pattern")
+		}
 	}
 	for _, key := range keys {
 		if v, ok := input[key].(string); ok && v != "" {

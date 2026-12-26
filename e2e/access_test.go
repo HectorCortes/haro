@@ -99,6 +99,8 @@ func TestWhatNeedsApproval(t *testing.T) {
 		{"a command", `DENY="cat ` + ext + `/a"` + needsAccess, "failed", "permission_denied"},
 		{"a file and then a command", `DENY_READ="` + ext + `/a"; DENY="cat ` + ext + `/a"` + needsAccess, "awaiting_approval", "access_needed"},
 		{"a command without a result", `DENY_READ="` + ext + `/a"; DENY=x; RESULT=none`, "failed", "permission_denied"},
+		{"the agent broke", `DENY_READ="` + ext + `/a"; FAIL=overloaded`, "failed", "agent_failed"},
+		{"a relative path", `DENY_READ="../../../../../a/b"` + needsAccess, "awaiting_approval", "access_needed"},
 		{"nothing was denied", `true` + needsAccess, "failed", "reported_failure"},
 		{"inside the worktree", `DENY_NOTEBOOK="$PWD/a.ipynb"` + work, "failed", "permission_denied"},
 	} {
@@ -148,7 +150,7 @@ func TestDeclaredFolders(t *testing.T) {
 		p.write(".haro/workflows/flow/workflow.yaml", strings.Replace(flow, "produces: [design.md]", "produces: [design.md], folders: "+folders, 1))
 	}
 	declare(`[{path: ., access: read}, {path: ../docs, access: write}, {path: ~/home-docs, access: read}]`)
-	id, wt, _ := p.start()
+	id, _, _ := p.start()
 	p.step("awaiting_close", id, "design")
 	args := "\n" + p.args("00-claude-design")
 	contains(t, "arguments", args, "\nRead(/"+p.dir+"/**)\n", "\nEdit(/"+docs+"/**)\n", "\nRead(/"+docs+"/**)\n", "\nRead(/"+filepath.Dir(p.dir)+"/home-docs/**)\n",
@@ -161,7 +163,9 @@ func TestDeclaredFolders(t *testing.T) {
 	if strings.Contains(last, docs) || !strings.Contains(last, "\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n") {
 		t.Fatalf("a declared folder is only for its step: %s", last)
 	}
-	_ = wt
+	declare(`[{path: ../../../../../../../../../.., access: read}]`)
+	all, _, _ := p.start()
+	p.fails("invalid_workflow", "step", "run", all, "design")
 	for _, bad := range []string{`[{path: ., access: all}]`, `[{path: "", access: read}]`, `[{path: /, access: read}]`, `[.]`} {
 		declare(bad)
 		p.fails("invalid_workflow", "run", "flow")
@@ -222,4 +226,48 @@ func TestAccessThroughLinks(t *testing.T) {
 	contains(t, "a link in the worktree", get(v, "attempts.0.message"), "which is "+real)
 	p.agent("design", `DENY_READ="/"`+needsAccess)
 	want(t, "everything", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+}
+
+func TestAccessAlreadyApproved(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	ext := p.folder("ext")
+	id, _, _ := p.start()
+	p.agent("design", `DENY_READ="`+ext+`/a"`+needsAccess)
+	p.step("awaiting_approval", id, "design")
+	p.ok("step", "allow", id, "design", "--access", "write")
+	v := p.step("failed", id, "design") // the CLI still refuses it
+	want(t, "does not ask again", get(v, "reason"), "reported_failure")
+	p.agent("design", `DENY_NOTEBOOK="`+ext+`/a"`+needsAccess)
+	v = p.step("failed", id, "design")
+	want(t, "reason", get(v, "reason"), "permission_denied")
+	contains(t, "message", get(v, "attempts.0.message"), "already approved")
+}
+
+func TestApprovedStepWhenPlansChange(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	ext := p.folder("ext")
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	p.ok("step", "complete", id, "design")
+	ask := func() {
+		p.agent("implement", `DENY_READ="`+ext+`/a"`+needsAccess)
+		p.step("awaiting_approval", id, "implement", "--harness", "claude")
+		p.ok("step", "allow", id, "implement")
+	}
+	ask()
+	p.ok("step", "reopen", id, "design", "--feedback", "NEW-DESIGN")
+	p.step("awaiting_close", id, "design")
+	p.ok("step", "complete", id, "design")
+	p.agent("implement", `echo x > feature.txt`)
+	p.step("awaiting_close", id, "implement") // its session knows the old design
+	contains(t, "starts again", p.prompt("implement"), "INSTRUCTIONS-implement")
+	contains(t, "with the first agent", p.args("03-opencode-implement"), "--agent")
+
+	id, _, _ = p.start()
+	p.agent("design", `DENY_READ="`+ext+`/a"`+needsAccess)
+	p.step("awaiting_approval", id, "design")
+	p.ok("step", "allow", id, "design")
+	want(t, "skipped", get(p.ok("step", "skip", id, "design", "--reason", "no"), "steps.0.status"), "skipped")
 }

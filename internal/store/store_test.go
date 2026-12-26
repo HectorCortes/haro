@@ -52,7 +52,7 @@ func testUpgrade(t *testing.T, downgrade string) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := s.Approvals(ctx, "e"); err != nil || len(got) != 1 || got[0].Mode != agent.Write {
+	if got, err := s.Approvals(ctx, "e"); err != nil || len(got) != 1 || got[0].Mode != agent.Read {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if list, err = s.Attempts(ctx, "e", "a"); err != nil || list[0].Result == nil || list[0].Result.Summary != "ok" || len(list[0].ModelsUsed) != 1 {

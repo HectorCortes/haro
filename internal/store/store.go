@@ -313,11 +313,12 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), string(access), execution, a.Step, a.Number)
 }
 
-// Approve records access for an execution. Approving to read does not reduce
-// an earlier approval to write.
+// Approve records access for an execution. The last decision about a path
+// replaces the previous one.
 func (t *Tx) Approve(execution, step string, a agent.Access) {
-	t.exec(`INSERT INTO approvals (execution_id,path,access,link,step_id,at) VALUES (?,?,?,?,?,?)
-		ON CONFLICT DO UPDATE SET access=CASE WHEN access='write' THEN access ELSE excluded.access END`, execution, a.Path, a.Mode, a.Link, step, now())
+	t.exec(`INSERT INTO approvals (execution_id,path,access,link,step_id,at) VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET access=excluded.access`,
+		execution, a.Path, a.Mode, a.Link, step, now())
+	t.exec(`UPDATE approvals SET access=? WHERE execution_id=? AND path=?`, a.Mode, execution, a.Path)
 }
 
 // SaveArtifact records a validated artifact.

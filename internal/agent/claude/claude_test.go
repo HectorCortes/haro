@@ -3,6 +3,8 @@ package claude
 import (
 	"fmt"
 	"github.com/HectorCortes/haro/internal/agent"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -31,7 +33,7 @@ func TestModels(t *testing.T) {
 func TestArgsLimitPaths(t *testing.T) {
 	in := agent.Invocation{Git: []string{agent.GitAll}, Allow: []string{"Read", "Edit,Write", "Edit(*) Glob", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y 🚀"}
 	got := strings.Join(Adapter{}.Args(in), "\n")
-	want := "--allowedTools\nRead(//data/my repo ?1?/w/**)\nEdit(//data/my repo ?1?/w/**)\nGlob(//data/my repo ?1?/w/**)\nEdit(docs/**)\nBash(npm test)\nBash(git *)\n--disallowedTools\nRead(//home/?/?x???y ??/**)\nEdit(//home/?/?x???y ??/**)"
+	want := "--allowedTools\nRead(//data/my repo (1)/w/**)\nEdit(//data/my repo (1)/w/**)\nGlob(//data/my repo (1)/w/**)\nEdit(docs/**)\nBash(npm test)\nBash(git *)\n--disallowedTools\nRead(//home/ñ/?x]?,y 🚀/**)\nEdit(//home/ñ/?x]?,y 🚀/**)"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("want %s\ngot %s", want, got)
 	}
@@ -57,7 +59,7 @@ func TestDeniedFiles(t *testing.T) {
 		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                   "/c/a",
 		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:       "/c/n",
 		`"tool_name":"Glob","tool_input":{"pattern":"/c/**/*.go"}`:               "/c/",
-		`"tool_name":"Glob","tool_input":{"pattern":"/x/*.go","path":"/c"}`:      "/c",
+		`"tool_name":"Glob","tool_input":{"pattern":"/x/*.go","path":"/c"}`:      "/x/",
 		`"tool_name":"Grep","tool_input":{"pattern":"/c/"}`:                      "",
 		`"tool_name":"Bash","tool_input":{"command":"/c/gradlew","path":"/c/x"}`: "",
 	} {
@@ -66,6 +68,20 @@ func TestDeniedFiles(t *testing.T) {
 		r := p.Result()
 		if got := r.DeniedFiles[r.Denials[0]].Path; got != want {
 			t.Errorf("%s: want %q, got %q", input, want, got)
+		}
+	}
+}
+
+func TestAmbiguousFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a[b", "a-b", "c[d", "e+f", "e-f"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]int{"a[b": 0, "a-b": 1, "c[d": 1, "e+f": 1, "a[b/x": 0} {
+		if got := (Adapter{}).Usable([]agent.Access{{Path: filepath.Join(dir, name), Mode: agent.Read}}); len(got) != want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

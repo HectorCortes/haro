@@ -123,7 +123,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	if before != nil {
 		same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
-		if o.Harness == "" && o.Model == "" && o.Effort == "" && slices.Contains(candidates, same) {
+		if slices.Contains(candidates, same) {
 			// If its session cannot continue, the agents start again.
 			candidates = append([]workflow.Candidate{same}, candidates...)
 		} else {
@@ -447,7 +447,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
-	actions, places, stopped := s.denied(c.Harness, res)
+	actions, places, stopped := s.denied(c.Harness, res, access)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch cause := context.Cause(ctx); {
@@ -470,10 +470,10 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Message = "the agent was denied: " + strings.Join(actions, ", ") +
 			". Allow it, or list it as optional if the work does not need it, and run the step again."
 		a.Access = places
-	case stopped:
-		a.Reason, a.Access = accessNeeded, places
 	case res.Failure != "":
 		a.Reason, a.Message = "agent_failed", res.Failure
+	case stopped:
+		a.Reason, a.Access = accessNeeded, places
 	case runErr != nil:
 		a.Reason, a.Message = "agent_failed", strings.TrimSpace(runErr.Error()+"\n"+stderr.String())
 	case !res.Finished:
