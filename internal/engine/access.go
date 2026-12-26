@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/store"
@@ -98,7 +99,7 @@ func place(path, mode string) agent.Access {
 // request turns a denied file into what to ask the user for: its folder, or
 // only the file when the folder is too much to ask for.
 func (s *session) request(a agent.Access) (agent.Access, bool) {
-	if a.Mode == "" || a.Path == "" {
+	if a.Mode == "" || a.Path == "" || strings.ContainsFunc(a.Path, unicode.IsControl) {
 		return a, false
 	}
 	if !filepath.IsAbs(a.Path) {
@@ -236,6 +237,11 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 	for i := range approve {
 		if mode != "" {
 			approve[i].Mode = mode
+		}
+	}
+	for i, a := range approve { // the same place can appear with several names
+		if slices.ContainsFunc(approve, func(b agent.Access) bool { return b.Path == a.Path && b.Mode == agent.Write }) {
+			approve[i].Mode = agent.Write
 		}
 	}
 	if len(s.agents[last.Harness].Usable(approve)) != len(approve) {

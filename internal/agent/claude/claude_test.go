@@ -33,7 +33,7 @@ func TestModels(t *testing.T) {
 func TestArgsLimitPaths(t *testing.T) {
 	in := agent.Invocation{Git: []string{agent.GitAll}, Allow: []string{"Read", "Edit,Write", "Edit(*) Glob", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y 🚀"}
 	got := strings.Join(Adapter{}.Args(in), "\n")
-	want := "--allowedTools\nRead(//data/my repo (1)/w/**)\nEdit(//data/my repo (1)/w/**)\nGlob(//data/my repo (1)/w/**)\nEdit(docs/**)\nBash(npm test)\nBash(git *)\n--disallowedTools\nRead(//home/ñ/?x]?,y 🚀/**)\nEdit(//home/ñ/?x]?,y 🚀/**)"
+	want := "--allowedTools\nRead(//data/my repo ?1?/w/**)\nEdit(//data/my repo ?1?/w/**)\nGlob(//data/my repo ?1?/w/**)\nEdit(docs/**)\nBash(npm test)\nBash(git *)\n--disallowedTools\nRead(//home/ñ/?x???y 🚀/**)\nEdit(//home/ñ/?x???y 🚀/**)"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("want %s\ngot %s", want, got)
 	}
@@ -69,6 +69,14 @@ func TestDeniedFiles(t *testing.T) {
 		if got := r.DeniedFiles[r.Denials[0]].Path; got != want {
 			t.Errorf("%s: want %q, got %q", input, want, got)
 		}
+	}
+}
+
+func TestAFolderNameCannotAddRules(t *testing.T) {
+	in := agent.Invocation{Worktree: "/w", Allow: []string{"Read"}, Access: []agent.Access{{Path: "/x),Bash,Read(y\n\"`", Mode: agent.Read}}}
+	want := "--allowedTools\nRead(//w/**)\nRead(//x??Bash?Read?y???)\nRead(//x??Bash?Read?y???/**)"
+	if got := strings.Join(Adapter{}.Args(in), "\n"); !strings.HasSuffix(got, want) {
+		t.Fatal(got)
 	}
 }
 

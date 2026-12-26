@@ -271,3 +271,36 @@ func TestApprovedStepWhenPlansChange(t *testing.T) {
 	p.ok("step", "allow", id, "design")
 	want(t, "skipped", get(p.ok("step", "skip", id, "design", "--reason", "no"), "steps.0.status"), "skipped")
 }
+
+func TestApprovalWithSeveralNames(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	ext, link := p.folder("ext"), filepath.Join(filepath.Dir(p.dir), "link")
+	if err := os.Symlink(ext, link); err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := p.start()
+	p.agent("design", `DENY_READ="`+link+`/b"; DENY_WRITE="`+ext+`/a"`+needsAccess)
+	p.step("awaiting_approval", id, "design")
+	want(t, "approved", get(p.ok("step", "allow", id, "design"), "status"), "running")
+	p.agent("design", `echo D > .haro/artifacts/design.md`)
+	p.step("awaiting_close", id, "design")
+	contains(t, "both to write", p.args("01-claude-design"), "Edit(/"+ext+"/**)", "Edit(/"+link+"/**)")
+}
+
+func TestChoosingAnotherAgentAfterApproval(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	ext := p.folder("ext")
+	id, _, _ := p.start()
+	p.agent("design", `DENY_READ="`+ext+`/a"`+needsAccess)
+	p.step("awaiting_approval", id, "design")
+	p.ok("step", "allow", id, "design")
+	p.agent("design", `echo D > .haro/artifacts/design.md`)
+	p.step("awaiting_close", id, "design", "--model", "other")
+	args := p.args("01-claude-design")
+	contains(t, "the chosen model", args, "--model\nother")
+	if strings.Contains(args, "--resume") {
+		t.Fatal("another model starts again")
+	}
+}

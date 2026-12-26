@@ -169,9 +169,10 @@ func split(allow []string) []string {
 	return rules
 }
 
-// special has the characters with a meaning in a rule. Claude Code has no way
-// to escape them, so any character is accepted in their place.
-var special = regexp.MustCompile(`[\[*?\\]`)
+// special has the characters that are not known to be taken literally in a rule.
+// Claude Code has no way to escape them, so any character is accepted in their
+// place. Parentheses and commas could even end the rule and add another one.
+var special = regexp.MustCompile(`[^\p{L}\p{M}\p{N}\p{So}/._ +@=~'#%&!;:$-]`)
 
 // rulePath returns the pattern for an absolute path.
 func rulePath(dir string) string {

@@ -123,7 +123,8 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	if before != nil {
 		same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
-		if slices.Contains(candidates, same) {
+		chosen := o.Harness != "" || o.Model != "" || o.Effort != ""
+		if !chosen && slices.Contains(candidates, same) || chosen && candidates[0] == same {
 			// If its session cannot continue, the agents start again.
 			candidates = append([]workflow.Candidate{same}, candidates...)
 		} else {
