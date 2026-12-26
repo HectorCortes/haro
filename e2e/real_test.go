@@ -114,8 +114,8 @@ steps:
 	// implementation fails and has to be reopened with feedback. It is outside
 	// the repository, where the agent would find it.
 	p.write(p.fake+"/check.sh", `out=$(sh greet.sh Ada) || exit 1
-[ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "first line must be: Hello, Ada"; exit 1; }
-[ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "last line must be: Goodbye, Ada"; exit 1; }
+[ "$(echo "$out" | head -n 1)" = "Hello, Ada" ] || { echo "for the name Ada, the first line must be: Hello, Ada"; exit 1; }
+[ "$(echo "$out" | tail -n 1)" = "Goodbye, Ada" ] || { echo "for the name Ada, the last line must be: Goodbye, Ada"; exit 1; }
 `)
 	p.commit("project")
 
