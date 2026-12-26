@@ -92,3 +92,15 @@ The product definition is the specification. References below use its section na
 - Two tests with the scripted local model still expected a blocked checkout; the observed behavior is the approved one, `awaiting_approval`. Updated; both pass with OpenCode 1.18.31 and 1.19.6. Running several real suites at once exhausted the machine's memory: run them one at a time, with a memory limit.
 - First-user trial (2026-12-26): a real orchestrator (Claude Code, sonnet) that only received "run `haro guide` and use Haro to do this task" finished the task correctly, but approved the design itself although the workflow asks for the user's approval, and committed files that another tool of the user creates (`.atl/`). The guide and the initial workflow now say that only the user can approve and that the orchestrator must end its turn and wait. In a second trial the orchestrator asked and waited, but read a warning about those files and committed them anyway, so an agent step is now not closed (`unexpected_files`) while it holds new files that are also uncommitted in the checkout, unless their path is ignored or `--accept-changes` is given. Files are not excluded automatically: Haro does not guess. In a third trial it asked for access to the folder outside the project and waited, ignored the files in the configuration, and left only the code and its tests on the branch.
 - Risk: none.
+- This repository's workflow (2026-12-26, user: "por qué no lo tenemos configurado? deberíamos...", "deberíamos mejorar el flujo"). The first design of command approval, made with Haro, needed nine corrections. The workflow named no model, so Claude Code used its default, Sonnet 5 with high effort. The same task was repeated from the same commit, changing one thing each time, and each design was compared with those nine points:
+
+  | Design | Points right | Time | Cost (USD) |
+  |---|---|---|---|
+  | Opus 5.6, same instructions | 9 | 5.5 min | 3.80 |
+  | Sonnet 5, told to look for errors in its own design | 2, and 2 in part | 34.5 min | 3.90 |
+  | Sonnet 5, original | 0, by definition | 18 min | 2.95 |
+
+  One run each, judged by the orchestrator, and the nine points come from the errors of the original: it is a strong hint, not a measurement of the models. `design` and `implement` now use Opus 5.6, and `verify` a different model, Sonnet 5.6. Neither choice for `implement` and `verify` was measured.
+- Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so agents were working without this project's conventions. `CLAUDE.md` now includes it; checked with 2.1.245.
+- Measured for a later change, with 2.1.245 and Sonnet 5: a step starts with about 79,000 tokens on this computer, of which 31,000 are the user's personal instructions, 15,000 MCP servers and 15,000 tools that Haro does not allow. Without them, 18,000.
+- Risk: none.
