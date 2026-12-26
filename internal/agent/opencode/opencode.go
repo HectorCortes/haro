@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -30,6 +31,12 @@ var rejection = regexp.MustCompile(`permission requested: (\S+) \((.*)`)
 // exhausted matches provider errors that waiting does not solve soon. OpenCode
 // keeps retrying them for hours. Ordinary rate limits are left to it.
 var exhausted = regexp.MustCompile(`error\.error="([^"]*(?i:usage limit|quota exceeded|exceeded your current quota|insufficient (?:credit|balance|quota))[^"]*)`)
+
+// logged matches an error whose cause OpenCode only writes to its log. The
+// event stream then has a generic message with the same reference.
+var logged = regexp.MustCompile(`message=failed ref=(\S+) error=("(?:[^"\\]|\\.)*")`)
+
+var missingModel = regexp.MustCompile(`^ProviderModelNotFoundError: Model not found: (\S+?)\.?(?:\s|$)`)
 
 // Adapter runs OpenCode in non-interactive mode.
 type Adapter struct{}
@@ -63,6 +70,9 @@ type parser struct {
 
 	denied, rejected, requested []string
 	blocked                     string
+
+	ref    string            // reference of the last error
+	causes map[string]string // by reference
 }
 
 func (p *parser) Blocked() string { return p.blocked }
@@ -70,6 +80,14 @@ func (p *parser) Blocked() string { return p.blocked }
 func (p *parser) Diagnostic(line []byte) {
 	if m := exhausted.FindSubmatch(line); m != nil && p.blocked == "" {
 		p.blocked = string(m[1])
+	}
+	if m := logged.FindSubmatch(line); m != nil {
+		if cause, err := strconv.Unquote(string(m[2])); err == nil {
+			if p.causes == nil {
+				p.causes = map[string]string{}
+			}
+			p.causes[string(m[1])] = cause
+		}
 	}
 	if m := rejection.FindSubmatch(line); m != nil {
 		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], strings.TrimSuffix(string(m[2]), "); auto-rejecting")))
@@ -123,7 +141,7 @@ func (p *parser) Line(line []byte) {
 			p.res.Failure = "opencode stopped early: " + ev.Part.Reason
 		}
 	case "error":
-		p.res.Failure = errorMessage(ev.Error)
+		p.res.Failure, p.ref = errorMessage(ev.Error)
 	}
 }
 
@@ -135,6 +153,9 @@ func (p *parser) Result() agent.Result {
 	}
 	p.res.Denials = append(slices.Clone(p.denied), rejected...)
 	p.res.Text = strings.Join(p.texts, "\n")
+	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
+		p.res.Failure = explain(cause)
+	}
 	return p.res
 }
 
@@ -165,19 +186,28 @@ func removedTool(input map[string]any) string {
 	return tool
 }
 
-func errorMessage(raw json.RawMessage) string {
+func explain(cause string) string {
+	if m := missingModel.FindStringSubmatch(cause); m != nil {
+		return fmt.Sprintf("OpenCode does not offer the model %s. Its provider may have no key configured, or the name may be wrong; 'opencode models' lists the available ones.", m[1])
+	}
+	return cause
+}
+
+// errorMessage returns the message of an error and its reference in the log.
+func errorMessage(raw json.RawMessage) (message, ref string) {
 	var text string
 	if json.Unmarshal(raw, &text) == nil && text != "" {
-		return text
+		return text, ""
 	}
 	var obj struct {
 		Name string `json:"name"`
 		Data struct {
 			Message string `json:"message"`
+			Ref     string `json:"ref"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(raw, &obj)
-	return cmp.Or(obj.Data.Message, obj.Name, "opencode reported an unknown error")
+	return cmp.Or(obj.Data.Message, obj.Name, "opencode reported an unknown error"), obj.Data.Ref
 }
 
 func describe(tool string, input map[string]any) string {

@@ -46,3 +46,35 @@ func TestDenials(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureShowsTheCause(t *testing.T) {
+	const (
+		generic  = `{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details.","ref":"err_1"}}}`
+		specific = `{"type":"error","sessionID":"s","error":{"name":"APIError","data":{"message":"Authentication Fails"}}}`
+		noModel  = `timestamp=T level=ERROR run=r message=failed ref=err_1 error="ProviderModelNotFoundError: Model not found: deepseek/deepseek-flash. Did you mean: deepseek-flash?" cause="ProviderModelNotFoundError: Model not found: deepseek/deepseek-flash.\n    at <anonymous>"`
+		other    = `timestamp=T level=ERROR run=r message=failed ref=err_1 error="Error: cannot read \"x\"" cause="y"`
+	)
+	missing := "OpenCode does not offer the model deepseek/deepseek-flash. Its provider may have no key configured, or the name may be wrong; 'opencode models' lists the available ones."
+	for name, c := range map[string]struct{ line, diagnostic, want string }{
+		"missing model":    {generic, noModel, missing},
+		"another cause":    {generic, other, `Error: cannot read "x"`},
+		"cause of another": {generic, strings.Replace(noModel, "err_1", "err_2", 1), "Unexpected server error. Check server logs for details."},
+		"already clear":    {specific, noModel, "Authentication Fails"},
+		"error overcome":   {`{"type":"step_finish","part":{"reason":"stop"}}`, noModel, ""},
+	} {
+		// The two streams are read at the same time, so any order is possible.
+		for _, diagnosticFirst := range []bool{true, false} {
+			p := Adapter{}.NewParser()
+			if diagnosticFirst {
+				p.Diagnostic([]byte(c.diagnostic))
+			}
+			p.Line([]byte(c.line))
+			if !diagnosticFirst {
+				p.Diagnostic([]byte(c.diagnostic))
+			}
+			if got := p.Result().Failure; got != c.want {
+				t.Errorf("%s: want %q, got %q", name, c.want, got)
+			}
+		}
+	}
+}
