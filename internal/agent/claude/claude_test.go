@@ -30,8 +30,26 @@ func TestModels(t *testing.T) {
 func TestArgsLimitPaths(t *testing.T) {
 	in := agent.Invocation{Allow: []string{"Read", "Edit,Write", "Edit(*) Glob", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y 🚀"}
 	got := strings.Join(Adapter{}.Args(in), "\n")
-	want := "--allowedTools\nRead\nEdit(//data/my repo ?1?/w/**)\nGlob\nEdit(docs/**)\nBash(npm test)\n--disallowedTools\nRead(//home/?/?x???y */**)\nEdit(//home/?/?x???y */**)"
+	want := "--allowedTools\nRead\nEdit(//data/my repo ?1?/w/**)\nGlob\nEdit(docs/**)\nBash(npm test)\n--disallowedTools\nRead(//home/?/?x???y ??/**)\nEdit(//home/?/?x???y ??/**)"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("want %s\ngot %s", want, got)
+	}
+}
+
+func TestDeniedFiles(t *testing.T) {
+	for input, want := range map[string]string{
+		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                   "/c/a",
+		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:       "/c/n",
+		`"tool_name":"Glob","tool_input":{"pattern":"/c/**/*.go"}`:               "/c/**/*.go",
+		`"tool_name":"Glob","tool_input":{"pattern":"/x/*.go","path":"/c"}`:      "/c",
+		`"tool_name":"Grep","tool_input":{"pattern":"/c/"}`:                      "",
+		`"tool_name":"Bash","tool_input":{"command":"/c/gradlew","path":"/c/x"}`: "",
+	} {
+		p := Adapter{}.NewParser()
+		p.Line([]byte(`{"type":"result","subtype":"success","permission_denials":[{` + input + `}]}`))
+		r := p.Result()
+		if got := r.DeniedFiles[r.Denials[0]]; got != want {
+			t.Errorf("%s: want %q, got %q", input, want, got)
+		}
 	}
 }

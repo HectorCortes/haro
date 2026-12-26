@@ -85,10 +85,10 @@ func split(allow []string) []string {
 
 // Characters that may have a meaning in a rule. Claude Code has no way to
 // escape them, so any character is accepted in their place. The ones beyond
-// the basic plane, such as emoji, count as more than one.
+// the basic plane, such as emoji, count as two.
 var (
 	wide    = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
-	special = regexp.MustCompile(`[^A-Za-z0-9/._ *-]`)
+	special = regexp.MustCompile(`[^A-Za-z0-9/._ -]`)
 )
 
 // rulePath returns the pattern for everything under an absolute path.
@@ -98,8 +98,7 @@ func rulePath(dir string) string {
 	if volume != "" {
 		dir = "/" + strings.ToLower(strings.TrimSuffix(volume, ":")) + dir
 	}
-	dir = strings.ReplaceAll(dir, "*", "?")
-	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "*"), "?")
+	dir = special.ReplaceAllString(wide.ReplaceAllString(dir, "??"), "?")
 	return "/" + dir + "/**"
 }
 
@@ -139,13 +138,11 @@ func (p *parser) Line(line []byte) {
 	for _, d := range ev.Denials {
 		denial := describe(d.Tool, d.Input)
 		p.res.Denials = append(p.res.Denials, denial)
-		for _, key := range pathKeys {
-			if file, ok := d.Input[key].(string); ok && d.Tool != "Bash" {
-				if p.res.DeniedFiles == nil {
-					p.res.DeniedFiles = map[string]string{}
-				}
-				p.res.DeniedFiles[denial] = file
+		if file := target(d.Tool, d.Input); file != "" {
+			if p.res.DeniedFiles == nil {
+				p.res.DeniedFiles = map[string]string{}
 			}
+			p.res.DeniedFiles[denial] = file
 		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
@@ -178,6 +175,23 @@ func (p *parser) Result() agent.Result { return p.res }
 
 // pathKeys are the inputs of Claude Code's tools that name a file or folder.
 var pathKeys = []string{"file_path", "notebook_path", "path"}
+
+// target returns the file or folder a tool was used on, or "" for commands.
+func target(tool string, input map[string]any) string {
+	keys := pathKeys
+	switch tool {
+	case "Bash":
+		return ""
+	case "Glob": // its pattern can be a whole path
+		keys = append(slices.Clone(keys), "pattern")
+	}
+	for _, key := range keys {
+		if v, ok := input[key].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
 
 func describe(tool string, input map[string]any) string {
 	for _, key := range slices.Concat([]string{"command"}, pathKeys, []string{"url", "pattern"}) {
