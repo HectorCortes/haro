@@ -25,10 +25,10 @@ func TestWorktreesAreOutsideTheCheckout(t *testing.T) {
 	}
 	p.step("awaiting_close", id, "design")
 	args := "\n" + p.args("00-claude-design")
-	contains(t, "arguments", args, "\n--allowedTools\nRead\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
+	contains(t, "arguments", args, "\n--allowedTools\nRead(/"+wt+"/**)\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
 		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\n--settings\n{", " hook claude ")
 	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame. Any other")
-	contains(t, "prompt", p.prompt("design"), "folder "+p.dir+" belongs to the user")
+	contains(t, "prompt", p.prompt("design"), p.dir+" is the user's own copy")
 	p.ok("step", "complete", id, "design")
 	want(t, "checkout", p.git("status", "--porcelain", "--", ".", ":(exclude).haro/config.yaml"), "")
 }
@@ -39,7 +39,7 @@ func TestReachingForTheCheckoutIsBlockedButNotFatal(t *testing.T) {
 	id, _, _ := p.start()
 	const work = `; echo D > .haro/artifacts/design.md`
 	p.agent("design", `DENY_READ="`+p.dir+`x/app.txt"`+work)
-	want(t, "another folder", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+	p.step("awaiting_close", id, "design") // another folder it did not need
 	p.agent("design", `DENY="`+p.dir+`/gradlew test"`+work)
 	want(t, "a command is not a reach", get(p.step("failed", id, "design"), "reason"), "permission_denied")
 	p.agent("design", `DENY_NOTEBOOK="`+p.dir+`/n.ipynb"`+work)

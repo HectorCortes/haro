@@ -119,7 +119,7 @@ func TestArgsGit(t *testing.T) {
 	}{
 		"default": {nil, []string{`"PreToolUse"`, `'/o'\\''x/haro' hook claude `}, []string{"Bash(git"}},
 		"list":    {[]string{"log", "commit"}, []string{`"PreToolUse"`, "\nBash(git commit *)\n"}, []string{"Bash(git log", "Bash(git *)"}},
-		"all":     {[]string{agent.GitAll}, []string{"--allowedTools\nRead\nBash(git *)\n"}, []string{"PreToolUse"}},
+		"all":     {[]string{agent.GitAll}, []string{"--allowedTools\nRead(//w/**)\nBash(git *)\n"}, []string{"PreToolUse"}},
 		"none":    {[]string{}, []string{"\nBash(git *)\n"}, []string{"PreToolUse"}},
 	} {
 		got := strings.Join(Adapter{}.Args(agent.Invocation{Git: c.git, Allow: []string{"Read"}, Haro: "/o'x/haro", Worktree: "/w", Checkout: "/c"}), "\n") + "\n"

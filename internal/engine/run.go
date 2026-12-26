@@ -117,8 +117,24 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}, CarriedChanges: carried}
 
 	feedback := joinFeedback(st, o.Feedback)
+	before, err := s.paused(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if before != nil {
+		same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
+		if o.Harness == "" && o.Model == "" && o.Effort == "" && slices.Contains(candidates, same) {
+			// If its session cannot continue, the agents start again.
+			candidates = append([]workflow.Candidate{same}, candidates...)
+		} else {
+			before = nil
+		}
+	}
 	for i, c := range candidates {
-		a, err := s.attempt(ctx, st, def, c, feedback, i < len(candidates)-1)
+		if i > 0 {
+			before = nil
+		}
+		a, err := s.attempt(ctx, st, def, c, feedback, before, i < len(candidates)-1)
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +210,7 @@ func startedAfter(a, b store.Attempt) bool {
 }
 
 func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (*StepResult, error) {
-	res.Status, res.Reason, res.Commit = st.Status, st.Reason, st.Commit
+	res.Status, res.Reason, res.Commit = shown(*st), st.Reason, st.Commit
 	var err error
 	res.State, err = s.finish(ctx)
 	return res, err
@@ -285,17 +301,24 @@ func (s *session) evidenceDir(step string, number int) string {
 	return s.runDir(s.exec.ID, "attempts", step, strconv.Itoa(number))
 }
 
-// attempt runs a step once and records the outcome.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, feedback string, hasNext bool) (*store.Attempt, error) {
+// attempt runs a step once and records the outcome. It continues the session
+// of before, an attempt that stopped to ask for access, if there is one.
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, feedback string, before *store.Attempt, hasNext bool) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	previous, err := s.readProduced(def)
 	if err != nil {
 		return nil, err
 	}
-	var prompt string
+	var prompt, session string
+	var access []agent.Access
 	if def.Type == workflow.Agent {
-		if prompt, err = s.prompt(record, def, c.Harness, feedback, previous); err != nil {
+		if access, err = s.access(record, def, c.Harness); err != nil {
+			return nil, err
+		}
+		if before != nil {
+			prompt, session = s.continuation(before, access, feedback), before.SessionID
+		} else if prompt, err = s.prompt(record, def, c.Harness, feedback, previous, access); err != nil {
 			return nil, err
 		}
 	}
@@ -309,7 +332,11 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			return nil, err
 		}
 	}
-	if err := s.clearProduced(append([]string{workflow.ResultFile}, def.Produces...), filepath.Join(dir, "previous")); err != nil {
+	old := []string{workflow.ResultFile}
+	if session == "" { // otherwise the agent knows what it already wrote
+		old = append(old, def.Produces...)
+	}
+	if err := s.clearProduced(old, filepath.Join(dir, "previous")); err != nil {
 		return nil, err
 	}
 	id := s.exec.ID
@@ -322,7 +349,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		return nil, err
 	}
 
-	s.execute(ctx, def, c, prompt, dir, a)
+	s.execute(ctx, def, c, prompt, dir, access, session, a)
 	if def.Type == workflow.Agent {
 		s.judge(a, dir)
 	}
@@ -347,7 +374,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 }
 
 // execute runs the program of an attempt and fills in its outcome.
-func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, prompt, dir string, a *store.Attempt) {
+func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, prompt, dir string, access []agent.Access, session string, a *store.Attempt) {
 	a.Status = failed
 	limit := defaultCommandTimeout
 	if def.Type == workflow.Agent {
@@ -389,10 +416,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		h := s.cfg.Harnesses[c.Harness]
 		adapter := s.agents[c.Harness]
 		self, _ := os.Executable() // without it, the agent only lacks git
-		cmd = exec.Command(s.binary(c.Harness), adapter.Args(agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self, Worktree: s.wt.Dir, Checkout: s.offLimits()})...)
+		in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self,
+			Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: access, Env: h.Env, Session: session}
+		cmd = exec.Command(s.binary(c.Harness), adapter.Args(in)...)
 		for k, v := range h.Env {
 			env = append(env, k+"="+v)
 		}
+		env = append(env, adapter.Env(in)...)
 		parser = adapter.NewParser()
 		reader, diagnostics = &lines{each: parser.Line}, &lines{each: func(line []byte) {
 			parser.Diagnostic(line)
@@ -417,7 +447,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
-	needed := s.neededDenials(c.Harness, res)
+	actions, places, stopped := s.denied(c.Harness, res)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch cause := context.Cause(ctx); {
@@ -435,10 +465,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "command_failed", runErr.Error()
 	case parser == nil:
 		a.Status = succeeded
-	case len(needed) > 0:
+	case len(actions) > 0:
 		a.Reason = "permission_denied"
-		a.Message = "the agent was denied: " + strings.Join(needed, ", ") +
+		a.Message = "the agent was denied: " + strings.Join(actions, ", ") +
 			". Allow it, or list it as optional if the work does not need it, and run the step again."
+		a.Access = places
+	case stopped:
+		a.Reason, a.Access = accessNeeded, places
 	case res.Failure != "":
 		a.Reason, a.Message = "agent_failed", res.Failure
 	case runErr != nil:
@@ -446,29 +479,17 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	case !res.Finished:
 		a.Reason, a.Message = "agent_failed", strings.TrimSpace("the agent ended without reporting a result\n"+stderr.String())
 	default:
-		a.Status = succeeded
+		a.Status, a.Access = succeeded, places
 	}
 }
 
-// neededDenials leaves out the denied tools the project declared optional and,
-// if the agent could finish, its attempts to reach the user's checkout: Haro
-// blocks them because the work never needs them.
-func (s *session) neededDenials(harness string, res agent.Result) []string {
-	var needed []string
-	for _, d := range res.Denials {
-		tool, _, _ := strings.Cut(d, "(")
-		file := res.DeniedFiles[d]
-		if dir := s.offLimits(); res.Finished && dir != "" && filepath.IsAbs(file) && within(file, dir) {
-			continue
-		}
-		if !slices.ContainsFunc(s.cfg.Harnesses[harness].Optional, func(pattern string) bool {
-			ok, _ := path.Match(pattern, tool)
-			return ok
-		}) {
-			needed = append(needed, d)
-		}
-	}
-	return needed
+// optional reports whether the project does not mind a denial.
+func (s *session) optional(harness, denial string) bool {
+	tool, _, _ := strings.Cut(denial, "(")
+	return slices.ContainsFunc(s.cfg.Harnesses[harness].Optional, func(pattern string) bool {
+		ok, _ := path.Match(pattern, tool)
+		return ok
+	})
 }
 
 // StepOutput returns every attempt of a step.

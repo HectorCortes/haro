@@ -324,12 +324,18 @@ func (s *session) status() string {
 	if s.exec.Cancelled {
 		return cancelled
 	}
-	all := true
+	all, worst := true, ""
 	for _, st := range s.steps {
 		if st.Status == failed {
-			return failed
+			worst = shown(st)
+			if worst == failed {
+				return failed
+			}
 		}
 		all = all && done(st.Status)
+	}
+	if worst != "" {
+		return worst
 	}
 	if all {
 		return completed
@@ -373,7 +379,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	open := s.openStep()
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		step := StepView{ID: st.ID, Type: def.Type, Status: st.Status, Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
+		step := StepView{ID: st.ID, Type: def.Type, Status: shown(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
 		if st.Status != pending && st.Status != running && st.Attempt > 0 {
 			attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
 			if err != nil {
@@ -407,7 +413,12 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			fmt.Sprintf("haro step run %s %s --feedback <text>", id, open.ID))
 	default:
 		for _, r := range v.Ready {
-			if st, _, err := s.step(r); err == nil && st.Reason == reportedFailure {
+			st, _, err := s.step(r)
+			if err == nil && shown(*st) == awaitingApproval {
+				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r), fmt.Sprintf("haro step run %s %s --feedback <text>", id, r))
+				continue
+			}
+			if err == nil && st.Reason == reportedFailure {
 				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
 					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r))
 				continue
@@ -489,9 +500,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
-	reported := st.Status == failed && st.Reason == reportedFailure
+	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded)
 	if !reported && (st.Status != pending || st.Attempt > 0) {
-		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
+		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
 	}
 	if reported && exists(s.wt.Dir) {
 		changes, err := s.wt.Changes(ctx, s.uncommitted())

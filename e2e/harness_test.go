@@ -32,13 +32,14 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, DENY_READ, DENY_NOTEBOOK, FAIL, TEXT or RESULT.
+// may set DENY, DENY_READ, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or RESULT.
 const fakePrelude = `#!/bin/sh
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
 printf '%s\n' "$@" > "$call.args.tmp"; cat > "$call.prompt.tmp"
 mv "$call.args.tmp" "$call.args"; mv "$call.prompt.tmp" "$FAKE/last-$HARO_STEP.prompt"
 [ -r /proc/$$/environ ] && tr '\0' '\n' < /proc/$$/environ | grep '^PWD=' > "$FAKE/pwd-$HARO_STEP"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$FAKE/config-$HARO_STEP"
 TEXT=done
 RESULT='{"outcome":"pass","summary":"done","findings":[]}'
 [ -f "$FAKE/$HARO_STEP.sh" ] && . "$FAKE/$HARO_STEP.sh"
@@ -52,6 +53,7 @@ echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
 D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}}]'
+[ -n "$DENY_READ" ] && [ -n "$DENY" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_NOTEBOOK" ] && D='[{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"'"$DENY_NOTEBOOK"'"}}]'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'
 echo '{"type":"system","subtype":"task_summary"}'
@@ -60,6 +62,11 @@ echo '{"type":"system","subtype":"task_summary"}'
 const fakeOpenCode = `
 if [ -n "$FAIL" ]; then echo '{"type":"error","sessionID":"o-1","error":{"name":"UnknownError","data":{"message":"'"$FAIL"'"}}}'; exit 1; fi
 [ -n "$DENY" ] && echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"bash","state":{"status":"error","input":{"command":"'"$DENY"'"},"error":"The user rejected permission to use this specific tool call."}}}'
+if [ -n "$DENY_FILE" ]; then
+  echo "! permission requested: external_directory (${DENY_FILE%/*}/*); auto-rejecting" >&2
+  echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"read","state":{"status":"error","input":{"filePath":"'"$DENY_FILE"'"},"error":"The user rejected permission to use this specific tool call."}}}'
+  echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"}}'; exit 0
+fi
 echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"}}'
 echo '{"type":"text","sessionID":"o-1","part":{"text":"'"$TEXT"'"}}'
 echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop","cost":0.25}}'

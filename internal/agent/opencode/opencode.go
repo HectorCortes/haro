@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,6 +55,53 @@ func (Adapter) Check(in agent.Invocation) error {
 	return nil
 }
 
+// Usable implements agent.Adapter. OpenCode has one permission for reading and
+// writing outside its folder. Adding a rule for edits would replace the ones of
+// the project when they are written as a single word.
+func (Adapter) Usable(list []agent.Access) []agent.Access {
+	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool {
+		return a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?") // wildcards cannot be escaped
+	})
+}
+
+// configVariable holds configuration that OpenCode adds to the one in files.
+const configVariable = "OPENCODE_CONFIG_CONTENT"
+
+// Env implements agent.Adapter.
+func (Adapter) Env(in agent.Invocation) []string {
+	if len(in.Access) == 0 {
+		return nil
+	}
+	config := map[string]any{}
+	text, ok := in.Env[configVariable]
+	if !ok {
+		text = os.Getenv(configVariable)
+	}
+	if text != "" && json.Unmarshal([]byte(text), &config) != nil {
+		return nil // the user's own stays; the access is denied, and asked for again
+	}
+	child := func(parent map[string]any, key string) map[string]any {
+		m, ok := parent[key].(map[string]any)
+		if !ok {
+			m = map[string]any{}
+			if parent[key] != nil {
+				m["*"] = parent[key]
+			}
+			parent[key] = m
+		}
+		return m
+	}
+	folders := child(child(config, "permission"), "external_directory")
+	for _, a := range in.Access {
+		for _, path := range a.Paths() {
+			path = filepath.ToSlash(path)
+			folders[path], folders[path+"/**"] = "allow", "allow"
+		}
+	}
+	data, _ := json.Marshal(config)
+	return []string{configVariable + "=" + string(data)}
+}
+
 func (Adapter) Git(agent.Invocation) []string { return nil }
 
 func (Adapter) Args(in agent.Invocation) []string {
@@ -63,6 +112,9 @@ func (Adapter) Args(in agent.Invocation) []string {
 	}
 	if in.Effort != "" {
 		args = append(args, "--variant", in.Effort)
+	}
+	if in.Session != "" {
+		args = append(args, "--session", in.Session)
 	}
 	return args
 }
@@ -157,6 +209,16 @@ func (p *parser) Result() agent.Result {
 		rejected = p.requested
 	}
 	p.res.Denials = append(slices.Clone(p.denied), rejected...)
+	for i, r := range p.requested {
+		folder, ok := strings.CutPrefix(r, "external_directory(")
+		if !ok || i >= len(rejected) || len(p.requested) != len(rejected) {
+			continue
+		}
+		if p.res.DeniedFiles == nil {
+			p.res.DeniedFiles = map[string]agent.Access{}
+		}
+		p.res.DeniedFiles[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(strings.TrimSuffix(folder, ")"), "/*")), Mode: agent.Write}
+	}
 	p.res.Text = strings.Join(p.texts, "\n")
 	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
 		p.res.Failure = explain(cause)

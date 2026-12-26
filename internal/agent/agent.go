@@ -2,11 +2,39 @@
 // specific to one CLI lives in its own subpackage.
 package agent
 
+import (
+	"os"
+	"path/filepath"
+)
+
 // GitAll stands for every git command.
 const GitAll = "all"
 
 // GitRead are the git commands to consult the history and the changes.
 var GitRead = []string{"log", "diff", "show", "status", "blame"}
+
+// Ways to use a folder.
+const (
+	Read  = "read"
+	Write = "write" // also allows reading
+)
+
+// Access is a file or folder outside the worktree, and how it can be used.
+type Access struct {
+	Path string `yaml:"path" json:"path"`
+	Mode string `yaml:"access" json:"access"`
+	// Link is another path to the same place, through a symbolic link, when
+	// that is how it is used.
+	Link string `yaml:"-" json:"link,omitempty"`
+}
+
+// Paths returns every form of the path.
+func (a Access) Paths() []string {
+	if a.Link == "" {
+		return []string{a.Path}
+	}
+	return []string{a.Path, a.Link}
+}
 
 // Invocation is what a CLI needs to run one prompt.
 type Invocation struct {
@@ -21,9 +49,15 @@ type Invocation struct {
 	Haro string
 	// Worktree is the folder the agent works in.
 	Worktree string
-	// Checkout is the user's own folder, which the agent must not reach, or
-	// "" when it cannot be blocked.
+	// Checkout is the user's own folder, which the agent must not reach unless
+	// Access includes it, or "" when it cannot be blocked.
 	Checkout string
+	// Access lists what the agent can use outside the worktree.
+	Access []Access
+	// Env is what the project adds to the environment.
+	Env map[string]string
+	// Session is the one to continue, or "" for a new one.
+	Session string
 }
 
 // Result is what a CLI reported.
@@ -37,7 +71,7 @@ type Result struct {
 	Denials []string
 	// DeniedFiles has the path of the denials that were about one file or
 	// folder and not, for example, a command.
-	DeniedFiles map[string]string
+	DeniedFiles map[string]Access
 	CostUSD     float64
 	// Models lists the models that answered, in order of appearance. It is
 	// empty when the CLI does not say.
@@ -71,5 +105,27 @@ type Adapter interface {
 	// Git returns what Invocation.Git means for this CLI: nil if its own
 	// configuration decides.
 	Git(Invocation) []string
+	// Env returns the variables to add to the environment.
+	Env(Invocation) []string
+	// Usable leaves out the access this CLI cannot limit as asked.
+	Usable([]Access) []Access
 	NewParser() Parser
+}
+
+// Real follows links in a path without "..", and keeps what does not exist.
+func Real(path string) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	if to, err := os.Readlink(path); err == nil { // a link to nothing
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(filepath.Dir(path), to)
+		}
+		return to
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(Real(parent), filepath.Base(path))
 }
