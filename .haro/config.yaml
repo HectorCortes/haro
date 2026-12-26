@@ -9,6 +9,10 @@ harnesses:
     # Haro limits Edit and Write to the worktree of each execution. It cannot
     # limit what a command does.
     allow: [Read, Glob, Grep, Edit, Write, "Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)"]
+    # Git commands the agent may use: read (log, diff, show, status and blame),
+    # a list such as [log, diff], none, or all. With all, an agent can push with
+    # your credentials and change the branches and settings of your repository.
+    git: read
     # Tools whose denial is recorded but does not fail the step, for example
     # "mcp__*" if your personal setup adds tools the work does not need.
     optional: ["mcp__*"]

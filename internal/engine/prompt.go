@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/redact"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
@@ -43,9 +44,26 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 			operating += "\n  - " + filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), filepath.FromSlash(a))
 		}
 	}
-	if allow := s.cfg.Harnesses[harness].Allow; len(allow) > 0 {
-		operating += "\n- These are the only tools you may use: " + strings.Join(allow, ", ") +
+	h := s.cfg.Harnesses[harness]
+	git := s.agents[harness].Git(agent.Invocation{Git: h.Git})
+	if len(h.Allow) > 0 {
+		tools := slices.Clone(h.Allow)
+		if slices.Equal(git, []string{agent.GitAll}) {
+			tools = append(tools, "any git command in a shell")
+		} else if len(git) > 0 {
+			tools = append(tools, "these git commands in a shell: "+strings.Join(git, ", "))
+		}
+		operating += "\n- These are the only tools you may use: " + strings.Join(tools, ", ") +
 			". Any other attempt, even a harmless one such as listing files in a shell, is denied and makes the step fail."
+	}
+	switch {
+	case slices.Equal(git, []string{agent.GitAll}):
+		operating += "\n- Do not change the user's other branches, remotes or git configuration."
+	case len(git) > 0:
+		operating += "\n- With git you may only use " + strings.Join(git, ", ") + ". Write each command plainly, with your worktree as its folder; you may join several with && and pipe them to head, tail, wc or grep." +
+			" Variables, redirections other than 2>&1, --output and paths outside your worktree are denied."
+	case git != nil:
+		operating += "\n- Do not use git: it is denied and makes the step fail."
 	}
 	section("How to work", operating)
 	if s.exec.Task != "" {

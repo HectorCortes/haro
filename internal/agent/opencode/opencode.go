@@ -47,8 +47,13 @@ func (Adapter) Check(in agent.Invocation) error {
 	if len(in.Allow) > 0 {
 		return errors.New("allow is not supported for opencode: set its permissions in opencode.json")
 	}
+	if in.Git != nil {
+		return errors.New("git is not supported for opencode: set its permissions in opencode.json")
+	}
 	return nil
 }
+
+func (Adapter) Git(agent.Invocation) []string { return nil }
 
 func (Adapter) Args(in agent.Invocation) []string {
 	// Without logs, OpenCode retries provider errors in silence.

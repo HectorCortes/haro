@@ -25,8 +25,9 @@ func TestWorktreesAreOutsideTheCheckout(t *testing.T) {
 	}
 	p.step("awaiting_close", id, "design")
 	args := "\n" + p.args("00-claude-design")
-	contains(t, "arguments", args, "\n--allowedTools\nRead\nEdit(/"+wt+"/**)\nBash(go test *)\n",
-		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n")
+	contains(t, "arguments", args, "\n--allowedTools\nRead\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
+		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\n--settings\n{", " hook claude ")
+	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame. Any other")
 	contains(t, "prompt", p.prompt("design"), "folder "+p.dir+" belongs to the user")
 	p.ok("step", "complete", id, "design")
 	want(t, "checkout", p.git("status", "--porcelain", "--", ".", ":(exclude).haro/config.yaml"), "")
@@ -91,7 +92,7 @@ func TestWorktreeInsideTheCheckoutStillWorks(t *testing.T) {
 	}
 	want(t, "worktree", get(p.ok("status", id), "worktree"), old)
 	p.step("awaiting_close", id, "design")
-	if strings.Contains(p.args("00-claude-design"), "--disallowedTools") {
+	if strings.Contains(p.args("00-claude-design"), p.dir+")") || strings.Contains(p.args("00-claude-design"), "(/"+p.dir+"/**)") {
 		t.Fatal("the agent cannot reach its own worktree")
 	}
 	p.ok("step", "complete", id, "design")
@@ -132,4 +133,31 @@ func TestTheProjectIsFoundFromAnywhereInAWorktree(t *testing.T) {
 	}
 	p.ok("resume", id)
 	want(t, "restored", get(from(wt).ok("status", id), "execution_id"), id)
+}
+
+func TestGitPermissions(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	const config = "version: 1\nharnesses:\n  claude:\n    allow: [Read, Edit, Write]\n    git: "
+	for value, wants := range map[string][2]string{
+		"[log]": {" hook claude ", "Write, these git commands in a shell: log. Any other"},
+		"all":   {"\nBash(git *)\n--dis", "Write, any git command in a shell. Any other"},
+		"none":  {"/**)\nBash(git *)\n", "Do not use git"},
+	} {
+		p.write(".haro/config.yaml", config+value+"\n")
+		if err := os.RemoveAll(p.fake + "/calls"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(p.fake+"/calls", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		id, _, _ := p.start()
+		p.step("awaiting_close", id, "design")
+		contains(t, value, "\n"+p.args("00-claude-design"), wants[0])
+		contains(t, value, p.prompt("design"), wants[1])
+	}
+	p.write(".haro/config.yaml", config+"push it\n")
+	contains(t, "invalid", get(p.fails("invalid_config", "run", "flow"), "error.message"), "read, all, none")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  opencode:\n    git: read\n")
+	contains(t, "opencode", get(p.fails("invalid_config", "run", "flow"), "error.message"), "opencode.json")
 }

@@ -82,6 +82,14 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		_, _ = io.WriteString(a.Stdout, project.Guide)
 		return 0
 	}
+	if len(args) == 3 && args[0] == "hook" { // run by the agent CLIs, not by people
+		if h, ok := agents[args[1]].(agent.Hooker); ok {
+			if input, err := io.ReadAll(a.Stdin); err == nil {
+				_, _ = a.Stdout.Write(h.Hook(args[2], input))
+			}
+			return 0
+		}
+	}
 	out, err := a.dispatch(ctx, args)
 	code := 0
 	if err != nil {

@@ -34,13 +34,20 @@ func (Adapter) Args(in agent.Invocation) []string {
 	if in.Effort != "" {
 		args = append(args, "--effort", in.Effort)
 	}
-	if allow := limited(in.Allow, in.Worktree); len(allow) > 0 {
+	allow, deny, ask := gitRules(in)
+	if ask && in.Haro != "" {
+		args = append(args, "--settings", hookSettings(in))
+	}
+	if allow = append(limited(in.Allow, in.Worktree), allow...); len(allow) > 0 {
 		args = append(append(args, "--allowedTools"), allow...)
 	}
 	if in.Checkout != "" {
 		// Rules for Read also cover searches, and those for Edit, every tool
 		// that changes files.
-		args = append(args, "--disallowedTools", "Read("+rulePath(in.Checkout)+")", "Edit("+rulePath(in.Checkout)+")")
+		deny = append([]string{"Read(" + rulePath(in.Checkout) + ")", "Edit(" + rulePath(in.Checkout) + ")"}, deny...)
+	}
+	if len(deny) > 0 {
+		args = append(append(args, "--disallowedTools"), deny...)
 	}
 	return args
 }

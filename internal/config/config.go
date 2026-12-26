@@ -9,9 +9,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/HectorCortes/haro/internal/agent"
 )
 
 // Version is the only supported configuration version.
@@ -22,10 +26,50 @@ type Harness struct {
 	Binary string            `yaml:"binary"`
 	Agent  string            `yaml:"agent"`
 	Allow  []string          `yaml:"allow"`
+	Git    Git               `yaml:"git"`
 	Env    map[string]string `yaml:"env"`
 	// Optional lists tools, by name or pattern, whose denial is recorded but
 	// does not fail a step.
 	Optional []string `yaml:"optional"`
+}
+
+// Git lists the git commands an agent may use. In the configuration it is a
+// list, or one of the words read, all and none. It is nil when it is not set.
+type Git []string
+
+var gitCommand = regexp.MustCompile(`^[a-z][a-z-]*$`)
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (g *Git) UnmarshalYAML(n *yaml.Node) error {
+	invalid := errors.New("git must be read, all, none or a list of git commands such as [log, diff]")
+	var list []string
+	switch n.Kind {
+	case yaml.ScalarNode:
+		switch n.Value {
+		case "read":
+			*g = slices.Clone(agent.GitRead)
+		case agent.GitAll:
+			*g = Git{agent.GitAll}
+		case "none":
+			*g = Git{}
+		default:
+			return invalid
+		}
+		return nil
+	case yaml.SequenceNode:
+		if n.Decode(&list) != nil {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	for _, c := range list {
+		if !gitCommand.MatchString(c) || slices.Contains([]string{"read", agent.GitAll, "none"}, c) {
+			return invalid
+		}
+	}
+	*g = append(Git{}, list...)
+	return nil
 }
 
 // Worktree configures how each execution's folder is prepared.

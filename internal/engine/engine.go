@@ -98,7 +98,7 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 		if a == nil {
 			return nil, fail("invalid_config", ".haro/config.yaml: unsupported harness %q", name)
 		}
-		if err := a.Check(agent.Invocation{Agent: h.Agent, Allow: h.Allow}); err != nil {
+		if err := a.Check(agent.Invocation{Agent: h.Agent, Allow: h.Allow, Git: h.Git}); err != nil {
 			return nil, fail("invalid_config", ".haro/config.yaml: harnesses.%s: %v", name, err)
 		}
 	}
