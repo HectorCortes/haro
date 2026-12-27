@@ -54,6 +54,14 @@ type Invocation struct {
 	// Git lists the git commands the agent may use, or only GitAll. It is nil
 	// when the project does not say, and empty when it allows none.
 	Git []string
+	// AnyCommand lets the agent run any command except the ones in Forbid, the
+	// git commands that Git leaves out and the ones that the rules of the CLI
+	// name. It must ask the user about those.
+	AnyCommand bool
+	// Forbid has patterns of commands that need the user, where * is any text.
+	Forbid []string
+	// Rules is what the command of Inspector printed.
+	Rules []byte
 	// Haro is the path of this program, which a CLI can ask for permissions.
 	Haro string
 	// Worktree is the folder the agent works in.
@@ -169,6 +177,15 @@ type Parser interface {
 	// running, or "". It is called after each Diagnostic.
 	Blocked() string
 	Result() Result
+}
+
+// Inspector is an adapter that needs to know the rules of its CLI.
+type Inspector interface {
+	// Inspect returns the arguments that print them, or nil if it does not need
+	// them.
+	Inspect(Invocation) []string
+	// CheckRules reports whether Invocation.Rules can be used.
+	CheckRules(Invocation) error
 }
 
 // Hooker is an adapter whose CLI asks Haro for permissions, with

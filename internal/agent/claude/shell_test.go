@@ -29,7 +29,7 @@ func TestParseAgreesWithShells(t *testing.T) {
 		for range 1 + random.Intn(9) {
 			line += pieces[random.Intn(len(pieces))]
 		}
-		commands, sure := parse(line)
+		commands, sure := parse(line, false)
 		if !sure || !strings.ContainsAny(line, "'\"\\{}~=#;&|>\n") || slices.ContainsFunc(commands, func(c []string) bool { return c[0] != "git" }) {
 			continue
 		}

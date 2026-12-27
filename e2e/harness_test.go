@@ -35,6 +35,10 @@ func TestMain(m *testing.M) {
 // may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or
 // RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
 const fakePrelude = `#!/bin/sh
+if [ "$1" = debug ]; then # what OpenCode prints about an agent
+  [ -f "$FAKE/rules.json" ] || exit 1
+  cat "$FAKE/rules.json"; exit 0
+fi
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
 printf '%s\n' "$@" > "$call.args.tmp"; cat > "$call.prompt.tmp"

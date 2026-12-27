@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -175,7 +176,7 @@ func TestArgsGit(t *testing.T) {
 		"default": {nil, []string{`"PreToolUse"`, `'/o'\\''x/haro' hook claude `}, []string{"Bash(git"}},
 		"list":    {[]string{"log", "commit"}, []string{`"PreToolUse"`, "\nBash(git commit *)\n"}, []string{"Bash(git log", "Bash(git *)"}},
 		"all":     {[]string{agent.GitAll}, []string{"--allowedTools\nRead(//w/**)\nBash(git *)\n"}, []string{"PreToolUse"}},
-		"none":    {[]string{}, []string{"\nBash(git *)\n"}, []string{"PreToolUse"}},
+		"none":    {[]string{}, []string{"PreToolUse"}, []string{"Bash(git"}},
 	} {
 		got := strings.Join(Adapter{}.Args(agent.Invocation{Git: c.git, Allow: []string{"Read"}, Haro: "/o'x/haro", Worktree: "/w", Checkout: "/c"}), "\n") + "\n"
 		for _, s := range c.has {
@@ -216,8 +217,8 @@ func TestApprovedCommandIsExact(t *testing.T) {
 			}
 			for _, out := range []string{answer(w, command+" ", ""), answer(w, command+" && x", ""), answer(w, "x; "+command, ""),
 				answer(base+"/out", command, ""), answer(w, command, `,"dangerouslyDisableSandbox":true`)} {
-				if out != "" {
-					t.Errorf("%s: something else was decided: %s", command, out)
+				if strings.Contains(out, `"allow"`) {
+					t.Errorf("%s: something else was allowed: %s", command, out)
 				}
 			}
 			args := strings.Join(Adapter{}.Args(in), "\n")
@@ -230,5 +231,79 @@ func TestApprovedCommandIsExact(t *testing.T) {
 	all := agent.Invocation{Worktree: w, Allow: []string{"Edit"}, Git: []string{agent.GitAll}, Commands: []agent.Access{{Command: "x", Mode: agent.Run}}}
 	if out := (Adapter{}).Hook(hookArg(all), in); len(out) > 0 {
 		t.Errorf("an approval changes what the project decides: %s", out)
+	}
+}
+
+func TestAnyCommand(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, scratch := base+"/wt", base+"/scratch"
+	for _, d := range []string{w, scratch} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forbid := []string{"git push *", "gh pr merge *", "terraform apply"}
+	decide := func(in agent.Invocation, command string) string {
+		in.Worktree, in.Scratch, in.Haro, in.Forbid = w, scratch, "haro", forbid
+		data, _ := json.Marshal(map[string]any{"cwd": w, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+		out := string(Adapter{}.Hook(hookArg(in), data))
+		if out == "" {
+			return ""
+		}
+		return regexp.MustCompile(`"permissionDecision":"(\w+)"`).FindStringSubmatch(out)[1]
+	}
+	all := agent.Invocation{AnyCommand: true, Git: []string{agent.GitAll}}
+	read := agent.Invocation{AnyCommand: true}
+	ask := agent.Invocation{Git: []string{agent.GitAll}}
+	none := agent.Invocation{Git: []string{}}
+	for _, c := range []struct {
+		command              string
+		all, read, ask, none string
+	}{
+		{"npm test > out.txt; rm -rf x", "allow", "allow", "", ""},
+		{"gh pr view 12", "allow", "allow", "", ""},
+		{"gh pr merge", "deny", "deny", "deny", "deny"},
+		{"cd x && GH_TOKEN=y gh pr merge 12 --squash", "deny", "deny", "deny", "deny"},
+		{"gh pr merged", "allow", "allow", "", ""},
+		{"terraform apply", "deny", "deny", "deny", "deny"},
+		{"terraform apply -auto", "allow", "allow", "", ""},
+		{"git log | cat", "allow", "allow", "", "deny"},
+		{"git commit -m 'git push'", "allow", "deny", "", "deny"},
+		{"git -C . push origin", "deny", "deny", "deny", "deny"},
+		{`bash -lc "npm ci && git push"`, "deny", "deny", "deny", "deny"},
+		{"cd " + scratch + " && git init", "allow", "allow", "", "deny"},
+		{"sleep 1 & git push", "deny", "deny", "deny", "deny"},
+		{"false || (git push)", "deny", "deny", "deny", "deny"},
+		{"for i in 1; do git push; done", "deny", "deny", "deny", "deny"},
+		{"gh pr view 1 > git 2>&1", "allow", "allow", "", ""},
+	} {
+		for name, x := range map[string]struct {
+			in   agent.Invocation
+			want string
+		}{"all": {all, c.all}, "read": {read, c.read}, "ask": {ask, c.ask}, "none": {none, c.none}} {
+			if got := decide(x.in, c.command); got != x.want {
+				t.Errorf("%s, %s: want %q, got %q", name, c.command, x.want, got)
+			}
+			x.in.Commands = []agent.Access{{Command: c.command, Mode: agent.Run}}
+			if got := decide(x.in, c.command); got != "allow" {
+				t.Errorf("%s, %s: approved, but %q", name, c.command, got)
+			}
+		}
+	}
+	approved := all
+	approved.Commands = []agent.Access{{Command: "gh pr merge 1 --squash", Mode: agent.Run}}
+	for command, want := range map[string]string{
+		"gh pr merge 1 --squash > out.txt 2>&1 && cat out.txt": "allow",
+		"echo x | gh pr merge 1 --squash":                      "allow",
+		"gh pr merge 1 --squash --admin":                       "deny",
+		"gh pr merge 2 --squash":                               "deny",
+		"gh pr merge 1 --squash; git push":                     "deny",
+	} {
+		if got := decide(approved, command); got != want {
+			t.Errorf("%s: want %s, got %s", command, want, got)
+		}
 	}
 }

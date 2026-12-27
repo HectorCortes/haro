@@ -31,6 +31,9 @@ func (Adapter) Git(in agent.Invocation) []string {
 func gitRules(in agent.Invocation) (allow, deny []string, ask bool) {
 	git := (Adapter{}).Git(in)
 	if len(git) == 0 {
+		if in.Haro != "" {
+			return nil, nil, false // the hook denies it, so that the user can approve one
+		}
 		return nil, []string{"Bash(git *)"}, false
 	}
 	if slices.Equal(git, []string{agent.GitAll}) {
@@ -56,6 +59,11 @@ type policy struct {
 	// Approved has the digest of each command that the user approved. They are
 	// not written as rules, where some characters would allow other commands.
 	Approved []string
+	// ApprovedParts has the digests of the simple commands in them.
+	ApprovedParts []string
+	// Any and Forbid are Invocation.AnyCommand and Invocation.Forbid.
+	Any    bool
+	Forbid []string
 }
 
 func digest(command string) string {
@@ -65,9 +73,13 @@ func digest(command string) string {
 
 func hookArg(in agent.Invocation) string {
 	_, _, ask := gitRules(in)
-	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil}
+	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil, nil, in.AnyCommand, in.Forbid}
 	for _, c := range in.Commands {
 		p.Approved = append(p.Approved, digest(c.Command))
+		commands, _ := parse(c.Command, true)
+		for _, words := range commands {
+			p.ApprovedParts = append(p.ApprovedParts, digest(strings.Join(words, "\x00")))
+		}
 	}
 	data, _ := json.Marshal(p)
 	return base64.RawURLEncoding.EncodeToString(data)
@@ -108,8 +120,15 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 	var decision, reason string
 	if cwd := agent.Real(call.Cwd); slices.Contains(p.Approved, digest(call.Input.Command)) && !call.Input.NoSandbox && (inside(cwd, p.Worktree) || p.scratch(cwd)) {
 		decision, reason = "allow", "The user approved this command"
-	} else if p.Ask {
-		decision, reason = p.decide(call.Cwd, call.Input.Command)
+	} else if why := p.forbidden(call.Cwd, call.Input.Command); why != "" {
+		decision, reason = "deny", why
+	} else {
+		if p.Ask {
+			decision, reason = p.decide(call.Cwd, call.Input.Command)
+		}
+		if decision == "" && p.Any && !call.Input.NoSandbox {
+			decision, reason = "allow", "The project allows any command"
+		}
 	}
 	if decision == "" {
 		return nil
@@ -123,7 +142,7 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 var assignment = regexp.MustCompile(`^\w+=`)
 
 func (p policy) decide(cwd, command string) (decision, reason string) {
-	commands, sure := parse(command)
+	commands, sure := parse(command, false)
 	cwd = agent.Real(cwd)
 	found := false
 	for i, words := range commands {
@@ -169,6 +188,66 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 		return "allow", "Haro allows consulting git and creating folders"
 	}
 	return "", ""
+}
+
+// forbidden says why a command needs the user's approval, or "". It looks at the
+// simple commands of a line and of the shells it starts, except the ones that the
+// user approved, which can then be part of any line. Another program can still run anything: this is a reminder for the agent, not a barrier.
+func (p policy) forbidden(cwd, command string) string {
+	gitLimited := (p.Any || len(p.Git) == 0) && !slices.Equal(p.Git, []string{agent.GitAll})
+	commands, _ := parse(command, true)
+	for _, words := range commands {
+		if p.Any && slices.Contains(p.ApprovedParts, digest(strings.Join(words, "\x00"))) {
+			continue
+		}
+		for len(words) > 0 && (assignment.MatchString(words[0]) || slices.Contains(shellWords, words[0])) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		texts := []string{strings.Join(words, " ")}
+		switch name := filepath.Base(words[0]); name {
+		case "cd":
+			if len(words) == 2 {
+				cwd = resolve(cwd, words[1])
+			}
+		case "sh", "bash", "zsh":
+			if i := slices.IndexFunc(words, func(w string) bool { return shellCommand.MatchString(w) }); i > 0 && i+1 < len(words) {
+				if why := p.forbidden(cwd, words[i+1]); why != "" {
+					return why
+				}
+			}
+		case "git":
+			sub, args, dir, _ := gitCall(words[1:], cwd)
+			texts = append(texts, strings.Join(append([]string{"git", sub}, args...), " "))
+			if gitLimited && sub != "" && !slices.Contains(p.Git, sub) && !(p.Any && p.scratch(dir)) {
+				return "The project does not allow git " + sub + " without the user's approval."
+			}
+		}
+		for _, pattern := range p.Forbid {
+			if slices.ContainsFunc(texts, func(t string) bool { return matchCommand(pattern, t) }) {
+				return "The project forbids " + pattern + " without the user's approval."
+			}
+		}
+	}
+	return ""
+}
+
+// shellWords can go before a command.
+var shellWords = []string{"if", "then", "elif", "else", "while", "until", "do", "time", "!", "{"}
+
+var shellCommand = regexp.MustCompile(`^-[a-z]*c$`)
+
+// matchCommand compares a command with a pattern as both CLIs do: * is any
+// text, and at the end, after a space, it can also be nothing.
+func matchCommand(pattern, command string) bool {
+	end := ""
+	if rest, ok := strings.CutSuffix(pattern, " *"); ok {
+		pattern, end = rest, "( .*)?"
+	}
+	ok, _ := regexp.MatchString("(?s)^"+strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*")+end+"$", command)
+	return ok
 }
 
 func (p policy) scratch(path string) bool { return p.Scratch != "" && inside(path, p.Scratch) }
@@ -373,16 +452,19 @@ func harmless(words []string) bool {
 
 // parse splits a line into simple commands and these into words, as a shell
 // does. It is not sure when the line has anything a shell would transform or
-// that this function does not know; the words are then an approximation.
-func parse(line string) (commands [][]string, sure bool) {
+// that this function does not know; the words are then an approximation. With
+// loose, it leaves out redirections and also separates what runs in the
+// background, in a subshell or after ||.
+func parse(line string, loose bool) (commands [][]string, sure bool) {
 	sure = true
 	var words []string
 	var word strings.Builder
-	started, quoted := false, false
+	started, quoted, file := false, false, false
 	endWord := func() {
-		if started {
+		if started && !file {
 			words = append(words, word.String())
 		}
+		file = file && !started
 		word.Reset()
 		started, quoted = false, false
 	}
@@ -445,7 +527,21 @@ func parse(line string) (commands [][]string, sure bool) {
 			i += len(discard.FindStringSubmatch(rest)[1])
 		case strings.IndexByte("&|<>()", c) >= 0:
 			sure = false
-			endWord()
+			switch {
+			case !loose:
+				endWord()
+			case c == '<' || c == '>':
+				if number.MatchString(word.String()) && !quoted {
+					word.Reset() // the number of a file
+					started = false
+				}
+				endWord()
+				file = true
+			case c == '&' && (file || strings.HasPrefix(rest, ">")): // >&1 and &>
+			default:
+				endCommand()
+				file = false
+			}
 		case c == '~' && !started:
 			home, err := os.UserHomeDir()
 			if err != nil || (rest != "" && strings.IndexByte("/ \t\n;", rest[0]) < 0) {

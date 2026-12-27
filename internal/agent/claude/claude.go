@@ -40,7 +40,7 @@ func (Adapter) Args(in agent.Invocation) []string {
 		args = append(args, "--resume", in.Session)
 	}
 	allow, deny, ask := gitRules(in)
-	if (ask || len(in.Commands) > 0) && in.Haro != "" {
+	if hooked(in, ask) {
 		args = append(args, "--settings", hookSettings(in))
 	}
 	if allow = append(limited(in), allow...); len(allow) > 0 {
@@ -65,6 +65,11 @@ func (Adapter) Args(in agent.Invocation) []string {
 	return args
 }
 
+// hooked reports whether Claude Code must run Haro before each command.
+func hooked(in agent.Invocation, ask bool) bool {
+	return in.Haro != "" && (ask || in.AnyCommand || len(in.Commands)+len(in.Forbid) > 0 || len((Adapter{}).Git(in)) == 0)
+}
+
 // Env implements agent.Adapter.
 func (Adapter) Env(agent.Invocation) []string { return nil }
 
@@ -81,8 +86,11 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 	if len(in.Allow) > 0 {
 		note += " even if they are not in that list"
 	}
-	note += ". In a shell, the same limits apply there as in your worktree."
-	if _, _, ask := gitRules(in); ask && in.Haro != "" {
+	note += "."
+	if !in.AnyCommand {
+		note += " In a shell, the same limits apply there as in your worktree."
+	}
+	if _, _, ask := gitRules(in); ask && in.Haro != "" && !in.AnyCommand {
 		where := "in your scratch folder"
 		if editsWorktree(in) {
 			where += " and your worktree"

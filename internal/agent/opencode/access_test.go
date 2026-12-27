@@ -82,3 +82,29 @@ func TestPartsOfACommand(t *testing.T) {
 		}
 	}
 }
+
+func TestAnyCommand(t *testing.T) {
+	rules := func(list string) []byte {
+		return []byte(`{"permission":[{"permission":"*","action":"allow","pattern":"*"},` + list + `{"permission":"edit","action":"deny","pattern":"*"}]}`)
+	}
+	for list, want := range map[string]string{
+		"": `{"*":"allow","git push *":"ask"}`,
+		`{"permission":"bash","pattern":"*","action":"ask"},{"permission":"bash","pattern":"rm -rf *","action":"ask"},{"permission":"bash","pattern":"ssh *","action":"deny"},{"permission":"bash","pattern":"ssh -V","action":"allow"},`: `{"*":"allow","rm -rf *":"ask","ssh *":"ask","ssh -V":"allow","git push *":"ask"}`,
+		`{"permission":"bash","pattern":"ls *","action":"deny"},{"permission":"bash","pattern":"*","action":"deny"},`:                                                                                                                     `{}`,
+	} {
+		in := agent.Invocation{AnyCommand: true, Forbid: []string{"git push *"}, Rules: rules(list)}
+		if err := (Adapter{}).CheckRules(in); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(commandRules(in).json()); got != want && (want != "{}" || commandRules(in) != nil) {
+			t.Errorf("%s:\nwant %s\ngot  %s", list, want, got)
+		}
+	}
+	if err := (Adapter{}).CheckRules(agent.Invocation{AnyCommand: true, Rules: []byte("x")}); err == nil {
+		t.Error("rules that cannot be read were accepted")
+	}
+	in := agent.Invocation{AnyCommand: true, Rules: rules(""), Env: map[string]string{configVariable: ""}, Commands: []agent.Access{{Command: "git push", Mode: agent.Run, Parts: []string{"git push"}}}}
+	if got := (Adapter{}).Env(in)[0]; !strings.Contains(got, `"build":{"permission":{"b?sh":{"*":"allow","git push":"allow"}}}`) || !strings.Contains(got, `"permission":{"b?sh":{"*":"allow"}},"agent"`) {
+		t.Error(got)
+	}
+}

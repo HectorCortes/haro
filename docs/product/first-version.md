@@ -27,7 +27,7 @@ A user asks their agent to take a task through design, implementation and verifi
 5. One worktree and one branch per execution, with a configurable way to prepare the worktree (for example, installing dependencies).
 6. Agent steps are closed by the orchestrator, never automatically. On closing a step, Haro validates its declared artifacts and commits the work.
 7. Repeat with feedback, reopen, skip, cancel and resume.
-8. Access to folders outside the worktree, declared in the step or approved by the user during the run, and commands that the user approves during the run.
+8. Access to folders outside the worktree, declared in the step or approved by the user during the run, and commands that the user approves during the run. A project can let agents run any command, except the ones it forbids, which need that approval.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
 10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.

@@ -143,7 +143,7 @@ func TestGitPermissions(t *testing.T) {
 	for value, wants := range map[string][2]string{
 		"[log]": {" hook claude ", "Write, these git commands in a shell: log. Any other"},
 		"all":   {"\nBash(git *)\n--dis", "Write, any git command in a shell. Any other"},
-		"none":  {"/**)\nBash(git *)\n", "Do not use git"},
+		"none":  {" hook claude ", "Do not use git"},
 	} {
 		p.write(".haro/config.yaml", config+value+"\n")
 		if err := os.RemoveAll(p.fake + "/calls"); err != nil {

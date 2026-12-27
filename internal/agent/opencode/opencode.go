@@ -104,13 +104,20 @@ func (Adapter) Env(in agent.Invocation) []string {
 	if len(in.Access) > 0 {
 		allowFolders(&config, in.Access)
 	}
-	if in.Scratch != "" || len(in.Commands) > 0 {
+	general := commandRules(in)
+	if general != nil {
+		addRules(&config, general)
+	}
+	if in.Scratch != "" || len(in.Commands) > 0 || general != nil {
 		// Every step has this folder, so it cannot go with the rules of the
 		// project: a list would replace "external_directory": "allow". The ones
 		// of an agent are added to them, but its subagents do not inherit them.
 		agents := config.child("agent")
-		for _, name := range append([]string{cmp.Or(in.Agent, defaultAgent)}, subagents...) {
+		for i, name := range append([]string{cmp.Or(in.Agent, defaultAgent)}, subagents...) {
 			one := agents.child(name)
+			if i == 0 && general != nil { // its own rules prevail over the ones of the project
+				addRules(&one, general)
+			}
 			if in.Scratch != "" {
 				allowFolders(&one, []agent.Access{{Path: in.Scratch, Mode: agent.Write}})
 			}
@@ -152,15 +159,93 @@ func allowCommands(config *object, commands []agent.Access) {
 	if len(commands) == 0 {
 		return
 	}
-	permission := config.child("permission")
-	rules := permission.child(shell)
+	var rules object
 	for _, c := range commands {
 		for _, part := range c.Parts {
 			rules.set(literal(part), json.RawMessage(`"allow"`))
 		}
 	}
-	permission.set(shell, rules.json())
+	addRules(config, rules)
+}
+
+// addRules puts rules for commands after the ones there are.
+func addRules(config *object, rules object) {
+	permission := config.child("permission")
+	list := permission.child(shell)
+	for _, r := range rules {
+		list.set(r.key, r.value)
+	}
+	permission.set(shell, list.json())
 	config.set("permission", permission.json())
+}
+
+// maxRules is the size of the rules that can be repeated in the configuration,
+// which goes in a variable of at most 128 KiB.
+const maxRules = 48 * 1024
+
+// Inspect implements agent.Inspector.
+func (Adapter) Inspect(in agent.Invocation) []string {
+	if !in.AnyCommand {
+		return nil
+	}
+	return []string{"debug", "agent", cmp.Or(in.Agent, defaultAgent)}
+}
+
+// CheckRules implements agent.Inspector.
+func (Adapter) CheckRules(in agent.Invocation) error {
+	if _, err := namedCommands(in.Rules); err != nil {
+		return err
+	}
+	if len(commandRules(in).json()) > maxRules {
+		return errors.New("it has too many rules for commands")
+	}
+	return nil
+}
+
+// commandRules returns the rules for all commands. With AnyCommand, OpenCode
+// only asks about the ones that its configuration names, also to deny them, and
+// the ones that the project forbids.
+func commandRules(in agent.Invocation) object {
+	var rules object
+	if in.AnyCommand {
+		named, err := namedCommands(in.Rules)
+		if err != nil || named == nil {
+			return nil
+		}
+		rules = named
+	}
+	for _, pattern := range in.Forbid {
+		rules.set(pattern, json.RawMessage(`"ask"`))
+	}
+	return rules
+}
+
+// namedCommands reads the rules of an agent and returns the ones that allow
+// everything except what they name. It returns nil if they allow no command.
+func namedCommands(data []byte) (object, error) {
+	var agent struct {
+		Permission []struct{ Permission, Pattern, Action string }
+	}
+	if err := json.Unmarshal(data, &agent); err != nil || len(agent.Permission) == 0 {
+		return nil, errors.New("its rules could not be read")
+	}
+	rules, denied := object{{"*", json.RawMessage(`"allow"`)}}, false
+	for _, r := range agent.Permission {
+		switch {
+		case r.Permission != "bash" && r.Permission != "*":
+		case r.Pattern == "*":
+			// It replaces every earlier rule.
+			rules, denied = object{{"*", json.RawMessage(`"allow"`)}}, r.Action == "deny"
+		case r.Action == "allow":
+			rules.set(r.Pattern, json.RawMessage(`"allow"`))
+		default:
+			rules.set(r.Pattern, json.RawMessage(`"ask"`))
+		}
+	}
+	if denied {
+		return nil, nil
+	}
+	return rules, nil
 }
 
 // literal returns the narrowest pattern for a text. Wildcards cannot be
