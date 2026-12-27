@@ -210,12 +210,6 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 			stopped = true
 		}
 	}
-	// A command that names a place it asks for was another way to reach it.
-	places = slices.DeleteFunc(places, func(c agent.Access) bool {
-		return c.Command != "" && slices.ContainsFunc(places, func(a agent.Access) bool {
-			return a.Command == "" && a.Path != "" && slices.ContainsFunc(a.Paths(), func(p string) bool { return strings.Contains(c.Command, p) })
-		})
-	})
 	return actions, places, stopped
 }
 

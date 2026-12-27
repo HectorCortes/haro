@@ -91,13 +91,14 @@ func TestCommandThatIsNotApproved(t *testing.T) {
 	p := newFlow(t)
 	ext := p.folder("ext")
 	id, wt, _ := p.start()
-	p.agent("design", `DENY_READ="`+ext+`/a"; DENY="npm ci"`+needsAccess)
-	p.step("awaiting_approval", id, "design")
+	p.agent("design", `DENY_READ="`+ext+`/a"; DENY="cat `+ext+`/a"`+needsAccess)
+	v := p.step("awaiting_approval", id, "design")
+	contains(t, "both are shown", get(v, "attempts.0.access_requested"), "path:"+ext, "command:cat "+ext+"/a")
 	p.ok("step", "allow", id, "design", "--path", ext) // only one of the two
 	p.agent("design", design)
 	p.step("awaiting_close", id, "design")
-	want(t, "not approved", p.decision("01-claude-design", wt, "npm ci"), "")
-	contains(t, "prompt", p.prompt("design"), "This was not approved: run `npm ci`", "you can read "+ext)
+	want(t, "not approved", p.decision("01-claude-design", wt, "cat "+ext+"/a"), "")
+	contains(t, "prompt", p.prompt("design"), "This was not approved: run `cat "+ext+"/a`", "you can read "+ext)
 }
 
 func TestCommandsThatCannotBeApproved(t *testing.T) {
