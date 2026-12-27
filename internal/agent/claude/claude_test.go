@@ -30,6 +30,48 @@ func TestModels(t *testing.T) {
 	}
 }
 
+func TestUsage(t *testing.T) {
+	const (
+		answer = `{"type":"assistant","message":{"model":"a"},"parent_tool_use_id":null}`
+		two    = `{"type":"result","subtype":"success","total_cost_usd":0.75,"modelUsage":{"b":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.5,"contextWindow":200000},"a":{"inputTokens":5,"costUSD":0.25}}}`
+	)
+	for name, c := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"several models":        {[]string{answer, two}, "cost=0.75 partial=false a 0.25 map[input:5]; b 0.5 map[cache_read:3 cache_write:4 input:1 output:2]; "},
+		"no result":             {[]string{answer}, "cost=? partial=true unknown"},
+		"work after the result": {[]string{two, answer, `{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"costUSD":1}}}`, answer}, "cost=1 partial=true a 1 map[]; "},
+		"the last result":       {[]string{two, `{"type":"result","total_cost_usd":1}`}, "cost=1 partial=false unknown"},
+		"nothing used":          {[]string{`{"type":"result","is_error":true,"total_cost_usd":0,"modelUsage":{}}`}, "cost=0 partial=false "},
+		"not reported":          {[]string{`{"type":"result","result":"ok"}`}, "cost=? partial=false unknown"},
+		"another shape":         {[]string{`{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"inputTokens":"5"}}}`}, "cost=1 partial=false unknown"},
+	} {
+		p := Adapter{}.NewParser()
+		for _, l := range c.lines {
+			p.Line([]byte(l))
+		}
+		r := p.Result()
+		got := fmt.Sprintf("cost=%s partial=%t ", money(r.CostUSD), r.UsagePartial)
+		if r.Usage == nil {
+			got += "unknown"
+		}
+		for _, u := range r.Usage {
+			got += fmt.Sprintf("%s %s %v; ", u.Model, money(u.CostUSD), u.Tokens)
+		}
+		if got != c.want {
+			t.Errorf("%s: want %q, got %q", name, c.want, got)
+		}
+	}
+}
+
+func money(v *float64) string {
+	if v == nil {
+		return "?"
+	}
+	return fmt.Sprint(*v)
+}
+
 func TestArgsLimitPaths(t *testing.T) {
 	in := agent.Invocation{Git: []string{agent.GitAll}, Allow: []string{"Read", "Edit,Write", "Edit(*) Glob", "Edit(docs/**)", "Bash(npm test)"}, Worktree: "/data/my repo (1)/w", Checkout: "/home/ñ/[x]*,y 🚀"}
 	got := strings.Join(Adapter{}.Args(in), "\n")

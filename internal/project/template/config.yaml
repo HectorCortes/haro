@@ -28,3 +28,7 @@ worktree:
   setup: []
   # Paths that must never be committed, such as files created by your tools.
   ignore: []
+
+# Uncomment to see the cost, tokens and time of each step when it ends. Haro
+# v0.1.0 rejects this setting: everyone who uses the project needs a later one.
+# show_usage: true

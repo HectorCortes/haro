@@ -2,6 +2,7 @@
 
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
+> Updated on 2026-12-27: what each execution used can be consulted.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -26,6 +27,7 @@ A user asks their agent to take a task through design, implementation and verifi
 7. Repeat with feedback, reopen, skip, cancel and resume.
 8. Access to folders outside the worktree, declared in the step or approved by the user during the run.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
+10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
 
 ## Branches
 

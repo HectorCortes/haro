@@ -18,13 +18,14 @@ import (
 	"github.com/HectorCortes/haro/internal/agent"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
 	1: `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
 	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
 	3: `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
+	4: `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
 }
 
 const approvals = `
@@ -54,7 +55,7 @@ CREATE TABLE attempts (
 	reason TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
 	feedback TEXT NOT NULL DEFAULT '', denials TEXT NOT NULL DEFAULT '[]', cost_usd REAL NOT NULL DEFAULT 0,
 	started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
-	models_used TEXT NOT NULL DEFAULT '[]', access TEXT NOT NULL DEFAULT '[]',
+	models_used TEXT NOT NULL DEFAULT '[]', access TEXT NOT NULL DEFAULT '[]', usage TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (execution_id, step_id, number),
 	FOREIGN KEY (execution_id, step_id) REFERENCES steps(execution_id, id) ON DELETE CASCADE
 );
@@ -112,6 +113,18 @@ type Attempt struct {
 	EndedAt   string         `json:"ended_at,omitempty"`
 	// Result is what the agent reported, or nil if it reported nothing valid.
 	Result *Result `json:"result,omitempty"`
+	// Usage is nil for commands, while the attempt runs, if its process died and
+	// in attempts of earlier versions.
+	Usage *Usage `json:"-"`
+}
+
+// Usage is what the CLI said that an attempt used. The cost of the whole
+// attempt is in CostUSD, where 0 can also mean that it was not reported.
+type Usage struct {
+	CostReported bool `json:"cost_reported"`
+	// Partial is true when the attempt may have used more than it was reported.
+	Partial bool          `json:"partial"`
+	Models  []agent.Usage `json:"models"` // null: the CLI did not say
 }
 
 // Outcomes an agent can report.
@@ -309,8 +322,14 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 			t.err = err
 		}
 	}
-	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=?, access=? WHERE execution_id=? AND step_id=? AND number=?`,
-		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), string(access), execution, a.Step, a.Number)
+	usage := []byte{}
+	if a.Usage != nil {
+		if usage, err = json.Marshal(a.Usage); err != nil && t.err == nil {
+			t.err = err
+		}
+	}
+	t.exec(`UPDATE attempts SET status=?, session_id=?, reason=?, message=?, output=?, denials=?, cost_usd=?, ended_at=?, result=?, models_used=?, access=?, usage=? WHERE execution_id=? AND step_id=? AND number=?`,
+		a.Status, a.SessionID, a.Reason, a.Message, a.Output, string(denials), a.CostUSD, a.EndedAt, string(result), string(models), string(access), string(usage), execution, a.Step, a.Number)
 }
 
 // Approve records access for an execution. The last decision about a path
@@ -392,9 +411,9 @@ func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
-		var denials, result, models, access string
+		var denials, result, models, access, usage string
 		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
-			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models, &access); err != nil {
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models, &access, &usage); err != nil {
 			return a, err
 		}
 		if err := json.Unmarshal([]byte(models), &a.ModelsUsed); err != nil {
@@ -408,8 +427,13 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 				return a, err
 			}
 		}
+		if usage != "" {
+			if err := json.Unmarshal([]byte(usage), &a.Usage); err != nil {
+				return a, err
+			}
+		}
 		return a, json.Unmarshal([]byte(denials), &a.Denials)
-	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used,access
+	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used,access,usage
 		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
 }
 

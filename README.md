@@ -80,6 +80,22 @@ Every agent step also ends with a result that Haro asks for, checks and records:
 
 Agents do not need git to review the work: Haro leaves the diff of everything earlier steps changed in `.haro/artifacts/changes.diff` and tells them to read it.
 
+### Cost, tokens and time
+
+`haro usage <execution>` shows what an execution used, per step and per model, and the total. It counts every attempt, also the failed, cancelled and repeated ones. To have your agent tell you as the work advances, add this to `.haro/config.yaml`:
+
+```yaml
+show_usage: true
+```
+
+The answer to the command that ends a step then has a `usage` field, with that step (`step`, or `steps` when a whole execution is cancelled) and the total so far. Haro v0.1.0 does not know this setting and rejects the configuration, so everyone who uses the project needs a later version.
+
+- The cost is the one the agent CLI reports. With a subscription it may not be what you pay.
+- A figure that is absent was not reported, which is not the same as `0`. `incomplete` counts the attempts whose figure is unknown or may be larger, for example because they were stopped halfway: the figure shown is then a minimum. Executions from v0.1.0 have no tokens.
+- `duration_seconds` adds the time that each attempt ran. It is not the time elapsed: it leaves out waiting for you, and steps that run at the same time would each count. Models that take part in the same attempt each have its whole time, so do not add them.
+- `input` does not include the tokens read from or written to the cache. `reasoning` appears only when the CLI reports it apart from `output`.
+- OpenCode does not say which model answered, so its entries have the one you asked for (`requested_model`). What its subagents use may not be in the figures, so attempts that start one are marked as incomplete.
+
 ### What to expect
 
 - Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.

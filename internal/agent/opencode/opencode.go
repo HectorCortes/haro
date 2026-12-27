@@ -189,6 +189,60 @@ type parser struct {
 
 	ref    string            // reference of the last error
 	causes map[string]string // by reference
+
+	turns     int            // finished ones
+	cost      *float64       // of the finished turns
+	tokens    agent.Tokens   // of the finished turns
+	reported  map[string]int // turns that reported each figure
+	underWay  bool           // a turn began and has not finished
+	delegated bool           // to subagents, whose turns do not appear
+}
+
+// finish adds what a turn used. The tokens are decoded apart from the rest of
+// the line, so that an unexpected shape only loses these figures.
+func (p *parser) finish(cost *float64, raw json.RawMessage) {
+	p.turns++
+	p.underWay = false
+	if p.reported == nil {
+		p.reported = map[string]int{}
+	}
+	if cost != nil {
+		if p.cost != nil {
+			*cost += *p.cost
+		}
+		p.cost = cost
+		p.reported["cost"]++
+	}
+	var t struct {
+		Input     *int64 `json:"input"`
+		Output    *int64 `json:"output"`
+		Reasoning *int64 `json:"reasoning"`
+		Cache     struct {
+			Read  *int64 `json:"read"`
+			Write *int64 `json:"write"`
+		} `json:"cache"`
+	}
+	if json.Unmarshal(raw, &t) != nil {
+		return
+	}
+	tokens := agent.Reported(map[string]*int64{agent.InputTokens: t.Input, agent.OutputTokens: t.Output, agent.ReasoningTokens: t.Reasoning,
+		agent.CacheReadTokens: t.Cache.Read, agent.CacheWriteTokens: t.Cache.Write})
+	for kind := range tokens {
+		p.reported[kind]++
+	}
+	p.tokens = p.tokens.Plus(tokens)
+}
+
+// usage returns what the finished turns used, and whether there may be more.
+func (p *parser) usage() (list []agent.Usage, partial bool) {
+	partial = p.underWay || p.delegated
+	for _, n := range p.reported {
+		partial = partial || n != p.turns
+	}
+	if p.cost != nil || p.tokens != nil {
+		list = []agent.Usage{{CostUSD: p.cost, Tokens: p.tokens}}
+	}
+	return list, partial
 }
 
 func (p *parser) Blocked() string { return p.blocked }
@@ -216,10 +270,11 @@ func (p *parser) Line(line []byte) {
 		SessionID string          `json:"sessionID"`
 		Error     json.RawMessage `json:"error"`
 		Part      struct {
-			Text   string  `json:"text"`
-			Reason string  `json:"reason"`
-			Cost   float64 `json:"cost"`
-			Tool   string  `json:"tool"`
+			Text   string          `json:"text"`
+			Reason string          `json:"reason"`
+			Cost   *float64        `json:"cost"`
+			Tokens json.RawMessage `json:"tokens"`
+			Tool   string          `json:"tool"`
 			State  struct {
 				Status string         `json:"status"`
 				Error  string         `json:"error"`
@@ -234,9 +289,14 @@ func (p *parser) Line(line []byte) {
 		p.res.SessionID = ev.SessionID
 	}
 	switch ev.Type {
+	case "step_start":
+		p.underWay = true
 	case "text":
+		p.underWay = true
 		p.texts = append(p.texts, ev.Part.Text)
 	case "tool_use":
+		p.underWay = true
+		p.delegated = p.delegated || ev.Part.Tool == "task"
 		state := ev.Part.State
 		switch action := describe(ev.Part.Tool, state.Input); {
 		case ev.Part.Tool == "invalid":
@@ -250,13 +310,14 @@ func (p *parser) Line(line []byte) {
 			p.rejected = append(p.rejected, action)
 		}
 	case "step_finish":
-		p.res.CostUSD += ev.Part.Cost
+		p.finish(ev.Part.Cost, ev.Part.Tokens)
 		// Only the last finish counts: "tool-calls" means more work follows.
 		p.res.Finished = ev.Part.Reason == "stop"
 		if ev.Part.Reason != "stop" && ev.Part.Reason != "tool-calls" {
 			p.res.Failure = "opencode stopped early: " + ev.Part.Reason
 		}
 	case "error":
+		p.underWay = true
 		p.res.Failure, p.ref = errorMessage(ev.Error)
 	}
 }
@@ -279,6 +340,8 @@ func (p *parser) Result() agent.Result {
 		p.res.DeniedFiles[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(strings.TrimSuffix(folder, ")"), "/*")), Mode: agent.Write}
 	}
 	p.res.Text = strings.Join(p.texts, "\n")
+	p.res.CostUSD = p.cost
+	p.res.Usage, p.res.UsagePartial = p.usage()
 	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
 		p.res.Failure = explain(cause)
 	}

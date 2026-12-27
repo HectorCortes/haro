@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,48 @@ func TestDenials(t *testing.T) {
 		}
 		if got := strings.Join(p.Result().Denials, " "); got != c.want {
 			t.Errorf("%s: want %q, got %q", name, c.want, got)
+		}
+	}
+}
+
+func TestUsage(t *testing.T) {
+	const (
+		text     = `{"type":"text","part":{"text":"x"}}`
+		begin    = `{"type":"step_start","part":{}}`
+		first    = `{"type":"step_finish","part":{"reason":"tool-calls","cost":0.25,"tokens":{"total":15,"input":1,"output":2,"reasoning":3,"cache":{"read":4,"write":5}}}}`
+		last     = `{"type":"step_finish","part":{"reason":"stop","cost":0.5,"tokens":{"total":150,"input":10,"output":20,"reasoning":30,"cache":{"read":40,"write":50}}}}`
+		empty    = `{"type":"step_finish","part":{"reason":"stop"}}`
+		noTokens = `{"type":"step_finish","part":{"reason":"stop","cost":0.5,"tokens":"x"}}`
+		subagent = `{"type":"tool_use","part":{"tool":"task","state":{"status":"completed"}}}`
+		one      = "0.25 map[cache_read:4 cache_write:5 input:1 output:2 reasoning:3]"
+		both     = "0.75 map[cache_read:44 cache_write:55 input:11 output:22 reasoning:33]"
+	)
+	for name, c := range map[string]struct {
+		lines   []string
+		want    string
+		partial bool
+	}{
+		"turns are added":         {[]string{begin, first, begin, text, last}, both, false},
+		"no turns":                {[]string{begin, text}, "unknown", true},
+		"a turn under way":        {[]string{first, begin}, one, true},
+		"text of another turn":    {[]string{first, text}, one, true},
+		"error in another turn":   {[]string{first, `{"type":"error","error":"x"}`}, one, true},
+		"a turn without figures":  {[]string{first, empty}, one, true},
+		"figures never reported":  {[]string{empty}, "unknown", false},
+		"tokens of another shape": {[]string{noTokens}, "0.5 map[]", false},
+		"tokens lost in a turn":   {[]string{first, noTokens}, "0.75 map[cache_read:4 cache_write:5 input:1 output:2 reasoning:3]", true},
+		"subagents":               {[]string{first, subagent, last}, both, true},
+	} {
+		p := Adapter{}.NewParser()
+		for _, l := range c.lines {
+			p.Line([]byte(l))
+		}
+		r, got := p.Result(), "unknown"
+		if len(r.Usage) == 1 {
+			got = fmt.Sprint(*r.CostUSD, r.Usage[0].Tokens)
+		}
+		if got != c.want || r.UsagePartial != c.partial || (r.CostUSD == nil) != (r.Usage == nil) {
+			t.Errorf("%s: want %q %t, got %q %t", name, c.want, c.partial, got, r.UsagePartial)
 		}
 	}
 }
