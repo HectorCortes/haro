@@ -55,7 +55,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
 - Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, or a command that is not allowed, the step stops until the user approves it, and then continues. If the user refuses, nothing else runs until they decide how to go on. If it needs any other permission it does not have, the step fails and says so.
 - What an agent was refused never runs. It does not fail a step whose agent went on and did the work without it, and the result of the step always shows it.
-- An approval covers one folder, to read or to write, or the exact text of one command, for one execution, and appears in the report. It never prevails over what the user's own settings forbid for commands.
+- An approval covers one folder, to read or to write, or the exact text of one command, for one execution, and appears in the report. It never prevails over what the user's own settings forbid for commands, with one exception: with OpenCode, if the project allows any command or forbids that one itself, Haro asks about what OpenCode's configuration denies.
 - The scratch folder is not an approval and does not appear as one. It is kept while its step can continue or repeat. Haro deletes only the ones it created.
 - When state is ambiguous, Haro stops and explains instead of guessing.
 - Adding another agent CLI does not require changing the core.

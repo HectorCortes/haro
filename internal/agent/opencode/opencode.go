@@ -209,10 +209,10 @@ func commandRules(in agent.Invocation) object {
 	var rules object
 	if in.AnyCommand {
 		named, err := namedCommands(in.Rules)
-		if err != nil || named == nil {
+		if err != nil || !named.usable {
 			return nil
 		}
-		rules = named
+		rules = named.rules
 	}
 	for _, pattern := range in.Forbid {
 		rules.set(pattern, json.RawMessage(`"ask"`))
@@ -220,32 +220,40 @@ func commandRules(in agent.Invocation) object {
 	return rules
 }
 
-// namedCommands reads the rules of an agent and returns the ones that allow
-// everything except what they name. It returns nil if they allow no command.
-func namedCommands(data []byte) (object, error) {
+// named has the rules that allow everything except what the ones of an agent
+// name. There are none if these deny everything with some exceptions, and the
+// agent is not usable for commands if there are no exceptions either.
+type named struct {
+	rules  object
+	usable bool
+}
+
+func namedCommands(data []byte) (named, error) {
 	var agent struct {
 		Permission []struct{ Permission, Pattern, Action string }
 	}
 	if err := json.Unmarshal(data, &agent); err != nil || len(agent.Permission) == 0 {
-		return nil, errors.New("its rules could not be read")
+		return named{}, errors.New("its rules could not be read")
 	}
-	rules, denied := object{{"*", json.RawMessage(`"allow"`)}}, false
+	rules, denied, exceptions := object{{"*", json.RawMessage(`"allow"`)}}, false, false
 	for _, r := range agent.Permission {
 		switch {
 		case r.Permission != "bash" && r.Permission != "*":
 		case r.Pattern == "*":
 			// It replaces every earlier rule.
-			rules, denied = object{{"*", json.RawMessage(`"allow"`)}}, r.Action == "deny"
+			rules, denied, exceptions = object{{"*", json.RawMessage(`"allow"`)}}, r.Action == "deny", false
 		case r.Action == "allow":
 			rules.set(r.Pattern, json.RawMessage(`"allow"`))
+			exceptions = true
 		default:
 			rules.set(r.Pattern, json.RawMessage(`"ask"`))
+			exceptions = exceptions || r.Action == "ask"
 		}
 	}
 	if denied {
-		return nil, nil
+		return named{nil, exceptions}, nil
 	}
-	return rules, nil
+	return named{rules, true}, nil
 }
 
 // literal returns the narrowest pattern for a text. Wildcards cannot be

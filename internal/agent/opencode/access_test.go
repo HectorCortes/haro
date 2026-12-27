@@ -91,6 +91,7 @@ func TestAnyCommand(t *testing.T) {
 		"": `{"*":"allow","git push *":"ask"}`,
 		`{"permission":"bash","pattern":"*","action":"ask"},{"permission":"bash","pattern":"rm -rf *","action":"ask"},{"permission":"bash","pattern":"ssh *","action":"deny"},{"permission":"bash","pattern":"ssh -V","action":"allow"},`: `{"*":"allow","rm -rf *":"ask","ssh *":"ask","ssh -V":"allow","git push *":"ask"}`,
 		`{"permission":"bash","pattern":"ls *","action":"deny"},{"permission":"bash","pattern":"*","action":"deny"},`:                                                                                                                     `{}`,
+		`{"permission":"bash","pattern":"*","action":"deny"},{"permission":"bash","pattern":"git *","action":"allow"},`:                                                                                                                   `{"git push *":"ask"}`,
 	} {
 		in := agent.Invocation{AnyCommand: true, Forbid: []string{"git push *"}, Rules: rules(list)}
 		if err := (Adapter{}).CheckRules(in); err != nil {
