@@ -104,3 +104,4 @@ The product definition is the specification. References below use its section na
 - Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so agents were working without this project's conventions. `CLAUDE.md` now includes it; checked with 2.1.245.
 - Measured for a later change, with 2.1.245 and Sonnet 5: a step starts with about 79,000 tokens on this computer, of which 31,000 are the user's personal instructions, 15,000 MCP servers and 15,000 tools that Haro does not allow. Without them, 18,000.
 - Risk: none.
+- `git: read` includes `ls-files` (2026-12-27). A real agent (`claude-haiku-5-5`) asked for the files of the project with it in two of two runs, and the step failed with `permission_denied` although the command only reads. It has the same limits as the others: its own worktree and the approved folders. Risk: permissions; tests cover lists of patterns read from the user's checkout.
