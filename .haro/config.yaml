@@ -38,3 +38,6 @@ worktree:
   setup: []
   # Paths that must never be committed, such as files created by your tools.
   ignore: [.atl]
+
+# Show the cost, tokens and time of each step when it ends.
+show_usage: true
