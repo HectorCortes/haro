@@ -337,18 +337,22 @@ func TestSignalStopsTheAgentAndRecordsIt(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
 	id, wt, _ := p.start()
-	p.agent("design", `echo half > half.txt; (sleep 3; touch late.txt) & sleep 60`)
+	p.agent("design", `echo half > half.txt; (sleep 6; touch late.txt) & sleep 60`)
 	cmd := p.cmd("step", "run", id, "design")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "partial work", func() bool { return isThere(wt + "/half.txt") })
+	began := time.Now()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
 	want(t, "recorded", get(p.ok("step", "output", id, "design"), "attempts.0.status"), "interrupted")
-	time.Sleep(3 * time.Second)
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("it took %s to stop", d) // it has 3 seconds to do it by itself
+	}
+	time.Sleep(time.Until(began.Add(7 * time.Second)))
 	if isThere(wt + "/late.txt") {
 		t.Fatal("a descendant survived the signal")
 	}
