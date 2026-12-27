@@ -18,7 +18,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 
 - [x] T1 Piece 1: repeat (S1-S8). Inline.
 - [ ] T2 Measure piece 1 with the real CLIs; see the list below.
-- [ ] T3 Piece 2: `uses`.
+- [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
 - [ ] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
 - [ ] T5 Piece 4: read-only steps at the same time.
 - [ ] T6 Piece 5: the whole process with the real CLIs, on a real task.
@@ -72,7 +72,7 @@ Not measured yet:
 
 The order is the one of the tasks. With pieces 1 and 2 the whole process can already run, with the reviews one after another.
 
-**Piece 2, `uses`.** Like `requires`, but it accepts that the step that produces the file was skipped; the prompt then says that it is not available. Without it, "up to four" reviews is not possible: `requires` fails with `missing_artifact`. Small. To test: a skipped producer with `uses`, and with `requires`, which must not change. It would also help an item that requires the specification when the step that makes both was skipped.
+**Piece 2, `uses`.** Done; see the end. Like `requires`, but it accepts that the step that produces the file was skipped; the prompt then says that it is not available. Without it, "up to four" reviews is not possible: `requires` fails with `missing_artifact`. Small. To test: a skipped producer with `uses`, and with `requires`, which must not change. It would also help an item that requires the specification when the step that makes both was skipped.
 
 **Piece 3, `read_only: true`.** For agent and command steps, also inside a group.
 
@@ -91,3 +91,12 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - Joining the work of steps that write at the same time was discarded: Haro never merges, and the process asks for tasks in order.
 
 **Piece 5.** The workflow of the whole process. A review that finds problems must end with `pass`, because a step that reports `fail` cannot be closed and the correction would never start: its instructions must say so, and if real agents do not follow it, a setting should change Haro's own text. "One bounded correction" is a rule of the workflow's instructions, not of Haro. To measure also: several processes of the same CLI and account at once, and the time, memory and cost of four reviews in this repository.
+
+### Piece 2, done on 2026-12-27
+
+- `uses` accepts what `requires` accepts, also inside a group, and a name cannot be in both. The dependency is the same: the step waits until the other one is closed or skipped.
+- If the producer was skipped, the prompt says so, with the reason given for skipping. A file that a failed attempt left in the worktree is removed, so that neither an agent nor a command takes it for good.
+- `requires` does not change: a skipped producer is still `missing_artifact`.
+- Haro v0.1.0 rejects a workflow with `uses`, as any unknown field.
+- Evidence: the tests of `e2e/uses_test.go` and the two new invalid definitions failed before the change.
+- Risk: item 3 (workflow format, only an addition).

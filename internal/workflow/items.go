@@ -139,6 +139,6 @@ func (g Step) repeat(s Step, it *Item) Step {
 		return names
 	}
 	s.ID, s.Group, s.Item, s.DependsOn = ItemStep(s.ID, it.ID), g.ID, it, append(deps, g.DependsOn...)
-	s.Requires, s.Produces = place(s.Requires), place(s.Produces)
+	s.Requires, s.Uses, s.Produces = place(s.Requires), place(s.Uses), place(s.Produces)
 	return s
 }

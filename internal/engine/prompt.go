@@ -152,16 +152,19 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	for _, k := range def.Skills {
 		section("Skill: "+k.Path, k.Text)
 	}
-	for _, name := range def.Requires {
-		data, err := s.closedArtifact(ctx, name)
-		if err != nil {
-			return "", err
+	inputs, err := s.inputs(ctx, def)
+	if err != nil {
+		return "", err
+	}
+	for _, in := range inputs {
+		text := string(in.data)
+		switch {
+		case in.skipped != nil:
+			text = fmt.Sprintf("(not available: the step %s, which produces it, was skipped: %s)", in.skipped.ID, in.skipped.Reason)
+		case !utf8.Valid(in.data):
+			text = fmt.Sprintf("(binary file of %d bytes, available at %s/%s)", len(in.data), artifactsDir, in.name)
 		}
-		text := string(data)
-		if !utf8.Valid(data) {
-			text = fmt.Sprintf("(binary file of %d bytes, available at %s/%s)", len(data), artifactsDir, name)
-		}
-		section("Artifact: "+name, text)
+		section("Artifact: "+in.name, text)
 	}
 	if changes, err := s.changesSoFar(ctx); err != nil {
 		return "", err

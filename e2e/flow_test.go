@@ -591,6 +591,8 @@ func TestInvalidDefinitions(t *testing.T) {
 		"unknown":   {step("type: command, run: x, retries: 3"), "retries"},
 		"dep":       {step("type: command, run: x, depends_on: [z]"), `unknown step "z"`},
 		"requires":  {step("type: command, run: x, requires: [z]"), `no step produces "z"`},
+		"uses":      {step("type: command, run: x, uses: [z]"), `a.uses: no step produces "z"`},
+		"both":      {"version: 1\nsteps:\n  - {id: a, type: command, run: x, produces: [z]}\n  - {id: b, type: command, run: x, depends_on: [a], requires: [z], uses: [z]}\n", `"z" is already in requires`},
 		"escape":    {step("type: command, run: x, produces: [../z]"), "without '..'"},
 		"reserved":  {step("type: command, run: x, produces: [Result.json]"), "reserved"},
 		"changes":   {step("type: command, run: x, produces: [changes.diff]"), "reserved"},
