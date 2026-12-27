@@ -66,7 +66,7 @@ func TestGitDecisions(t *testing.T) {
 			"git --no-pager show --stat", "git -C $W --no-pager log", "git --no-pager -C $W diff", "git diff main..HEAD", "git diff main...HEAD -- src/app/x.go",
 			"git show HEAD:src/app/x.go", "git show HEAD~1^:a.txt", "git show HEAD@{1}", "cd src && git diff --stat HEAD~1 -- ../a.txt", "cd $W && git log -1",
 			"git status && git diff; git log -1\ngit blame -L 1,5 a.txt", "git log --format='%h %s' | grep -i fix | head -n 3", `git log --grep="a \"b\" $"`,
-			"git log --author=x 2>/dev/null | wc -l", "git diff --output-indicator-new=+", "echo '---' && git status", "git diff /dev/null a.txt", `git log --"on"eline`,
+			"git log --author=x 2>/dev/null | wc -l", "git ls-files", "git -C $W ls-files && git log --stat | head -50", "git ls-files -o --exclude-standard src", "git diff --output-indicator-new=+", "echo '---' && git status", "git diff /dev/null a.txt", `git log --"on"eline`,
 		},
 		"deny": {
 			"git diff /dev/null $C/private.txt", "git diff /dev/null ../repo/private.txt", "git diff /dev/null $R//repo/private.txt", "git diff /dev/null $R/./repo/private.txt",
@@ -76,7 +76,7 @@ func TestGitDecisions(t *testing.T) {
 			"X=1 git diff /dev/null $C/private.txt", "git diff /dev/null $C/private.txt > x", "git -C $C diff",
 		},
 		"none": {
-			"ls", "echo hi", "cd src", "git commit -m x", "git branch x", "git push", "git -C $C log", "git -C $R log", "git log --output=x", "git log --outp=x", `git log --"ou"tput=x`,
+			"ls", "echo hi", "cd src", "git -C $C ls-files", "git ls-files -oX../repo/private.txt", "git ls-files -o --exclude-from=$C/private.txt", "git commit -m x", "git branch x", "git push", "git -C $C log", "git -C $R log", "git log --output=x", "git log --outp=x", `git log --"ou"tput=x`,
 			`git log --o\utput=x`, "git log --output x", "git log -1 --o''utput=x", "git log > x", "git log >> x", "git log 2>x", "git log && touch x", "git log | tee x", "git log | sort -o x",
 			"git log | grep -f x y", "git log | head x.txt", "git log | grep a b", "git log $(touch x)", "git log `touch x`", `git log "$(touch x)"`, "git log $X", "git log &", "git log || git push",
 			"(git log)", "git log <(ls)", "git log *.go", "git log {a,b}", "git -c core.pager=x log", "git --exec-path=x log", "GIT_PAGER=x git log", "/x/git log", "git", "git -C", "git log 'x",
