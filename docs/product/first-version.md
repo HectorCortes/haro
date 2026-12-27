@@ -2,9 +2,7 @@
 
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
-> Updated on 2026-12-27, not released yet: commands can be approved during a run, and a refused action that the agent did without does not fail the step.
-> Updated on 2026-12-27: what each execution used can be consulted, and each agent step has a scratch folder.
-> Updated on 2026-12-27: a workflow can repeat steps for each item of a list.
+> Updated on 2026-12-27 for v0.2.0: commands can be approved during a run, or all allowed except the forbidden ones; a refused action that the agent did without does not fail the step; what each execution used can be consulted; each agent step has a scratch folder; and a workflow can repeat steps for each item of a list.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise

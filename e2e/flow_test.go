@@ -362,6 +362,26 @@ func TestCommandsWorkFromInsideTheWorktree(t *testing.T) {
 	want(t, "same project", get(p.ok("status", id), "execution_id"), id)
 }
 
+// A command closes itself: until its work is committed it is still running.
+func TestWaitForACommandToClose(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: build, type: command, run: "echo built > built.txt"}
+`)
+	p.write(".gitattributes", "built.txt filter=slow\n")
+	p.git("config", "filter.slow.clean", "sleep 1; cat")
+	p.commit("slow")
+	id, wt, branch := p.start()
+	p.ok("step", "run", id, "build", "--detach")
+	waitFor(t, "the command to end", func() bool { return isThere(wt + "/built.txt") })
+	time.Sleep(300 * time.Millisecond)
+	want(t, "status", get(p.ok("status", id), "steps.0.status"), "running")
+	w := p.ok("step", "wait", id, "build", "--timeout", "20")
+	want(t, "waited", get(w, "finished")+" "+get(w, "status"), "true completed")
+	want(t, "committed", p.git("show", branch+":built.txt"), "built")
+}
+
 func TestDetachWaitAndCancel(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)

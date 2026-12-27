@@ -319,6 +319,12 @@ func (s *session) openStep() *store.Step {
 	return &s.steps[i]
 }
 
+// closesItself reports whether a step waits to be closed by the process that ran it.
+func (s *session) closesItself(st *store.Step) bool {
+	def := s.flow.Step(st.ID)
+	return st.Status == awaitingClose && def != nil && def.Type == workflow.Command
+}
+
 func (s *session) status() string {
 	if s.exec.Cancelled {
 		return cancelled
@@ -468,13 +474,15 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if open := s.openStep(); open != nil && open.Status == running {
+	if open := s.openStep(); open != nil && (open.Status == running || s.closesItself(open)) {
 		// If the lock is free the process died: settle it before reporting.
 		if locked, err := e.tryOpen(ctx, id); err == nil {
 			defer locked.close()
 			s = locked
 		} else if !isCode(err, "execution_busy") {
 			return nil, err
+		} else {
+			open.Status = running // a command is being closed: nobody has to do it
 		}
 	}
 	return s.view(ctx)
