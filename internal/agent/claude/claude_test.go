@@ -39,13 +39,15 @@ func TestUsage(t *testing.T) {
 		lines []string
 		want  string
 	}{
-		"several models":        {[]string{answer, two}, "cost=0.75 partial=false a 0.25 map[input:5]; b 0.5 map[cache_read:3 cache_write:4 input:1 output:2]; "},
-		"no result":             {[]string{answer}, "cost=? partial=true unknown"},
-		"work after the result": {[]string{two, answer, `{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"costUSD":1}}}`, answer}, "cost=1 partial=true a 1 map[]; "},
-		"the last result":       {[]string{two, `{"type":"result","total_cost_usd":1}`}, "cost=1 partial=false unknown"},
-		"nothing used":          {[]string{`{"type":"result","is_error":true,"total_cost_usd":0,"modelUsage":{}}`}, "cost=0 partial=false "},
-		"not reported":          {[]string{`{"type":"result","result":"ok"}`}, "cost=? partial=false unknown"},
-		"another shape":         {[]string{`{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"inputTokens":"5"}}}`}, "cost=1 partial=false unknown"},
+		"several models":          {[]string{answer, two}, "cost=0.75 partial=false a 0.25 map[input:5]; b 0.5 map[cache_read:3 cache_write:4 input:1 output:2]; "},
+		"no result":               {[]string{answer}, "cost=? partial=true unknown"},
+		"stopped before a result": {[]string{message("m1", "a", 5), message("m1", "a", 5), message("m2", "a", 7), message("m3", "b", 1)}, "cost=? partial=true a ? map[cache_read:4 cache_write:6 input:12]; b ? map[cache_read:2 cache_write:3 input:1]; "},
+		"a result prevails":       {[]string{message("m1", "a", 5), two}, "cost=0.75 partial=false a 0.25 map[input:5]; b 0.5 map[cache_read:3 cache_write:4 input:1 output:2]; "},
+		"work after the result":   {[]string{two, answer, `{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"costUSD":1}}}`, answer}, "cost=1 partial=true a 1 map[]; "},
+		"the last result":         {[]string{two, `{"type":"result","total_cost_usd":1}`}, "cost=1 partial=false unknown"},
+		"nothing used":            {[]string{`{"type":"result","is_error":true,"total_cost_usd":0,"modelUsage":{}}`}, "cost=0 partial=false "},
+		"not reported":            {[]string{`{"type":"result","result":"ok"}`}, "cost=? partial=false unknown"},
+		"another shape":           {[]string{`{"type":"result","total_cost_usd":1,"modelUsage":{"a":{"inputTokens":"5"}}}`}, "cost=1 partial=false unknown"},
 	} {
 		p := Adapter{}.NewParser()
 		for _, l := range c.lines {
@@ -63,6 +65,12 @@ func TestUsage(t *testing.T) {
 			t.Errorf("%s: want %q, got %q", name, c.want, got)
 		}
 	}
+}
+
+// message is an answer of the model. It is printed before it ends, so what it
+// says about the output is not final.
+func message(id, model string, input int) string {
+	return fmt.Sprintf(`{"type":"assistant","message":{"id":%q,"model":%q,"usage":{"input_tokens":%d,"output_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}`, id, model, input)
 }
 
 func money(v *float64) string {

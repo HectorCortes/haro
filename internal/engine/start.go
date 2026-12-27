@@ -275,7 +275,7 @@ func (s *session) shell(ctx context.Context, line string, timeout time.Duration)
 	cmd := process.Shell(line)
 	tag := s.tag("setup", 0)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(gitrepo.CleanEnv(), "PWD="+s.wt.Dir, tag), out, out
-	err := process.Run(ctx, cmd, tag)
+	err := process.Run(ctx, cmd, tag, false)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

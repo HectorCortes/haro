@@ -512,7 +512,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	// Some CLIs trust PWD over the directory they run in; an inherited value
 	// would send their work to the user's checkout.
 	cmd.Dir, cmd.Env = s.wt.Dir, append(env, "PWD="+s.wt.Dir)
-	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number))
+	_, ask := s.agents[c.Harness].(agent.Stopper)
+	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number), ask)
 
 	var res agent.Result
 	if parser != nil {
@@ -526,10 +527,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	cause := context.Cause(ctx)
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
-		a.Usage = &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || cause != nil && !res.Finished, Models: res.Usage}
-		if res.CostUSD != nil {
-			a.CostUSD = *res.CostUSD
-		}
+		used(a, res, cause != nil && !res.Finished)
 	}
 	actions, places, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
@@ -580,7 +578,7 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 	var out, diagnostics bytes.Buffer
 	cmd := exec.Command(s.binary(harness), args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(env, "PWD="+s.wt.Dir), &out, &diagnostics
-	err := process.Run(ctx, cmd, tag)
+	err := process.Run(ctx, cmd, tag, false)
 	if err != nil {
 		err = errors.New(strings.TrimSpace(err.Error() + " " + lastLine(diagnostics.String())))
 	}

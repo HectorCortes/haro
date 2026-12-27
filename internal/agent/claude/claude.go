@@ -220,12 +220,19 @@ func rulePath(dir string) string {
 	return "/" + dir
 }
 
+// AskToStop implements agent.Stopper.
+func (Adapter) AskToStop() {}
+
 func (Adapter) NewParser() agent.Parser { return &parser{} }
 
 type parser struct {
 	res   agent.Result
 	calls map[string]call // file tools and commands used, by their identifier
 	rules []call          // the ones a rule denied
+	// answers has what each answer used, by its identifier, until a result
+	// says the total.
+	answers map[string]agent.Usage
+	ended   bool
 }
 
 type call struct {
@@ -261,10 +268,12 @@ func (p *parser) Line(line []byte) {
 	}
 	if ev.Type == "assistant" {
 		p.res.UsagePartial = true // until a result includes it
+		p.answer(ev.Message)
 	}
 	if ev.Type != "result" {
 		return
 	}
+	p.ended = true
 	p.res.Text, p.res.CostUSD, p.res.Usage, p.res.UsagePartial = ev.Result, ev.Cost, usage(ev.Usage), false
 	for i, d := range append(ev.Denials, p.rules...) {
 		denial := describe(d.Tool, d.Input)
@@ -381,7 +390,46 @@ func (p *parser) Diagnostic([]byte) {}
 
 func (p *parser) Blocked() string { return "" }
 
-func (p *parser) Result() agent.Result { return p.res }
+// answer keeps what an answer used. Each part of it repeats the same figures.
+// The output is left out: they are printed before it ends.
+func (p *parser) answer(message json.RawMessage) {
+	var m struct {
+		ID    string `json:"id"`
+		Model string `json:"model"`
+		Usage struct {
+			Input      *int64 `json:"input_tokens"`
+			CacheRead  *int64 `json:"cache_read_input_tokens"`
+			CacheWrite *int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(message, &m) != nil || m.ID == "" || m.Model == "" || m.Model == "<synthetic>" {
+		return
+	}
+	tokens := agent.Reported(map[string]*int64{agent.InputTokens: m.Usage.Input, agent.CacheReadTokens: m.Usage.CacheRead, agent.CacheWriteTokens: m.Usage.CacheWrite})
+	if tokens == nil {
+		return
+	}
+	if p.answers == nil {
+		p.answers = map[string]agent.Usage{}
+	}
+	p.answers[m.ID] = agent.Usage{Model: m.Model, Tokens: tokens}
+}
+
+func (p *parser) Result() agent.Result {
+	if p.ended || len(p.answers) == 0 {
+		return p.res
+	}
+	// It was killed: this is less than what it used.
+	models := map[string]agent.Tokens{}
+	for _, u := range p.answers {
+		models[u.Model] = models[u.Model].Plus(u.Tokens)
+	}
+	res := p.res
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		res.Usage = append(res.Usage, agent.Usage{Model: name, Tokens: models[name]})
+	}
+	return res
+}
 
 // pathKeys are the inputs of Claude Code's tools that name a file or folder.
 var pathKeys = []string{"file_path", "notebook_path", "path"}

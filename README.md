@@ -138,6 +138,7 @@ The answer to the command that ends a step then has a `usage` field, with that s
 
 - The cost is the one the agent CLI reports. With a subscription it may not be what you pay.
 - A figure that is absent was not reported, which is not the same as `0`. `incomplete` counts the attempts whose figure is unknown or may be larger, for example because they were stopped halfway: the figure shown is then a minimum. Executions from v0.1.0 have no tokens.
+- When a step is cancelled, reaches its time limit or you interrupt Haro, Claude Code has up to 3 seconds to say what it used, and then it is stopped; on Windows it is stopped at once. The answer that was under way may not be in the figure. If Haro itself is killed, or the computer goes off, Haro counts what the agent CLI had printed: with OpenCode, the cost and tokens of each finished turn; with Claude Code, only the tokens it read, because it says the cost at the end.
 - `duration_seconds` adds the time that each attempt ran. It is not the time elapsed: it leaves out waiting for you, and steps that run at the same time would each count. Models that take part in the same attempt each have its whole time, so do not add them.
 - `input` does not include the tokens read from or written to the cache. `reasoning` appears only when the CLI reports it apart from `output`.
 - OpenCode does not say which model answered, so its entries have the one you asked for (`requested_model`). What its subagents use may not be in the figures, so attempts that start one are marked as incomplete.
