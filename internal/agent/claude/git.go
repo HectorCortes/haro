@@ -221,7 +221,7 @@ func (p policy) forbidden(cwd, command string) string {
 		case "git":
 			sub, args, dir, _ := gitCall(words[1:], cwd)
 			texts = append(texts, strings.Join(append([]string{"git", sub}, args...), " "))
-			if gitLimited && sub != "" && !slices.Contains(p.Git, sub) && !(p.Any && p.scratch(dir)) {
+			if gitLimited && sub != "" && !slices.Contains(p.Git, sub) && (!p.Any || !p.scratch(dir)) {
 				return "The project does not allow git " + sub + " without the user's approval."
 			}
 		}
