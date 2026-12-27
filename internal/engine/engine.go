@@ -262,6 +262,11 @@ func (s *session) settleInterrupted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		for i := range attempts {
+			if attempts[i].Status == running {
+				s.recoverUsage(&attempts[i])
+			}
+		}
 		err = s.st.Update(ctx, func(tx *store.Tx) {
 			for _, a := range attempts {
 				if a.Status == running {

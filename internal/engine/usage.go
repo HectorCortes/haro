@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -173,6 +176,37 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 		models = []ModelUsage{{Harness: a.Harness, RequestedModel: a.Model, UsageView: v}}
 	}
 	return v, models
+}
+
+// used records what a CLI said that an attempt used.
+func used(a *store.Attempt, res agent.Result, stopped bool) {
+	a.Usage = &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || stopped, Models: res.Usage}
+	if res.CostUSD != nil {
+		a.CostUSD = *res.CostUSD
+	}
+}
+
+// recoverUsage reads what the CLI printed in an attempt whose end nobody
+// recorded. Without it, the usage stays unknown.
+func (s *session) recoverUsage(a *store.Attempt) {
+	adapter := s.agents[a.Harness]
+	if adapter == nil {
+		return
+	}
+	log, err := os.Open(filepath.Join(s.evidenceDir(a.Step, a.Number), "stdout.log"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = log.Close() }()
+	parser := adapter.NewParser()
+	reader := &lines{each: parser.Line}
+	_, _ = io.Copy(reader, log)
+	reader.flush()
+	res := parser.Result()
+	if len(res.Models) > 0 {
+		a.ModelsUsed = res.Models
+	}
+	used(a, res, true)
 }
 
 // requiredTokens are the kinds without which the tokens of an attempt are

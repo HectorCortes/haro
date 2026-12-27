@@ -188,6 +188,10 @@ type Inspector interface {
 	CheckRules(Invocation) error
 }
 
+// Stopper is an adapter whose CLI has to be asked to stop, because only then
+// it says what it used.
+type Stopper interface{ AskToStop() }
+
 // Hooker is an adapter whose CLI asks Haro for permissions, with
 // "haro hook <harness> <arg>" and the request on standard input.
 type Hooker interface {

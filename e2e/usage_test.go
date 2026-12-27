@@ -5,6 +5,7 @@ package e2e
 import (
 	"database/sql"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,6 +160,81 @@ func TestUsageAfterACrashDoesNotCountTheWait(t *testing.T) {
 	want(t, "both attempts", get(v, "total.attempts")+" "+get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), "2 0.5 "+claudeTokens+" map[cost:1 duration:1 tokens:1]")
 	if d := seconds(t, v, "total."); d > 3 {
 		t.Fatalf("the wait was counted: %v", d)
+	}
+}
+
+// Claude Code only says what it used at the end, also if it is asked to stop.
+func TestUsageOfAStoppedAgent(t *testing.T) {
+	t.Parallel()
+	const report = `trap 'echo "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true$USED}"; exit 0' INT; `
+	for name, c := range map[string]struct{ script, cost, tokens string }{
+		"reports":       {report + `echo half > half.txt; sleep 60 & wait`, "0.5", claudeTokens},
+		"does not stop": {`trap '' INT; echo half > half.txt; sleep 60`, "", ""},
+	} {
+		for _, how := range []string{"cancel", "timeout", "signal"} {
+			t.Run(name+" after a "+how, func(t *testing.T) {
+				t.Parallel()
+				limit := "60"
+				if how == "timeout" {
+					limit = "2"
+				}
+				p := newProject(t, `version: 1
+steps:
+  - {id: design, type: agent, agents: [{harness: claude}], instructions: steps/design.md, timeout_seconds: `+limit+`}
+`)
+				p.agent("design", c.script)
+				id, wt, _ := p.start()
+				cmd := p.cmd("step", "run", id, "design")
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "partial work", func() bool { return isThere(wt + "/half.txt") })
+				began := time.Now()
+				reason := how
+				switch how {
+				case "cancel":
+					p.ok("step", "cancel", id, "design")
+					reason = "cancelled"
+				case "signal":
+					_ = cmd.Process.Signal(os.Interrupt)
+					reason = "interrupted"
+				}
+				_ = cmd.Wait()
+				if d := time.Since(began); d > 10*time.Second {
+					t.Fatalf("it took %s to stop", d)
+				}
+				v := p.ok("usage", id)
+				want(t, "usage", get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), c.cost+" "+c.tokens+" "+allUnknown)
+				want(t, "reason", get(p.ok("step", "output", id, "design"), "attempts.0.reason"), reason)
+			})
+		}
+	}
+}
+
+// What the CLI had printed is not lost if Haro dies.
+func TestUsageAfterACrash(t *testing.T) {
+	t.Parallel()
+	const answer = `echo '{"type":"assistant","message":{"id":"m1","model":"claude-exact-1","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}'`
+	for _, c := range []struct{ harness, script, cost, tokens string }{
+		{"claude", answer, "", "map[cache_read:2 cache_write:3 input:10]"},
+		{"opencode", oneTurn, "0.04", "map[cache_read:100 cache_write:0 input:1 output:10 reasoning:0]"},
+	} {
+		t.Run(c.harness, func(t *testing.T) {
+			t.Parallel()
+			p := newFlow(t)
+			p.agent("design", c.script+"; echo half > half.txt; sleep 60")
+			id, wt, _ := p.start()
+			cmd := p.cmd("step", "run", id, "design", "--harness", c.harness)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "partial work", func() bool { return isThere(wt + "/half.txt") })
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			v := p.ok("usage", id)
+			want(t, "usage", get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), c.cost+" "+c.tokens+" map[cost:1 duration:1 tokens:1]")
+			want(t, "again", dump(p.ok("usage", id)), dump(v))
+		})
 	}
 }
 

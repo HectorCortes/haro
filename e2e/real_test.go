@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func realAgents() (claude, opencode string) {
@@ -39,6 +40,33 @@ func TestReal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			realFlow(t, a)
+		})
+	}
+}
+
+// TestRealCancellation checks that a cancelled agent still says what it cost.
+func TestRealCancellation(t *testing.T) {
+	if os.Getenv("HARO_REAL") != "1" {
+		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
+	}
+	claude, opencode := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
+`)
+			id, wt, _ := p.start("--task", "Create one.txt containing: one. When it exists, and not before, create in another turn story.txt with a story of 3000 words.")
+			p.ok("step", "run", id, "implement", "--detach")
+			waitFor(t, "the first file", func() bool { return isThere(wt + "/one.txt") })
+			time.Sleep(3 * time.Second) // the turn that made it ends
+			p.ok("step", "cancel", id, "implement")
+			v := p.ok("usage", id)
+			t.Logf("used: %s", get(v, "total"))
+			if number(t, v, "total.cost_usd") <= 0 {
+				t.Fatal("the cost is missing")
+			}
 		})
 	}
 }
@@ -76,6 +104,7 @@ steps:
 	}
 	_ = cmd.Wait()
 	want(t, "ready", get(p.ok("resume", id), "ready"), "[implement]")
+	t.Logf("used before the interruption: %s", get(p.ok("usage", id), "total"))
 	p.step("awaiting_close", id, "implement")
 	p.ok("step", "complete", id, "implement")
 	want(t, "closed work ran once", p.git("show", branch+":one.txt"), "one")
