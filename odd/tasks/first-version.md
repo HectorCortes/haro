@@ -114,7 +114,14 @@ The product definition is the specification. References below use its section na
   | GPT-6 Luna, 2 runs | 1, and one without a result | 4.5 min | not reported |
   | DeepSeek V4 Pro, 1 run | no result: asked for access to `/tmp` | 3.1 min | 0.12 |
   | MiMo 2.6 Flash (free), 1 run | no result in 25 min | 25 min | 0 |
+  | Muse Ember 1.1 (free), 2 runs | 6, 6 | 3.4 and 6.2 min | 0 |
+  | DeepSeek V4.1 Flash (free), 1 run | 4 | 4.8 min | 0 |
+  | Hy4 Flash (free), 1 run | 3 | 6.7 min | 0 |
+  | Big Pickle (free), 1 run | 3 | 7.7 min | 0 |
+  | Nemotron 3.5 Super (free), 1 run | 0, and it approved the change | 3.9 min | 0 |
+  | Iceman (free), 1 run | no result: asked for access to `/tmp` | 5.6 min | 0 |
 
   With a design that spelled out the requirements, DeepSeek Flash, Haiku and Sonnet found all six, so that round does not tell them apart. One change, few runs, judged by the orchestrator. GLM, Kimi, Qwen and MiniMax were not measured: the account's key had expired.
+- The free models were measured later the same day, and Muse Ember 1.1 goes first in `verify`: it found as much as the best ones, and the user asked for the cheapest among equals. Its free quota ran out in the third and fourth runs; Haro then used DeepSeek Flash by itself, which found 5 in one and asked for access to `/tmp` in the other. These two runs are not in the row of DeepSeek. OpenCode can withdraw a free model at any time, and its provider may keep what it receives; this repository is public.
 - Before, five of six DeepSeek Flash runs ended without a result, stopped by a permission, mostly for creating test repositories. `verify.md` now says what the agent can do with git; with it, four of four finished. The design was also changed between both rounds. Haiku was marked as failed in all three runs, after writing its result, for joining an unlisted command to an allowed one.
 - Risk: none.
