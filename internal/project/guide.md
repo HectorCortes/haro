@@ -29,6 +29,8 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
   - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
   - `invalid_result`: the agent did not leave a valid result. Run the step again.
 
+If an answer has `usage`, the user wants to know what the work uses: tell them the cost, tokens and time of the step, and the total of the execution. Say "at least" for a figure that `incomplete` lists, and "not reported" for one that is absent.
+
 If a run answers `unclosed_changes`, another unfinished step left uncommitted files. Look at them in the worktree: if they belong in the result, repeat with `--accept-changes`.
 
 If the execution ends with a warning that the worktree was kept, tell the user what it still holds.
@@ -50,5 +52,8 @@ For long texts use `--task-file`, `--feedback-file` or `-` to read standard inpu
     haro status <execution>
     haro step output <execution> <step>
     haro report <execution>
+    haro usage <execution>
+
+`haro usage` has the cost, tokens and time per step and per model, at any moment.
 
 The result is in the execution's branch. Haro never merges or pushes: that is the user's decision.

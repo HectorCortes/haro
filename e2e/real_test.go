@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -153,4 +155,22 @@ steps:
 	want(t, "changes", get(r, "changes"), "[map[path:greet.sh status:added]]")
 	want(t, "git agrees", p.git("diff", "--name-only", "main", branch), "greet.sh")
 	t.Logf("total cost: %s", get(r, "cost_usd"))
+
+	u := p.ok("usage", id)
+	t.Logf("usage: %s", dump(u["total"]))
+	for _, s := range u["steps"].([]any) {
+		if get(s, "type") != "agent" {
+			continue
+		}
+		if number(t, s, "tokens.output") == 0 {
+			t.Errorf("no tokens reported: %s", dump(s))
+		}
+		sum := 0.0
+		for i := range s.(obj)["models"].([]any) {
+			sum += number(t, s, fmt.Sprintf("models.%d.cost_usd", i))
+		}
+		if math.Abs(sum-number(t, s, "cost_usd")) > 1e-6 {
+			t.Errorf("the models do not add up to the cost: %s", dump(s))
+		}
+	}
 }

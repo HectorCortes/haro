@@ -65,6 +65,7 @@ type StepResult struct {
 	Commit         string           `json:"commit,omitempty"`
 	NotInBranch    []string         `json:"not_in_branch,omitempty"`
 	State          *StatusView      `json:"execution"`
+	Usage          *UsageSummary    `json:"usage,omitempty"`
 }
 
 // RunStep runs one attempt of a step, or several when an agent fails and the
@@ -160,7 +161,11 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 			}
 		}
 	}
-	return s.result(ctx, st, res)
+	if res, err = s.result(ctx, st, res); err != nil {
+		return nil, err
+	}
+	res.Usage, err = s.stepUsage(context.WithoutCancel(ctx), res.State, step)
+	return res, err
 }
 
 // carriedChanges returns the uncommitted changes that step did not make, which
@@ -444,14 +449,22 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		reader.flush() // the last line may not end in a newline
 		diagnostics.flush()
 		res = parser.Result()
-		a.Output, a.SessionID, a.Denials, a.CostUSD, a.ModelsUsed = res.Text, res.SessionID, res.Denials, res.CostUSD, res.Models
+		a.Output, a.SessionID, a.Denials, a.ModelsUsed = res.Text, res.SessionID, res.Denials, res.Models
 	} else {
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	}
+	cause := context.Cause(ctx)
+	if parser != nil {
+		// A CLI stopped before it finished was probably using more.
+		a.Usage = &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || cause != nil && !res.Finished, Models: res.Usage}
+		if res.CostUSD != nil {
+			a.CostUSD = *res.CostUSD
+		}
 	}
 	actions, places, stopped := s.denied(c.Harness, res, access)
 	var exit *exec.ExitError
 	var blocked blockedError
-	switch cause := context.Cause(ctx); {
+	switch {
 	case errors.Is(cause, errCancelled):
 		a.Status, a.Reason = cancelled, cancelled
 	case errors.As(cause, &blocked):
@@ -512,11 +525,12 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 
 // WaitView is the state of a step after waiting for it.
 type WaitView struct {
-	Step     string       `json:"step"`
-	Status   string       `json:"status"`
-	Finished bool         `json:"finished"`
-	Attempt  *AttemptView `json:"last_attempt,omitempty"`
-	State    *StatusView  `json:"execution"`
+	Step     string        `json:"step"`
+	Status   string        `json:"status"`
+	Finished bool          `json:"finished"`
+	Attempt  *AttemptView  `json:"last_attempt,omitempty"`
+	State    *StatusView   `json:"execution"`
+	Usage    *UsageSummary `json:"usage,omitempty"`
 }
 
 // WaitStep waits until a step stops running, or until the timeout.
@@ -535,6 +549,9 @@ func (e *Engine) WaitStep(ctx context.Context, id, step string, timeout time.Dur
 			attempts, err := e.StepOutput(ctx, id, step)
 			if len(attempts) > 0 {
 				v.Attempt = &attempts[len(attempts)-1]
+			}
+			if err == nil && finished {
+				v.Usage, err = e.stepUsage(ctx, state, step)
 			}
 			return v, err
 		}

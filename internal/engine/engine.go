@@ -251,6 +251,9 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 
 func (s *session) close() { s.lock.Release() }
 
+// processDied is the message of an attempt whose end nobody recorded.
+const processDied = "the process running this attempt ended unexpectedly"
+
 // settleInterrupted records as interrupted the attempts left running. The
 // lock is held, so their process no longer exists.
 func (s *session) settleInterrupted(ctx context.Context) error {
@@ -268,7 +271,7 @@ func (s *session) settleInterrupted(ctx context.Context) error {
 			for _, a := range attempts {
 				if a.Status == running {
 					a.Status, a.Reason = interrupted, interrupted
-					a.Message = "the process running this attempt ended unexpectedly"
+					a.Message = processDied
 					tx.FinishAttempt(s.exec.ID, &a)
 				}
 			}
@@ -637,12 +640,31 @@ func (e *Engine) stop(ctx context.Context, id string) (*session, error) {
 	}
 }
 
+// CancelView is the state of an execution after a cancellation.
+type CancelView struct {
+	*StatusView
+	Usage *UsageSummary `json:"usage,omitempty"`
+}
+
+// ran returns the steps that were running in an earlier state, or that started
+// an attempt since then.
+func (s *session) ran(before []store.Step) []string {
+	var list []string
+	for i, st := range before {
+		if st.Status == running || s.steps[i].Attempt > st.Attempt {
+			list = append(list, st.ID)
+		}
+	}
+	return list
+}
+
 // CancelStep stops a running step. Its work stays in the worktree.
-func (e *Engine) CancelStep(ctx context.Context, id, step string) (*StatusView, error) {
+func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, error) {
 	s, err := e.load(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	before := s.steps
 	st, _, err := s.step(step)
 	if err != nil {
 		return nil, err
@@ -669,13 +691,21 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*StatusView, 
 		return nil, err
 	}
 	defer s.close()
-	return s.view(ctx)
+	v := &CancelView{}
+	if v.StatusView, err = s.view(ctx); err == nil && slices.Contains(s.ran(before), step) {
+		v.Usage, err = s.stepUsage(ctx, v.StatusView, step)
+	}
+	return v, err
 }
 
 // Cancel stops an execution. Nothing is discarded and it can be resumed.
-func (e *Engine) Cancel(ctx context.Context, id string) (*StatusView, error) {
-	s, err := e.stop(ctx, id)
+func (e *Engine) Cancel(ctx context.Context, id string) (*CancelView, error) {
+	s, err := e.load(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	before := s.steps
+	if s, err = e.stop(ctx, id); err != nil {
 		return nil, err
 	}
 	defer s.close()
@@ -689,7 +719,11 @@ func (e *Engine) Cancel(ctx context.Context, id string) (*StatusView, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return s.view(ctx)
+	v := &CancelView{}
+	if v.StatusView, err = s.view(ctx); err == nil {
+		v.Usage, err = s.stepsUsage(ctx, v.StatusView, s.ran(before)...)
+	}
+	return v, err
 }
 
 // Resume makes an execution ready to continue after an interruption or a

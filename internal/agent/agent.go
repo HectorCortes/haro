@@ -73,11 +73,63 @@ type Result struct {
 	// mode is "" when the tool is not one that Access can allow.
 	DeniedFiles map[string]Access
 	// ByRule has the denials caused by a rule of the user or the project.
-	ByRule  map[string]bool
-	CostUSD float64
+	ByRule map[string]bool
+	// CostUSD is nil when the CLI does not report it.
+	CostUSD *float64
 	// Models lists the models that answered, in order of appearance. It is
 	// empty when the CLI does not say.
 	Models []string
+	// Usage has what each model used. It is nil when the CLI does not say, and
+	// empty when it says that nothing was used.
+	Usage []Usage
+	// UsagePartial is true when the CLI may have used more than it reported.
+	UsagePartial bool
+}
+
+// Usage is what one model used.
+type Usage struct {
+	// Model is "" when the CLI does not say which one answered.
+	Model   string   `json:"model,omitempty"`
+	CostUSD *float64 `json:"cost_usd,omitempty"`
+	Tokens  Tokens   `json:"tokens,omitempty"`
+}
+
+// Kinds of tokens. The input does not include the cached ones.
+const (
+	InputTokens      = "input"
+	OutputTokens     = "output"
+	CacheReadTokens  = "cache_read"
+	CacheWriteTokens = "cache_write"
+	// ReasoningTokens are the ones reported apart from the output.
+	ReasoningTokens = "reasoning"
+)
+
+// Tokens counts tokens by kind. A kind that was not reported has no entry.
+type Tokens map[string]int64
+
+// Reported returns the counts that are not nil.
+func Reported(counts map[string]*int64) Tokens {
+	var t Tokens
+	for kind, n := range counts {
+		if n != nil {
+			t = t.Plus(Tokens{kind: *n})
+		}
+	}
+	return t
+}
+
+// Plus returns the sum of both, kind by kind.
+func (t Tokens) Plus(other Tokens) Tokens {
+	if len(t)+len(other) == 0 {
+		return nil
+	}
+	sum := Tokens{}
+	for _, counts := range []Tokens{t, other} {
+		for kind, n := range counts {
+			sum[kind] += n
+		}
+	}
+	return sum
 }
 
 // Parser reads the CLI's output line by line.

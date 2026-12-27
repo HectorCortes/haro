@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,8 +100,13 @@ func scriptedModel(t *testing.T) string {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		send := func(delta obj, finish any) {
-			data, _ := json.Marshal(obj{"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m",
-				"choices": []any{obj{"index": 0, "delta": delta, "finish_reason": finish}}})
+			chunk := obj{"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m",
+				"choices": []any{obj{"index": 0, "delta": delta, "finish_reason": finish}}}
+			if finish != nil {
+				chunk["usage"] = obj{"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+					"prompt_tokens_details": obj{"cached_tokens": 400}, "completion_tokens_details": obj{"reasoning_tokens": 30}}
+			}
+			data, _ := json.Marshal(chunk)
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		calls := plan(prompt)
@@ -140,7 +146,8 @@ func TestOpenCodeWithLocalModel(t *testing.T) {
 	env := func(extra obj) []string {
 		cfg := obj{"provider": obj{"local": obj{"npm": "@ai-sdk/openai-compatible", "name": "local",
 			"options": obj{"baseURL": url, "apiKey": "none"},
-			"models":  obj{"m": obj{"name": "m", "tool_call": true, "limit": obj{"context": 100000, "output": 10000}}}}}}
+			"models": obj{"m": obj{"name": "m", "tool_call": true, "limit": obj{"context": 100000, "output": 10000},
+				"cost": obj{"input": 1, "output": 10, "cache_read": 0.1}}}}}} // for each million tokens
 		for k, v := range extra {
 			cfg[k] = v
 		}
@@ -228,6 +235,27 @@ steps:
 			want(t, "reason, from "+printed(t, v), get(v, "reason"), "access_needed")
 			if isThere(p.dir+"/new.txt") || strings.Contains(printed(t, v), "USER-CONTENT") {
 				t.Fatal("the agent reached the checkout")
+			}
+		})
+	}
+	// The step takes three turns: the work, its result and the answer. Haro
+	// assumes that the turns of a subagent are not among the ones printed.
+	for name, c := range map[string]struct{ script, incomplete string }{
+		"usage":               {`SCRIPT [{"tool":"write","args":{"filePath":"w.txt","content":"x"}}]`, ""},
+		"usage of a subagent": {delegated, allUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+			id, _, _ := p.start()
+			v := p.step("awaiting_close", id, "implement", "--feedback", c.script)
+			u := p.ok("usage", id)
+			want(t, "tokens, from "+printed(t, v), get(u, "total.tokens"), "map[cache_read:1200 cache_write:0 input:1800 output:210 reasoning:90]")
+			want(t, "incomplete", get(u, "total.incomplete"), c.incomplete)
+			if cost := number(t, u, "total.cost_usd"); math.Abs(cost-0.00492) > 1e-9 {
+				t.Fatalf("cost %v", cost)
 			}
 		})
 	}

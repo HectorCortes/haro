@@ -49,6 +49,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro cancel <execution>
   haro resume <execution>
   haro report <execution>
+  haro usage <execution>                       cost, tokens and time, per step and per model
   haro version
 `
 
@@ -294,6 +295,9 @@ func (a *App) commands(all []string) []command {
 		}},
 		{name: "report", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.Report(ctx, p[0])
+		}},
+		{name: "usage", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Usage(ctx, p[0])
 		}},
 	}
 }

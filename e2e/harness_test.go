@@ -32,7 +32,8 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or RESULT.
+// may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or
+// RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
 const fakePrelude = `#!/bin/sh
 n=$(ls "$FAKE/calls" | wc -l)
 call="$FAKE/calls/$(printf %02d "$n")-NAME-$HARO_STEP"
@@ -41,6 +42,9 @@ mv "$call.args.tmp" "$call.args"; mv "$call.prompt.tmp" "$FAKE/last-$HARO_STEP.p
 [ -r /proc/$$/environ ] && tr '\0' '\n' < /proc/$$/environ | grep '^PWD=' > "$FAKE/pwd-$HARO_STEP"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$FAKE/config-$HARO_STEP"
 TEXT=done
+USED=',"total_cost_usd":0.5,"usage":{"input_tokens":10},"modelUsage":{"claude-exact-1":{"inputTokens":10,"outputTokens":100,"cacheReadInputTokens":1000,"cacheCreationInputTokens":200,"costUSD":0.5}}'
+TURN=',"cost":0.1,"tokens":{"total":557,"input":2,"output":50,"reasoning":5,"cache":{"read":500,"write":0}}'
+LAST=',"cost":0.15,"tokens":{"total":643,"input":3,"output":30,"reasoning":10,"cache":{"read":600,"write":0}}'
 RESULT='{"outcome":"pass","summary":"done","findings":[]}'
 [ -f "$FAKE/$HARO_STEP.sh" ] && . "$FAKE/$HARO_STEP.sh"
 [ "$RESULT" = none ] || { mkdir -p .haro/artifacts; printf '%s' "$RESULT" > .haro/artifacts/result.json; }
@@ -56,7 +60,7 @@ D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DE
 [ -n "$DENY_READ" ] && [ -n "$DENY" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && [ -n "$DENY_WRITE" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Write","tool_input":{"file_path":"'"$DENY_WRITE"'"}}]'
 [ -n "$DENY_NOTEBOOK" ] && D='[{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"'"$DENY_NOTEBOOK"'"}}]'
-echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1","total_cost_usd":0.5,"permission_denials":'"$D"'}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1"'"$USED"',"permission_denials":'"$D"'}'
 echo '{"type":"system","subtype":"task_summary"}'
 `
 
@@ -66,11 +70,11 @@ if [ -n "$FAIL" ]; then echo '{"type":"error","sessionID":"o-1","error":{"name":
 if [ -n "$DENY_FILE" ]; then
   echo "! permission requested: external_directory (${DENY_FILE%/*}/*); auto-rejecting" >&2
   echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"read","state":{"status":"error","input":{"filePath":"'"$DENY_FILE"'"},"error":"The user rejected permission to use this specific tool call."}}}'
-  echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"}}'; exit 0
+  echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"'"$TURN"'}}'; exit 0
 fi
-echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"}}'
+echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"'"$TURN"'}}'
 echo '{"type":"text","sessionID":"o-1","part":{"text":"'"$TEXT"'"}}'
-echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop","cost":0.25}}'
+echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop"'"$LAST"'}}'
 `
 
 type obj = map[string]any

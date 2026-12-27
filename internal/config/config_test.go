@@ -3,9 +3,34 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestShowUsage(t *testing.T) {
+	for line, want := range map[string]string{
+		"":                  "false",
+		"show_usage: true":  "true",
+		"show_usage: false": "false",
+		"show_usage: often": "error",
+	} {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, ".haro"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".haro/config.yaml"), []byte("version: 1\n"+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := "error"
+		if c, err := Load(root); err == nil {
+			got = strconv.FormatBool(c.ShowUsage)
+		}
+		if got != want {
+			t.Errorf("%q: want %q, got %q", line, want, got)
+		}
+	}
+}
 
 func TestGit(t *testing.T) {
 	for value, want := range map[string]string{

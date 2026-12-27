@@ -1,0 +1,227 @@
+package engine
+
+import (
+	"context"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/store"
+)
+
+// UsageView is what some attempts used. A figure that nobody reported is
+// absent, which is not the same as 0.
+type UsageView struct {
+	Attempts int `json:"attempts"`
+	// Duration adds the time each attempt ran. It is not the time elapsed.
+	Duration *float64     `json:"duration_seconds,omitempty"`
+	CostUSD  *float64     `json:"cost_usd,omitempty"`
+	Tokens   agent.Tokens `json:"tokens,omitempty"`
+	// Incomplete is absent when every figure is whole.
+	Incomplete Incomplete `json:"incomplete,omitzero"`
+}
+
+// Incomplete counts, for each figure, the attempts in which it is unknown or
+// may be larger.
+type Incomplete struct {
+	Duration int `json:"duration,omitempty"`
+	Cost     int `json:"cost,omitempty"`
+	Tokens   int `json:"tokens,omitempty"`
+}
+
+// ModelUsage is what a model used. RequestedModel replaces Model when the CLI
+// does not say which one answered; without either, the CLI used its default.
+type ModelUsage struct {
+	Harness        string `json:"harness"`
+	Model          string `json:"model,omitempty"`
+	RequestedModel string `json:"requested_model,omitempty"`
+	UsageView
+}
+
+// StepUsage is what all the attempts of a step used.
+type StepUsage struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	UsageView
+	Models []ModelUsage `json:"models,omitempty"`
+}
+
+// ExecutionUsage is what an execution used, by step and by model.
+type ExecutionUsage struct {
+	ID     string       `json:"execution_id"`
+	Status string       `json:"status"`
+	Steps  []StepUsage  `json:"steps"`
+	Models []ModelUsage `json:"models"`
+	Total  UsageView    `json:"total"`
+}
+
+// UsageSummary is what the answer to a command that ends a step adds if the
+// project asks for it. Cancelling an execution has Steps instead of Step.
+type UsageSummary struct {
+	Step  *StepUsage  `json:"step,omitempty"`
+	Steps []StepUsage `json:"steps,omitempty"`
+	Total UsageView   `json:"total"`
+}
+
+func (u *UsageView) add(v UsageView) {
+	u.Attempts += v.Attempts
+	if u.Duration = plus(u.Duration, v.Duration); u.Duration != nil {
+		*u.Duration = math.Round(*u.Duration*1000) / 1000
+	}
+	u.CostUSD = plus(u.CostUSD, v.CostUSD)
+	u.Tokens = u.Tokens.Plus(v.Tokens)
+	u.Incomplete.Duration += v.Incomplete.Duration
+	u.Incomplete.Cost += v.Incomplete.Cost
+	u.Incomplete.Tokens += v.Incomplete.Tokens
+}
+
+// plus adds two figures that can be unknown. The result is always a new one.
+func plus(a, b *float64) *float64 {
+	if a == nil && b == nil {
+		return nil
+	}
+	var sum float64
+	for _, n := range []*float64{a, b} {
+		if n != nil {
+			sum += *n
+		}
+	}
+	return &sum
+}
+
+func addModel(list []ModelUsage, m ModelUsage) []ModelUsage {
+	i := slices.IndexFunc(list, func(o ModelUsage) bool {
+		return o.Harness == m.Harness && o.Model == m.Model && o.RequestedModel == m.RequestedModel
+	})
+	if i < 0 {
+		i = len(list)
+		list = append(list, ModelUsage{Harness: m.Harness, Model: m.Model, RequestedModel: m.RequestedModel})
+	}
+	list[i].add(m.UsageView)
+	return list
+}
+
+// attemptUsage returns what an attempt used, in total and by model.
+func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
+	v := UsageView{Attempts: 1}
+	if a.Status == interrupted && a.Message == processDied {
+		v.Incomplete.Duration = 1 // its end is when somebody noticed
+	} else {
+		end := time.Now()
+		if a.Status != running {
+			end, _ = time.Parse(time.RFC3339Nano, a.EndedAt)
+		}
+		start, _ := time.Parse(time.RFC3339Nano, a.StartedAt)
+		seconds := max(0, end.Sub(start).Seconds())
+		v.Duration = &seconds
+	}
+	if a.Harness == "" { // commands use nothing else
+		return v, nil
+	}
+	known := a.Usage
+	if known == nil {
+		// Earlier versions stored 0 for a cost that was not reported, and
+		// nothing else about an attempt that was stopped.
+		stopped := a.Status == running || a.Status == cancelled || a.Status == interrupted || a.Reason == "timeout"
+		known = &store.Usage{CostReported: a.CostUSD > 0, Partial: stopped}
+	}
+	whole := v // to share the attempt and its duration
+	if known.CostReported {
+		v.CostUSD = &a.CostUSD
+	}
+	if !known.CostReported || known.Partial {
+		v.Incomplete.Cost = 1
+	}
+	if known.Models == nil || known.Partial {
+		v.Incomplete.Tokens = 1
+	}
+	if known.Models != nil && len(known.Models) == 0 { // the CLI said that it used nothing
+		for _, kind := range requiredTokens {
+			v.Tokens = v.Tokens.Plus(agent.Tokens{kind: 0})
+		}
+	}
+	var models []ModelUsage
+	for _, m := range known.Models {
+		one := ModelUsage{Harness: a.Harness, Model: m.Model, UsageView: whole}
+		if m.Model == "" {
+			one.RequestedModel = a.Model
+		}
+		one.CostUSD, one.Tokens = m.CostUSD, m.Tokens
+		if m.CostUSD == nil || known.Partial {
+			one.Incomplete.Cost = 1
+		}
+		if known.Partial || slices.ContainsFunc(requiredTokens, func(kind string) bool { _, ok := m.Tokens[kind]; return !ok }) {
+			one.Incomplete.Tokens, v.Incomplete.Tokens = 1, 1
+		}
+		v.Tokens = v.Tokens.Plus(m.Tokens)
+		models = append(models, one)
+	}
+	if len(models) == 0 {
+		models = []ModelUsage{{Harness: a.Harness, RequestedModel: a.Model, UsageView: v}}
+	}
+	return v, models
+}
+
+// requiredTokens are the kinds without which the tokens of an attempt are
+// incomplete. Not every CLI reports the reasoning apart from the output.
+var requiredTokens = []string{agent.InputTokens, agent.OutputTokens, agent.CacheReadTokens, agent.CacheWriteTokens}
+
+// Usage returns what an execution has used so far. It counts every attempt,
+// however it ended and whatever happened to its step later.
+func (e *Engine) Usage(ctx context.Context, id string) (*ExecutionUsage, error) {
+	state, err := e.Status(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return e.usage(ctx, state)
+}
+
+func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage, error) {
+	u := &ExecutionUsage{ID: state.ID, Status: state.Status, Steps: []StepUsage{}, Models: []ModelUsage{}}
+	for _, st := range state.Steps {
+		attempts, err := e.st.Attempts(ctx, state.ID, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		step := StepUsage{ID: st.ID, Type: st.Type, Status: st.Status}
+		for _, a := range attempts {
+			v, models := attemptUsage(a)
+			step.add(v)
+			u.Total.add(v)
+			for _, m := range models {
+				step.Models = addModel(step.Models, m)
+				u.Models = addModel(u.Models, m)
+			}
+		}
+		u.Steps = append(u.Steps, step)
+	}
+	return u, nil
+}
+
+// stepsUsage returns the usage of some steps that stopped and of the execution
+// so far, or nil if there are none or the project does not ask for it.
+func (e *Engine) stepsUsage(ctx context.Context, state *StatusView, steps ...string) (*UsageSummary, error) {
+	if !e.cfg.ShowUsage || len(steps) == 0 {
+		return nil, nil
+	}
+	u, err := e.usage(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	stopped := slices.DeleteFunc(u.Steps, func(s StepUsage) bool { return s.Attempts == 0 || !slices.Contains(steps, s.ID) })
+	if len(stopped) == 0 {
+		return nil, nil
+	}
+	return &UsageSummary{Steps: stopped, Total: u.Total}, nil
+}
+
+// stepUsage is stepsUsage for one step.
+func (e *Engine) stepUsage(ctx context.Context, state *StatusView, step string) (*UsageSummary, error) {
+	u, err := e.stepsUsage(ctx, state, step)
+	if u != nil {
+		u.Step, u.Steps = &u.Steps[0], nil
+	}
+	return u, err
+}

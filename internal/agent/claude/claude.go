@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -206,7 +207,8 @@ func (p *parser) Line(line []byte) {
 		IsError   bool            `json:"is_error"`
 		Result    string          `json:"result"`
 		Errors    []string        `json:"errors"`
-		Cost      float64         `json:"total_cost_usd"`
+		Cost      *float64        `json:"total_cost_usd"`
+		Usage     json.RawMessage `json:"modelUsage"`
 		Message   json.RawMessage `json:"message"`
 		Parent    string          `json:"parent_tool_use_id"`
 		Denials   []call          `json:"permission_denials"`
@@ -223,10 +225,13 @@ func (p *parser) Line(line []byte) {
 	if ev.Type == "assistant" || ev.Type == "user" {
 		p.watch(ev.Message)
 	}
+	if ev.Type == "assistant" {
+		p.res.UsagePartial = true // until a result includes it
+	}
 	if ev.Type != "result" {
 		return
 	}
-	p.res.Text, p.res.CostUSD = ev.Result, ev.Cost
+	p.res.Text, p.res.CostUSD, p.res.Usage, p.res.UsagePartial = ev.Result, ev.Cost, usage(ev.Usage), false
 	for i, d := range append(ev.Denials, p.rules...) {
 		denial := describe(d.Tool, d.Input)
 		if i >= len(ev.Denials) {
@@ -261,6 +266,28 @@ func (p *parser) Line(line []byte) {
 		return
 	}
 	p.res.Finished = true
+}
+
+// usage reads what each model used. It is decoded apart from the rest of the
+// line, so that an unexpected shape only loses these figures.
+func usage(raw json.RawMessage) []agent.Usage {
+	var models map[string]struct {
+		Input      *int64   `json:"inputTokens"`
+		Output     *int64   `json:"outputTokens"`
+		CacheRead  *int64   `json:"cacheReadInputTokens"`
+		CacheWrite *int64   `json:"cacheCreationInputTokens"`
+		Cost       *float64 `json:"costUSD"`
+	}
+	if json.Unmarshal(raw, &models) != nil || models == nil {
+		return nil
+	}
+	list := []agent.Usage{}
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		m := models[name]
+		list = append(list, agent.Usage{Model: name, CostUSD: m.Cost, Tokens: agent.Reported(map[string]*int64{
+			agent.InputTokens: m.Input, agent.OutputTokens: m.Output, agent.CacheReadTokens: m.CacheRead, agent.CacheWriteTokens: m.CacheWrite})})
+	}
+	return list
 }
 
 // ruleDenied is what Claude Code answers when a rule denies a file. Some

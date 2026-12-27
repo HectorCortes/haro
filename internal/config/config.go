@@ -87,6 +87,8 @@ type Config struct {
 	Version   int                `yaml:"version"`
 	Harnesses map[string]Harness `yaml:"harnesses"`
 	Worktree  Worktree           `yaml:"worktree"`
+	// ShowUsage adds what a step used to the answer of the command that ends it.
+	ShowUsage bool `yaml:"show_usage"`
 }
 
 // Load reads and validates the configuration under root.
