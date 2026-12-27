@@ -4,7 +4,7 @@ Verify that the implementation does what the task and the design ask. Do not fix
 - Look for regressions: what else uses the code that changed, and with which settings.
 - Check that the tests would fail without the change.
 - Run the project's checks when you are allowed to.
-- You can read the repository with git, but not create repositories or change anything with it, not even in a temporary folder. To check behavior, use the project's tests or reason from the code. If something needs more than that, list it as not checked.
+- You can read the repository with git, but not change anything with it. To try something, such as a sample project, use only your scratch folder. Create a git repository there only if "How to work" does not say that git is denied in it. Otherwise use the project's tests or reason from the code. If something needs more than that, list it as not checked.
 
 The step fails if a requirement is not met, something that worked is broken or a check fails.
 

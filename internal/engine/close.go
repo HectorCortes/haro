@@ -387,9 +387,11 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// finish removes the worktree once everything is closed and saved.
+// finish removes the scratch folders of the closed steps, and the worktree once
+// everything is closed and saved.
 func (s *session) finish(ctx context.Context) (*StatusView, error) {
 	ctx = context.WithoutCancel(ctx)
+	warnings := s.cleanScratch(ctx)
 	var warning string
 	if s.status() == completed && exists(s.wt.Dir) {
 		reason, err := s.unsaved(ctx)
@@ -411,9 +413,12 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 			}
 		}
 	}
+	if warning != "" {
+		warnings = append(warnings, warning)
+	}
 	v, err := s.view(ctx)
-	if err == nil && warning != "" {
-		v.Warnings = append(v.Warnings, warning)
+	if err == nil {
+		v.Warnings = append(v.Warnings, warnings...)
 	}
 	return v, err
 }

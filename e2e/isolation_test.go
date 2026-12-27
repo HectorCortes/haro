@@ -25,7 +25,8 @@ func TestWorktreesAreOutsideTheCheckout(t *testing.T) {
 	}
 	p.step("awaiting_close", id, "design")
 	args := "\n" + p.args("00-claude-design")
-	contains(t, "arguments", args, "\n--allowedTools\nRead(/"+wt+"/**)\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
+	s := p.scratch("design")
+	contains(t, "arguments", args, "\n--allowedTools\nRead(/"+wt+"/**)\nEdit(/"+wt+"/**)\nBash(go test *)\nRead(/"+s+")\nRead(/"+s+"/**)\nEdit(/"+s+")\nEdit(/"+s+"/**)\n--disallowedTools\n",
 		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\n--settings\n{", " hook claude ")
 	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame, ls-files. Any other")
 	contains(t, "prompt", p.prompt("design"), p.dir+" is the user's own copy")

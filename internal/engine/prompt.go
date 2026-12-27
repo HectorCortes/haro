@@ -21,18 +21,22 @@ const (
 	operatingText = `You are running one step of a workflow managed by Haro. Work only on this step.
 
 - Work only inside %s. It is a dedicated git worktree on branch %q.
-- Write every file there, using absolute paths. Never use a temporary or scratch folder for results: they would be lost.
+- Write your work there, using absolute paths. Never leave results in a temporary or scratch folder: they would be lost.
 - Do not switch branches, commit, push, or rewrite history. Haro commits your changes when the step is closed.
 - Do not run the haro command.
 - If you lack a permission, do not work around it: stop and say which one you need.
+` + turnText + `
 - Finish with a short summary of what you did and anything left unresolved.`
+	turnText = `- Ending your turn ends the step: nobody calls you again, and what is still running is stopped. Run commands in the foreground, with a long enough time limit, and wait for them. Write the result only when you have finished.`
+	// scratchText has the scratch folder of the step.
+	scratchText = `- You can create files, folders and sample projects in %s without asking, to try things out. It is outside your worktree and only for this step; it may have files of an earlier attempt. Use it instead of any other temporary folder, even one that your tools suggest. Nothing in it reaches the branch and Haro deletes it later: results do not go there.`
 )
 
 // continuation is what an agent that stopped to ask for access receives.
-func (s *session) continuation(before *store.Attempt, access []agent.Access, feedback string) string {
+func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedback string) string {
 	var approved, refused []agent.Access
 	for _, a := range before.Access {
-		if covered(access, a) {
+		if covered(in.Access, a) {
 			approved = append(approved, a)
 		} else {
 			refused = append(refused, a)
@@ -45,18 +49,21 @@ func (s *session) continuation(before *store.Attempt, access []agent.Access, fee
 	if len(refused) > 0 {
 		text += "\n\nThis was not approved: " + describeAccess(refused) + ". Do the step without it, or report a failure if that is not possible."
 	}
-	if len(access) > 0 {
-		text += "\n\nIn total, outside your worktree you can " + describeAccess(access) + "."
+	if len(in.Access) > 0 {
+		text += "\n\nIn total, outside your worktree you can " + describeAccess(in.Access) + "."
 	}
 	if feedback != "" {
 		text += "\n\nThe user also says:\n\n" + feedback
 	}
-	return text + "\n\nContinue the step from where you stopped, with the same rules. Your earlier files are still there." +
-		fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
+	text += "\n\nContinue the step from where you stopped, with the same rules. Your earlier files are still in the worktree.\n\n" + turnText
+	if in.Scratch != "" {
+		text += "\n" + fmt.Sprintf(scratchText, in.Scratch) + " What you left there may be gone if a long time has passed."
+	}
+	return text + fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
 }
 
 // prompt builds the complete context of an attempt, always in the same order.
-func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedback string, previous map[string][]byte, access []agent.Access) (string, error) {
+func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string, in agent.Invocation, feedback string, previous map[string][]byte) (string, error) {
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
@@ -65,8 +72,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 	if dir := s.offLimits(); dir != "" {
 		operating += fmt.Sprintf("\n- %s is the user's own copy of the project. If the task names a file in it, use the same file in your worktree, unless the step is about that copy.", dir)
 	}
-	if len(access) > 0 {
-		operating += "\n- Outside your worktree you can " + describeAccess(access) + "."
+	if in.Scratch != "" {
+		operating += "\n" + fmt.Sprintf(scratchText, in.Scratch)
+	}
+	if len(in.Access) > 0 {
+		operating += "\n- Outside your worktree you can " + describeAccess(in.Access) + "."
 	}
 	operating += "\n- Any other file or folder outside your worktree needs the user's approval. Only if the step cannot be done without it, try to use it once with your file tools; when it is denied, stop and report needs_access. Haro asks the user, and you continue from there. Do not look for another way."
 	if len(def.Produces) > 0 {
@@ -75,10 +85,9 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 			operating += "\n  - " + filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), filepath.FromSlash(a))
 		}
 	}
-	h := s.cfg.Harnesses[harness]
-	git := s.agents[harness].Git(agent.Invocation{Git: h.Git})
-	if len(h.Allow) > 0 {
-		tools := slices.Clone(h.Allow)
+	git := s.agents[harness].Git(in)
+	if len(in.Allow) > 0 {
+		tools := slices.Clone(in.Allow)
 		if slices.Equal(git, []string{agent.GitAll}) {
 			tools = append(tools, "any git command in a shell")
 		} else if len(git) > 0 {
@@ -95,6 +104,10 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness, feedb
 			" Variables, redirections other than 2>&1, --output and paths outside your worktree are denied."
 	case git != nil:
 		operating += "\n- Do not use git: it is denied and makes the step fail."
+	}
+	if in.Scratch != "" {
+		_, note := s.agents[harness].Scratch(in)
+		operating += note
 	}
 	section("How to work", operating)
 	if s.exec.Task != "" {

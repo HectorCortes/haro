@@ -15,7 +15,8 @@ import (
 
 // Git commands are not controlled with rules: those compare text, so quotes or
 // another way to write a path avoid them, and they stop ordinary commands that
-// only mention something. Claude Code asks Haro before each command instead.
+// only mention something. Claude Code asks Haro before each command instead, and
+// Haro also decides on mkdir then.
 
 // Git lets agents consult the history unless the project says otherwise.
 func (Adapter) Git(in agent.Invocation) []string {
@@ -44,13 +45,15 @@ func gitRules(in agent.Invocation) (allow, deny []string, ask bool) {
 
 // policy is what the hook needs to know about the execution.
 type policy struct {
-	Worktree, Checkout string
-	Git                []string
-	Access             []agent.Access
+	Worktree, Checkout, Scratch string
+	Git                         []string
+	Access                      []agent.Access
+	// Edit is true when the agent can change any file of the worktree.
+	Edit bool
 }
 
 func hookArg(in agent.Invocation) string {
-	data, _ := json.Marshal(policy{in.Worktree, in.Checkout, (Adapter{}).Git(in), in.Access})
+	data, _ := json.Marshal(policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in)})
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
@@ -114,7 +117,7 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 				dir = resolve(cwd, words[1])
 			}
 			// Only as the first command is it certain to run.
-			if info, err := os.Stat(dir); i > 0 || len(words) != 2 || strings.HasPrefix(words[1], "-") || err != nil || !info.IsDir() || !inside(dir, p.Worktree) ||
+			if info, err := os.Stat(dir); i > 0 || len(words) != 2 || strings.HasPrefix(words[1], "-") || err != nil || !info.IsDir() || !inside(dir, p.Worktree) && !p.scratch(dir) ||
 				strings.Contains(words[1], "..") { // shells follow links after them
 				sure = false
 			}
@@ -128,6 +131,11 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 			if !ok || !p.ownRepository(dir) && !p.readCheckout(dir) || !p.allowed(name, args, dir) {
 				sure = false
 			}
+		case "mkdir":
+			found = true
+			if !p.creates(words[1:], cwd) {
+				sure = false
+			}
 		default:
 			if !harmless(words) {
 				sure = false
@@ -135,9 +143,46 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 		}
 	}
 	if found && sure {
-		return "allow", "Haro allows consulting git"
+		return "allow", "Haro allows consulting git and creating folders"
 	}
 	return "", ""
+}
+
+func (p policy) scratch(path string) bool { return p.Scratch != "" && inside(path, p.Scratch) }
+
+// creates reports whether mkdir, with these arguments, only creates folders
+// where the agent can already create files.
+func (p policy) creates(args []string, cwd string) bool {
+	folders, options := 0, true
+	for _, a := range args {
+		if options && strings.HasPrefix(a, "-") {
+			if options = a != "--"; options && !slices.Contains([]string{"-p", "-v", "--parents", "--verbose"}, a) {
+				return false
+			}
+			continue
+		}
+		folders++
+		dir, base := resolve(cwd, a), p.Worktree
+		if p.scratch(dir) {
+			base = p.Scratch
+		} else if !p.Edit || !inside(dir, p.Worktree) {
+			return false
+		}
+		// With -p, the folders before ".." are created too, wherever they are.
+		if slices.Contains(parts(a), "..") {
+			return false
+		}
+		rel, _ := filepath.Rel(agent.Real(base), dir)
+		if slices.ContainsFunc(parts(rel), func(name string) bool { return strings.EqualFold(name, ".git") }) {
+			return false
+		}
+	}
+	return folders > 0
+}
+
+// parts splits a path into names.
+func parts(path string) []string {
+	return strings.FieldsFunc(filepath.ToSlash(path), func(c rune) bool { return c == '/' })
 }
 
 func (p policy) offLimits(path string) bool {
@@ -228,7 +273,7 @@ func resolve(dir, path string) string {
 		at = filepath.VolumeName(path) + string(filepath.Separator)
 		path = path[len(filepath.VolumeName(path)):]
 	}
-	for _, part := range strings.FieldsFunc(filepath.ToSlash(path), func(c rune) bool { return c == '/' }) {
+	for _, part := range parts(path) {
 		at = agent.Real(filepath.Join(at, part))
 	}
 	return at
