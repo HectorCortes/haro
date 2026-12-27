@@ -64,8 +64,10 @@ type StepResult struct {
 	Artifacts      []store.Artifact `json:"artifacts,omitempty"`
 	Commit         string           `json:"commit,omitempty"`
 	NotInBranch    []string         `json:"not_in_branch,omitempty"`
-	State          *StatusView      `json:"execution"`
-	Usage          *UsageSummary    `json:"usage,omitempty"`
+	// Items says what changed in the items of the lists that the step makes.
+	Items ItemChanges   `json:"items,omitzero"`
+	State *StatusView   `json:"execution"`
+	Usage *UsageSummary `json:"usage,omitempty"`
 }
 
 // RunStep runs one attempt of a step, or several when an agent fails and the
@@ -76,7 +78,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		return nil, err
 	}
 	defer s.close()
-	st, def, err := s.step(step)
+	st, def, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +408,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 
 	s.execute(ctx, def, c, in, prompt, dir, a)
 	if def.Type == workflow.Agent {
-		s.judge(a, dir)
+		s.judge(def, a, dir)
 	}
 
 	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
@@ -454,6 +456,9 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var parser agent.Parser
 	var reader, diagnostics *lines
 	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID, s.tag(def.ID, a.Number))
+	if def.Item != nil {
+		env = append(env, "HARO_ITEM="+def.Item.ID)
+	}
 	stdout, stderr := newCapture(), newCapture()
 	if def.Type == workflow.Command {
 		cmd = process.Shell(def.Run)

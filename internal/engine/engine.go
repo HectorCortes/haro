@@ -4,7 +4,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -197,12 +196,8 @@ func (e *Engine) load(ctx context.Context, id string) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{Engine: e, exec: exec, flow: &workflow.Workflow{}, wt: gitrepo.Repo{Dir: dir}}
-	if err := json.Unmarshal([]byte(exec.Definition), s.flow); err != nil {
-		return nil, err
-	}
-	s.steps, err = e.st.Steps(ctx, id)
-	return s, err
+	s := &session{Engine: e, exec: exec, wt: gitrepo.Repo{Dir: dir}}
+	return s, s.read(ctx)
 }
 
 // openWait covers another command that holds the lock only for a moment.
@@ -302,11 +297,12 @@ func (s *session) step(id string) (*store.Step, *workflow.Step, error) {
 
 func done(status string) bool { return status == completed || status == skipped }
 
-// blockers returns the dependencies of a step that are not done.
+// blockers returns the steps that must be done before this one and are not: its
+// dependencies and, to start an item, the ones of earlier items.
 func (s *session) blockers(def *workflow.Step) []string {
 	var list []string
-	for _, d := range def.DependsOn {
-		if st, _, err := s.step(d); err != nil || !done(st.Status) {
+	for _, d := range slices.Concat(def.DependsOn, def.After) {
+		if st, _, err := s.step(d); err != nil || !done(s.stateOf(*st)) {
 			list = append(list, d)
 		}
 	}
@@ -335,7 +331,7 @@ func (s *session) status() string {
 				return failed
 			}
 		}
-		all = all && done(st.Status)
+		all = all && done(s.stateOf(st))
 	}
 	if worst != "" {
 		return worst
@@ -355,7 +351,12 @@ type StepView struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 	Attempts  int      `json:"attempts"`
 	Commit    string   `json:"commit,omitempty"`
-	// Result is what the agent reported in the latest attempt.
+	// Item is the one that a repeated step works on. Items are the ones of a group.
+	Item  string     `json:"item,omitempty"`
+	Items []ItemView `json:"items,omitempty"`
+	// Result is what the agent reported in the latest attempt. It is absent once
+	// the step of an item is done: every answer has the status, and there can be
+	// many. The report has it.
 	Result *store.Result `json:"result,omitempty"`
 }
 
@@ -392,10 +393,15 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
 	open := s.openStep()
+	var noList []string // groups that only wait for a list that nobody will make
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		step := StepView{ID: st.ID, Type: def.Type, Status: shown(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
-		if st.Status != pending && st.Status != running && st.Attempt > 0 {
+		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
+		if def.Item != nil {
+			step.Item = def.Item.ID
+		}
+		step.Items = s.items(def)
+		if st.Status != pending && st.Status != running && st.Attempt > 0 && (def.Item == nil || !done(st.Status)) {
 			attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
 			if err != nil {
 				return nil, err
@@ -404,7 +410,11 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		}
 		v.Steps = append(v.Steps, step)
 		if open == nil && !s.exec.Cancelled && (st.Status == pending || st.Status == failed) && len(s.blockers(def)) == 0 {
-			v.Ready = append(v.Ready, st.ID)
+			if def.Type != workflow.Group {
+				v.Ready = append(v.Ready, st.ID)
+			} else if len(def.Repeated) == 0 {
+				noList = append(noList, st.ID)
+			}
 		}
 	}
 	if exists(s.wt.Dir) {
@@ -444,6 +454,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				continue
 			}
 			v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r))
+		}
+		for _, g := range noList {
+			v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, g))
 		}
 	}
 	return v, nil
@@ -517,6 +530,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if err != nil {
 		return nil, err
 	}
+	if len(def.Repeated) > 0 {
+		return nil, groupError(def)
+	}
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
@@ -542,6 +558,12 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
 		tx.Event(id, step, "step_skipped", map[string]any{"reason": reason})
+		for i := range s.steps { // the last list it made is still the good one
+			if d := &s.steps[i]; d.Status == pending && d.Reason == wasClosed && s.listMaker(d.ID) == step {
+				d.Status, d.Reason = completed, ""
+				tx.SaveStep(id, d)
+			}
+		}
 	}); err != nil {
 		return nil, err
 	}
@@ -566,7 +588,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		return nil, err
 	}
 	defer s.close()
-	st, _, err := s.step(step)
+	st, _, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}
@@ -577,13 +599,15 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		return nil, fail("invalid_state", "%s is %s; only finished steps can be reopened", step, st.Status)
 	}
 	view := &ReopenView{Reopened: step, Reset: []string{}}
-	var reset, stale []*store.Step // stale ones have a session that knows the old work
+	// Stale ones have a session that knows the old work, or were closed before
+	// something else than their list changed.
+	var reset, stale []*store.Step
 	for i := range s.steps {
 		d := &s.steps[i]
 		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && d.Status != skipped {
 			reset = append(reset, d)
 			view.Reset = append(view.Reset, d.ID)
-		} else if s.flow.Ancestors(d.ID)[step] && d.Status == pending && d.Reason == accessDecided {
+		} else if s.flow.Ancestors(d.ID)[step] && d.Status == pending && (d.Reason == accessDecided || d.Reason == wasClosed && !s.remakesList(step, d.ID)) {
 			stale = append(stale, d)
 		}
 	}
@@ -600,7 +624,11 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			tx.SaveStep(id, d)
 		}
 		for _, d := range reset {
-			d.Status, d.Reason = pending, ""
+			reason := ""
+			if d.Status == completed && s.remakesList(step, d.ID) {
+				reason = wasClosed
+			}
+			d.Status, d.Reason = pending, reason
 			tx.SaveStep(id, d)
 			tx.Event(id, d.ID, "step_reset", map[string]any{"because_of": step})
 		}
@@ -650,8 +678,9 @@ type CancelView struct {
 // an attempt since then.
 func (s *session) ran(before []store.Step) []string {
 	var list []string
-	for i, st := range before {
-		if st.Status == running || s.steps[i].Attempt > st.Attempt {
+	for _, st := range before {
+		// A list closed since then may have moved the others.
+		if now, _, err := s.step(st.ID); st.Status == running || err == nil && now.Attempt > st.Attempt {
 			list = append(list, st.ID)
 		}
 	}
@@ -665,7 +694,7 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, 
 		return nil, err
 	}
 	before := s.steps
-	st, _, err := s.step(step)
+	st, _, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}

@@ -80,9 +80,53 @@ Every agent step also ends with a result that Haro asks for, checks and records:
 
 Agents do not need git to review the work: Haro leaves the diff of everything earlier steps changed in `.haro/artifacts/changes.diff` and tells them to read it.
 
+### Repeating steps for each item of a list
+
+A group repeats its steps for each item of a list that an earlier step produces, for example to implement and test the tasks of a specification one by one:
+
+```yaml
+  - id: specify
+    type: agent
+    agents: [{harness: claude}]
+    instructions: steps/specify.md
+    produces: [spec.md, tasks.json]
+  - id: task
+    depends_on: [specify]
+    for_each: tasks.json
+    steps:
+      - id: implement
+        type: agent
+        agents: [{harness: claude}]
+        instructions: steps/implement.md
+        requires: [spec.md]
+      - {id: test, type: command, depends_on: [implement], run: npm test}
+  - id: verify
+    type: agent
+    depends_on: [task]
+    agents: [{harness: opencode}]
+    instructions: steps/verify.md
+    requires: [spec.md]
+```
+
+The list is JSON, with 1 to 50 items and exactly these fields, all required. Haro explains the format to the agent that writes it, and does not accept another one:
+
+```json
+{"items": [{"id": "t1", "title": "Store the list", "details": "What to do and what it must satisfy."}]}
+```
+
+- When the step that makes the list is closed, Haro creates the steps of each item, such as `implement@t1` and `test@t1`. They are ordinary steps: each one is run, closed, repeated, reopened or skipped on its own, and its changes are committed when it is closed. An item that is corrected later has another commit.
+- Items go one after another, in the order of the list: an item starts when the earlier ones are closed or skipped. Reopening an item does not reopen the others.
+- Each agent receives the details of its item, and the title and state of the others. Commands have the id in `HARO_ITEM`.
+- What a repeated step produces is kept for each item: `notes.md` is `.haro/artifacts/task/t1/notes.md`. Only the steps of the same item can require it.
+- A group has only `id`, `depends_on`, `for_each` and `steps`. Its steps depend only on each other, and other steps depend on the group.
+- If the list is made again, Haro compares the items by `id`. New and changed ones are pending, removed ones are skipped, and an identical one keeps its closed steps closed. The commits of a removed item stay in the branch.
+- In a list made again, an item that stays as it was can have only its `id`: `{"id": "t1"}`. Haro takes its title and details from the last closed list, and completes the file when the step is closed. An `id` alone that is not in that list is an error.
+
+Haro v0.1.0 rejects a workflow with a group.
+
 ### Cost, tokens and time
 
-`haro usage <execution>` shows what an execution used, per step and per model, and the total. It counts every attempt, also the failed, cancelled and repeated ones. To have your agent tell you as the work advances, add this to `.haro/config.yaml`:
+`haro usage <execution>` shows what an execution used, per step and per model, and the total. It counts every attempt, also the failed, cancelled and repeated ones. If the workflow repeats steps, `items` adds the steps of each item, which are also in `steps`. To have your agent tell you as the work advances, add this to `.haro/config.yaml`:
 
 ```yaml
 show_usage: true

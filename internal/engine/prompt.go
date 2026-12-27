@@ -84,6 +84,18 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		for _, a := range def.Produces {
 			operating += "\n  - " + filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), filepath.FromSlash(a))
 		}
+		for _, a := range def.Produces {
+			if s.repeats(a) {
+				operating += fmt.Sprintf(itemsText, a)
+				var ids []string
+				for _, it := range s.lastList(a) {
+					ids = append(ids, it.ID)
+				}
+				if len(ids) > 0 {
+					operating += fmt.Sprintf(lastListText, strings.Join(ids, ", "), ids[0])
+				}
+			}
+		}
 	}
 	git := s.agents[harness].Git(in)
 	if len(in.Allow) > 0 {
@@ -134,6 +146,9 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		}
 	}
 	section("Step: "+def.ID, def.InstructionsText)
+	if def.Item != nil {
+		section(s.itemContext(def))
+	}
 	for _, k := range def.Skills {
 		section("Skill: "+k.Path, k.Text)
 	}
@@ -176,7 +191,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		section("Previous attempt", prior)
 		for _, name := range def.Produces {
 			if data := previous[name]; len(data) > 0 && utf8.Valid(data) {
-				section("Previous version of "+name, "Write the file again, complete, even if it does not change.\n\n"+string(data))
+				how := "complete"
+				if len(s.lastList(name)) > 0 {
+					how = "with all its items" // some can have only their id
+				}
+				section("Previous version of "+name, "Write the file again, "+how+", even if it does not change.\n\n"+string(data))
 			}
 		}
 	}

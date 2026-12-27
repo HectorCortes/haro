@@ -35,7 +35,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 		return nil, err
 	}
 	defer s.close()
-	st, def, err := s.step(step)
+	st, def, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,8 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 }
 
 // closeStep validates and keeps the artifacts, commits the work and records
-// the step as completed. If it is cut short, closing again continues safely.
+// the step as completed, with the steps that its lists ask for. If it is cut
+// short, closing again continues safely.
 func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
 	if _, err := s.checkBranch(ctx); err != nil {
 		return err
@@ -72,7 +73,7 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	if err := s.wt.Reveal(ctx); err != nil {
 		return err
 	}
-	artifacts, err := s.keepArtifacts(st, def)
+	artifacts, lists, err := s.keepArtifacts(st, def)
 	if err != nil {
 		return err
 	}
@@ -98,15 +99,25 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	}
 	s.exec.HeadCommit = head
 	res.Artifacts, res.NotInBranch = artifacts, s.notInBranch(ctx)
+	var steps []store.Step
+	steps, res.Items = s.relist(lists)
 	id := s.exec.ID
-	return s.st.Update(ctx, func(tx *store.Tx) {
+	err = s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
 			tx.SaveArtifact(id, st.ID, st.Attempt, a)
 		}
 		tx.SaveStep(id, st)
 		tx.SaveExecution(s.exec)
 		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": st.Commit, "not_in_branch": res.NotInBranch})
+		if len(lists) > 0 {
+			tx.PlaceSteps(id, steps)
+			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
+		}
 	})
+	if err != nil || len(lists) == 0 {
+		return err
+	}
+	return s.read(context.WithoutCancel(ctx))
 }
 
 // notInBranch lists files present in the worktree that git or the project
@@ -216,18 +227,19 @@ func (s *session) artifactStore(step string, attempt int) string {
 	return s.runDir(s.exec.ID, "artifacts", step, strconv.Itoa(attempt))
 }
 
-// keepArtifacts checks the declared artifacts and saves a copy of each.
-func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Artifact, error) {
+// keepArtifacts checks the declared artifacts and saves a copy of each. It also
+// returns the lists among them, which it leaves complete in the worktree too.
+func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Artifact, map[string][]workflow.Item, error) {
 	if len(def.Produces) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	root, err := os.OpenRoot(s.wt.Dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
 	if err := checkArtifactsDir(root); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	contents := map[string][]byte{}
 	var problems []string
@@ -250,18 +262,28 @@ func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Art
 		}
 	}
 	if len(problems) > 0 {
-		return nil, fail("invalid_artifacts", "%s did not leave the expected files in %s: %s", st.ID, artifactsDir, strings.Join(problems, "; ")).with("artifacts", problems)
+		return nil, nil, fail("invalid_artifacts", "%s did not leave the expected files in %s: %s", st.ID, artifactsDir, strings.Join(problems, "; ")).with("artifacts", problems)
+	}
+	lists, err := s.lists(def, contents)
+	if err != nil {
+		return nil, nil, err
+	}
+	for name := range lists {
+		// Reading it through root proved that its folder is inside the worktree.
+		if err := writeOnce(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), string(contents[name])); err != nil {
+			return nil, nil, err
+		}
 	}
 	var list []store.Artifact
 	for _, name := range def.Produces {
 		data := contents[name]
 		if err := writeFile(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)), data); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		sum := sha256.Sum256(data)
 		list = append(list, store.Artifact{Name: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
 	}
-	return list, nil
+	return list, lists, nil
 }
 
 func writeFile(path string, data []byte) error {

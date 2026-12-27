@@ -1,0 +1,93 @@
+# Repeat steps, and run steps at the same time
+
+Objective: that a workflow can express the whole process of gentle-ai: explore, specify, implement task by task, verify, review from several points of view, correct and remember.
+Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. Made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_REAL_LOCAL=1` and `HARO_REAL=1`.
+
+## Specs of piece 1
+
+- S1: A group of steps is repeated, in order, for each item of a list that an earlier step produces.
+- S2: Haro gives the format of the list to the agent that writes it, and checks it when the agent ends and when the step is closed.
+- S3: The steps of an item, such as `implement@t1`, are ordinary steps: every command works on them, and each has its own attempts, artifacts, evidence and commit.
+- S4: Each agent knows its item. Reopening an item does not reset the others.
+- S5: When the list changes, items are compared by `id`. An identical one keeps its closed steps closed, and the answer lists it in `kept`. An item with only its `id` stays as it was in the last closed list.
+- S6: The status, the report and the usage show the items.
+- S7: Workflows, executions and answers that do not use this stay as they were.
+- S8: Nothing depends on a single step running at a time more than before.
+
+## Tasks
+
+- [x] T1 Piece 1: repeat (S1-S8). Inline.
+- [ ] T2 Measure piece 1 with the real CLIs; see the list below.
+- [ ] T3 Piece 2: `uses`.
+- [ ] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
+- [ ] T5 Piece 4: read-only steps at the same time.
+- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task.
+
+## Log
+
+- L1 (user): "la idea es que Haro pueda realizar los mismos pasos que realiza gentle-ai, configurando correctamente los workflows"; "la idea es que en futuras versiones se puedan ejecutar steps de forma paralela".
+- The process, in outline: (1) explore; (2) write a specification and a list of tasks, which the user approves; (3) for each task, implement it, test it and leave it in its own commit; (4) verify the whole with another model; (5) review it from up to four points of view, each without seeing the others, at the same time; (6) one bounded correction with all the findings, and a check limited to them; (7) keep what was decided in a memory outside the repository, with a command step. Only 3 and 5 could not be expressed.
+
+### Piece 1
+
+- Ways compared: real steps for each item (chosen), one step with rounds, and one execution per item. With rounds, every command, attempt and artifact would need the pair of step and item; with real steps an id is enough, and almost all the code works unchanged.
+- Decisions, taken by the assistant that reviewed the design and still to be confirmed by the user: a second commit is acceptable when an item is corrected after closing, because one exact commit would mean rewriting history; one command for each item and step, because closing agent work is accepting it; reopening an item leaves the others closed; the names `for_each` and `<step>@<item>`.
+- Decision of the same kind that replaces the design: there is no `--items keep|repeat`. An identical item keeps its closed steps closed, also when a command makes the list, and the orchestrator reopens the ones that the change affects. The guide tells it to review `kept`.
+- An item with only its `id` stays as it was in the last closed list. Asked to copy the text of what did not change, a real agent rewrote it and nothing was kept (measured, below). Haro takes the text from the steps of the item, not from the file of an earlier attempt, which may never have been closed. An `id` alone that is not in that list, or was removed from it, is `invalid_items`. Both checks of the list are the same function; closing replaces the file in the worktree in one move and saves that content as the artifact, so repeating it after a cut finds a complete list. The agent is told, with the ids, only when there is a closed list, and it is no longer asked to write that file "complete".
+- How the closed steps are known: reopening the step that makes the list, or one before it, resets them with the reason `was_closed`. Closing the list again, if the item is identical, completes them. If something that is not the list is reopened, the mark is removed and they are repeated, as any dependent step.
+- If the step that makes the list reports a failure and is skipped, the last closed list goes on: its marked steps are completed again. Without this they could be neither kept nor skipped, only repeated.
+- Order is not a dependency: the first steps of an item wait for every step of the earlier ones, but cascades and feedback do not go from one item to another. The steps of an item also depend on what the group depends on; otherwise one whose previous step was skipped could run while the list is open.
+- The state of a group is not stored: it comes from its steps. Its own row is pending, or skipped if it was skipped before there was a list.
+- State version 6 adds a column to the steps, with the item. Once it opens a project's state, an earlier Haro can no longer open it: the notes of the next release must say so, and that v0.1.0 rejects a workflow with a group.
+- Simpler than the design: `items` in the usage has the group and the item of each entry, so that two groups with the same list are not mixed. In the answer that closes a list they share one summary by item id; the status tells them apart.
+- Left out: a command to skip a whole item, or a whole group once it has items. Its steps are skipped one by one.
+- `docs/product/first-version.md` has only the lines of this piece. "A general language of conditions and loops" is out of scope because the task excludes it.
+- Risk: items 1 (state format; the upgrade only adds a column) and 3 (workflow format, answers and prompt). An independent verification of a list that changes is advisable.
+- Evidence: every scenario of `e2e/items_test.go` failed before the change, because the fields were rejected, except `TestAListMadeAgainBecauseOfAnEarlierStep`, written afterwards.
+- Comparison with a build of the base commit, 1d5c03c: 59 answers and prompts of workflows without the new fields are the same, `haro help` included, and an execution started by that build goes on with this one. `haro guide` was not compared, because it changes, nor the build stamp of `haro version`. To repeat it in the next pieces: `go build -o bin/haro-base .` before changing anything, and then `go test ./e2e -run AnotherBuild -v -base <absolute path of bin/haro-base>`. Without `-base` those tests are skipped.
+- Two tests changed because of the new state version: they go back to an earlier version, so they now also remove the new column.
+- Checks, 2026-12-27: `go build ./...`, `go vet ./...` and `go test ./... -race` pass on Linux. golangci-lint, govulncheck and the Windows build were not run: the step was not allowed to.
+
+- After adding the items with only their `id`, the same checks pass again. Their tests failed before that change. The comparison with the base build, 1d5c03c, was repeated and passes. golangci-lint and the Windows vet pass too.
+
+### To measure with the real CLIs
+
+Measured on a small shell project, with `specify` and one item on `claude-haiku-5-5` and the other items on DeepSeek Flash with OpenCode:
+
+- The list was valid at the first attempt, with Claude Code.
+- Two items were implemented, tested and closed in order, each in its commit, and each agent did only its item.
+- The paths with `@` work with OpenCode, and the notes of each item were in their place.
+- `specify` was reopened with "Also add a count command that prints how many notes there are. The two tasks already done do not change." The agent kept the ids and titles but wrote other `details`, even "Already implemented in an earlier attempt: verify". The answer was `added: [count-command]`, `changed: [add-command, list-command]`, and nothing was kept. An item with only its `id` is the answer to this.
+- With that change, the same request to `claude-haiku-5-5` and to DeepSeek Flash with OpenCode, one run each: both wrote the two items that did not change with only their `id` and the new one in full, and the answer was `added: [count-command]`, `kept: [add-command, list-command]` (`t3`, and `t1` and `t2`, with DeepSeek). DeepSeek's list was also valid at the first attempt.
+- Two earlier runs of that measurement with `claude-haiku-5-5` failed before making the list with `permission_denied`: it used `git ls-files`, which `git: read` does not have. The third had the instruction not to use git. It is corrected in a change of its own.
+
+Not measured yet:
+
+- Tasks of a sensible size in a larger project. If a list is not valid, whether the message is enough to correct it.
+- With Claude Code, the rules and `mkdir` in the scratch folder of `implement@t1`. The simulated CLI and the hook accept them.
+- The orchestrator follows `next` through the items with the guide alone, reviews `kept`, and does not run the group.
+- Cost of each item: on this computer a session starts with about 79,000 tokens.
+
+### Pieces left, with what the design decided
+
+The order is the one of the tasks. With pieces 1 and 2 the whole process can already run, with the reviews one after another.
+
+**Piece 2, `uses`.** Like `requires`, but it accepts that the step that produces the file was skipped; the prompt then says that it is not available. Without it, "up to four" reviews is not possible: `requires` fails with `missing_artifact`. Small. To test: a skipped producer with `uses`, and with `requires`, which must not change. It would also help an item that requires the specification when the step that makes both was skipped.
+
+**Piece 3, `read_only: true`.** For agent and command steps, also inside a group.
+
+- The step works in a copy of its own: a detached git worktree on the last closed commit, in `<worktrees>/<project>/<execution>.<step>`, prepared with the same `copy` and `setup`. Haro does not check that the step changes nothing: it makes it irrelevant. The alternative, the same worktree with fewer permissions, was discarded because neither CLI limits what a command writes, and an agent could read what another review wrote. Its cost is one preparation for each step.
+- Only its artifacts and result leave the copy, without a commit. If it changed files, the answer lists them in `discarded_changes` and the evidence keeps `changes.patch`; closing does not fail, because files that other tools write in every folder would block every review. If the patch cannot be saved, the copy is kept with a warning.
+- The copy is kept while the step can continue or repeat, and removed on closing or skipping. Another run uses it; if the branch has advanced it is made again, except for a session that continues after an approval.
+- An approval to write in another folder still works: `read_only` is about the project.
+- Open to the user: whether a copy for each step is acceptable even if `setup` runs in each, whether to list and keep the changes instead of failing, and the name `read_only`. The design recommends yes to the three.
+
+**Piece 4, at the same time.** Only read-only steps. One that changes the project runs alone; otherwise `steps_running`, with the names. `reopen` answers the same if the step, or one it would reset, is running.
+
+- A read-only step takes the execution's lock to start and to close, and holds its own, `steps/<step>.lock`, while it runs. Its row is written by whoever holds its lock. Any other command must hold the execution's lock and find the step's lock free, which is also how it knows that a process died.
+- One `cancel` file for each read-only step. The tag of `worktree.setup` needs the name of the step: today it is `setup/0`, and cancelling one preparation would kill the others.
+- `openStep` and `next` become lists, and `carriedChanges` ignores read-only steps. `ran` already looks at steps by name.
+- It needs an independent verification: locks and cancellation.
+- Joining the work of steps that write at the same time was discarded: Haro never merges, and the process asks for tasks in order.
+
+**Piece 5.** The workflow of the whole process. A review that finds problems must end with `pass`, because a step that reports `fail` cannot be closed and the correction would never start: its instructions must say so, and if real agents do not follow it, a setting should change Haro's own text. "One bounded correction" is a rule of the workflow's instructions, not of Haro. To measure also: several processes of the same CLI and account at once, and the time, memory and cost of four reviews in this repository.

@@ -3,6 +3,7 @@
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
 > Updated on 2026-12-27: what each execution used can be consulted, and each agent step has a scratch folder.
+> Updated on 2026-12-27: a workflow can repeat steps for each item of a list.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -29,6 +30,7 @@ A user asks their agent to take a task through design, implementation and verifi
 9. Status, evidence and a change report, with structured responses for the orchestrator.
 10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
+12. Repetition of a group of steps, in order, for each item of a list that an earlier step produces and Haro checks. Each item is run, closed, repeated, reopened or skipped on its own, and no commit mixes items.
 
 ## Branches
 
@@ -61,7 +63,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 - Gemini CLI, Codex and other agent CLIs.
 - Approval of other permissions during a run, such as tools and commands.
 - A background service.
-- Workflow composition.
+- Workflow composition: using one workflow inside another.
 - Coordination between parallel executions.
 
 ## Out of scope
@@ -69,6 +71,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 - Embedded terminal.
 - Multiple users.
 - Graphical interface.
+- A general language of conditions and loops.
 
 ## Done when
 
@@ -77,6 +80,7 @@ All of the following hold in a real repository, using the real agent CLIs and no
 - The complete flow works with OpenCode, with Claude Code, and with both mixed in one execution.
 - An execution interrupted midway resumes without losing or repeating closed steps.
 - When verification fails, implementation is reopened with feedback and the flow then finishes.
+- A list of several items finishes after one of them fails and is corrected.
 - The final branch contains exactly the changes listed in the report.
 
 ## Relationship with earlier documents
