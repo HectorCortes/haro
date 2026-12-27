@@ -19,7 +19,7 @@ import (
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
@@ -28,6 +28,7 @@ var upgrades = [schemaVersion]string{
 	3: `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
 	4: `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
 	5: `ALTER TABLE steps ADD COLUMN item TEXT NOT NULL DEFAULT '';`,
+	6: approvedCommands,
 }
 
 const approvals = `
@@ -37,7 +38,14 @@ CREATE TABLE approvals (
 	PRIMARY KEY (execution_id, path, link)
 );`
 
-const schema = approvals + `
+const approvedCommands = `
+CREATE TABLE approved_commands (
+	execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE, command TEXT NOT NULL, parts TEXT NOT NULL,
+	step_id TEXT NOT NULL, at TEXT NOT NULL,
+	PRIMARY KEY (execution_id, command)
+);`
+
+const schema = approvals + approvedCommands + `
 CREATE TABLE executions (
 	id TEXT PRIMARY KEY, workflow TEXT NOT NULL, definition TEXT NOT NULL, task TEXT NOT NULL,
 	branch TEXT NOT NULL, base_commit TEXT NOT NULL, head_commit TEXT NOT NULL,
@@ -152,8 +160,8 @@ type Finding struct {
 	Message string `json:"message"`
 }
 
-// Approval is access outside the worktree that the user approved for an
-// execution, because a step asked for it.
+// Approval is access outside the worktree, or a command, that the user approved
+// for an execution, because a step asked for it.
 type Approval struct {
 	agent.Access
 	Step string `json:"step"`
@@ -356,6 +364,14 @@ func (t *Tx) FinishAttempt(execution string, a *Attempt) {
 // Approve records access for an execution. The last decision about a path
 // replaces the previous one.
 func (t *Tx) Approve(execution, step string, a agent.Access) {
+	if a.Command != "" {
+		parts, err := json.Marshal(a.Parts)
+		if err != nil && t.err == nil {
+			t.err = err
+		}
+		t.exec(`INSERT OR REPLACE INTO approved_commands (execution_id,command,parts,step_id,at) VALUES (?,?,?,?,?)`, execution, a.Command, string(parts), step, now())
+		return
+	}
 	t.exec(`INSERT INTO approvals (execution_id,path,access,link,step_id,at) VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET access=excluded.access`,
 		execution, a.Path, a.Mode, a.Link, step, now())
 	t.exec(`UPDATE approvals SET access=? WHERE execution_id=? AND path=?`, a.Mode, execution, a.Path)
@@ -465,11 +481,23 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 
 // Approvals returns what the user approved for an execution, oldest first.
 func (s *Store) Approvals(ctx context.Context, execution string) ([]Approval, error) {
-	return query(ctx, s, func(scan func(...any) error) (Approval, error) {
+	places, err := query(ctx, s, func(scan func(...any) error) (Approval, error) {
 		var a Approval
 		err := scan(&a.Path, &a.Mode, &a.Link, &a.Step, &a.At)
 		return a, err
 	}, `SELECT path,access,link,step_id,at FROM approvals WHERE execution_id=? ORDER BY at, path`, execution)
+	if err != nil {
+		return nil, err
+	}
+	commands, err := query(ctx, s, func(scan func(...any) error) (Approval, error) {
+		a := Approval{Access: agent.Access{Mode: agent.Run}}
+		var parts string
+		if err := scan(&a.Command, &parts, &a.Step, &a.At); err != nil {
+			return a, err
+		}
+		return a, json.Unmarshal([]byte(parts), &a.Parts)
+	}, `SELECT command,parts,step_id,at FROM approved_commands WHERE execution_id=? ORDER BY at, command`, execution)
+	return append(places, commands...), err
 }
 
 // Artifacts returns the artifacts validated for one attempt.

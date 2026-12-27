@@ -24,7 +24,7 @@ const (
 - Write your work there, using absolute paths. Never leave results in a temporary or scratch folder: they would be lost.
 - Do not switch branches, commit, push, or rewrite history. Haro commits your changes when the step is closed.
 - Do not run the haro command.
-- If you lack a permission, do not work around it: stop and say which one you need.
+- If you lack a permission, do not work around it.
 ` + turnText + `
 - Finish with a short summary of what you did and anything left unresolved.`
 	turnText = `- Ending your turn ends the step: nobody calls you again, and what is still running is stopped. Run commands in the foreground, with a long enough time limit, and wait for them. Write the result only when you have finished.`
@@ -36,13 +36,13 @@ const (
 func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedback string) string {
 	var approved, refused []agent.Access
 	for _, a := range before.Access {
-		if covered(in.Access, a) {
+		if covered(in.Granted(), a) {
 			approved = append(approved, a)
 		} else {
 			refused = append(refused, a)
 		}
 	}
-	text := "You stopped because you needed access outside your worktree."
+	text := "You stopped because you needed something that was denied."
 	if len(approved) > 0 {
 		text += "\n\nThe user approved it: you can " + describeAccess(approved) + "."
 	}
@@ -52,6 +52,7 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 	if len(in.Access) > 0 {
 		text += "\n\nIn total, outside your worktree you can " + describeAccess(in.Access) + "."
 	}
+	text += commandsText(in.Commands, "\n\n")
 	if feedback != "" {
 		text += "\n\nThe user also says:\n\n" + feedback
 	}
@@ -60,6 +61,23 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 		text += "\n" + fmt.Sprintf(scratchText, in.Scratch) + " What you left there may be gone if a long time has passed."
 	}
 	return text + fmt.Sprintf(resultText, filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ResultFile))
+}
+
+// commandsText lists the approved commands, each in a block of its own so that
+// nothing in it is taken for something else.
+func commandsText(list []agent.Access, before string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	text := before + "The user approved these commands. Run them only with exactly this text, from your worktree:"
+	for _, a := range list {
+		fence := "```"
+		for strings.Contains(a.Command, fence) {
+			fence += "`"
+		}
+		text += "\n\n" + fence + "\n" + a.Command + "\n" + fence
+	}
+	return text + "\n"
 }
 
 // prompt builds the complete context of an attempt, always in the same order.
@@ -79,6 +97,8 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		operating += "\n- Outside your worktree you can " + describeAccess(in.Access) + "."
 	}
 	operating += "\n- Any other file or folder outside your worktree needs the user's approval. Only if the step cannot be done without it, try to use it once with your file tools; when it is denied, stop and report needs_access. Haro asks the user, and you continue from there. Do not look for another way."
+	operating += "\n- If a command is denied, do not try variants of it: go on without it if you can. Only if the step cannot be done without it, stop and report needs_access. Haro asks the user about that exact command, and you continue from there. Write it as you really need it."
+	operating += commandsText(in.Commands, "\n- ")
 	if len(def.Produces) > 0 {
 		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {
@@ -106,7 +126,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 			tools = append(tools, "these git commands in a shell: "+strings.Join(git, ", "))
 		}
 		operating += "\n- These are the only tools you may use: " + strings.Join(tools, ", ") +
-			". Any other attempt, even a harmless one such as listing files in a shell, is denied and makes the step fail."
+			". Any other is denied: do not try one only to look around, such as listing files in a shell."
 	}
 	switch {
 	case slices.Equal(git, []string{agent.GitAll}):
@@ -115,7 +135,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		operating += "\n- With git you may only use " + strings.Join(git, ", ") + ". Write each command plainly, with your worktree as its folder; you may join several with && and pipe them to head, tail, wc or grep." +
 			" Variables, redirections other than 2>&1, --output and paths outside your worktree are denied."
 	case git != nil:
-		operating += "\n- Do not use git: it is denied and makes the step fail."
+		operating += "\n- Do not use git: it is denied."
 	}
 	if in.Scratch != "" {
 		_, note := s.agents[harness].Scratch(in)

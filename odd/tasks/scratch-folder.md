@@ -1,7 +1,7 @@
 # Scratch folder
 
 Objective: give each agent step a folder where it can create files, folders and sample projects without asking.
-Branch: `feat/scratch-folder`. Delivery: one unit of work, made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_REAL_LOCAL=1` and `HARO_REAL=1`.
+Branch: `feat/scratch-folder`. Delivery: one unit of work, made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_MOCK_MODEL=1` and `HARO_REAL=1`.
 
 ## Specs
 
@@ -36,7 +36,7 @@ Branch: `feat/scratch-folder`. Delivery: one unit of work, made with Haro's own 
 
 ### Measured with the real CLIs, 2026-12-27
 
-OpenCode 1.18.31 with the scripted local model (`HARO_REAL_LOCAL=1`), and Claude Code 2.1.245 and 2.1.358 with Haiku 5.5.
+OpenCode 1.18.31 with the mock model (`HARO_MOCK_MODEL=1`), and Claude Code 2.1.245 and 2.1.358 with Haiku 5.5.
 
 | What | Result |
 |---|---|

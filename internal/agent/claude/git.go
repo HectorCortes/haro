@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -50,10 +51,25 @@ type policy struct {
 	Access                      []agent.Access
 	// Edit is true when the agent can change any file of the worktree.
 	Edit bool
+	// Ask is true when Haro decides on git and mkdir.
+	Ask bool
+	// Approved has the digest of each command that the user approved. They are
+	// not written as rules, where some characters would allow other commands.
+	Approved []string
+}
+
+func digest(command string) string {
+	sum := sha256.Sum256([]byte(command))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 func hookArg(in agent.Invocation) string {
-	data, _ := json.Marshal(policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in)})
+	_, _, ask := gitRules(in)
+	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil}
+	for _, c := range in.Commands {
+		p.Approved = append(p.Approved, digest(c.Command))
+	}
+	data, _ := json.Marshal(p)
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
@@ -68,7 +84,8 @@ func hookSettings(in agent.Invocation) string {
 	return string(data)
 }
 
-// Hook decides on one command. It approves only what it understands in full,
+// Hook decides on one command. It approves the ones that the user approved, with
+// the same text and in the agent's folders, and what it understands in full,
 // and denies reading the user's checkout. Otherwise it answers nothing, and the
 // project's rules decide.
 func (Adapter) Hook(arg string, input []byte) []byte {
@@ -77,7 +94,8 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 		Cwd   string `json:"cwd"`
 		Tool  string `json:"tool_name"`
 		Input struct {
-			Command string `json:"command"`
+			Command   string `json:"command"`
+			NoSandbox bool   `json:"dangerouslyDisableSandbox"`
 		} `json:"tool_input"`
 	}
 	data, err := base64.RawURLEncoding.DecodeString(arg)
@@ -87,7 +105,12 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 	if call.Tool != "Bash" || p.Worktree == "" || call.Cwd == "" {
 		return nil
 	}
-	decision, reason := p.decide(call.Cwd, call.Input.Command)
+	var decision, reason string
+	if cwd := agent.Real(call.Cwd); slices.Contains(p.Approved, digest(call.Input.Command)) && !call.Input.NoSandbox && (inside(cwd, p.Worktree) || p.scratch(cwd)) {
+		decision, reason = "allow", "The user approved this command"
+	} else if p.Ask {
+		decision, reason = p.decide(call.Cwd, call.Input.Command)
+	}
 	if decision == "" {
 		return nil
 	}

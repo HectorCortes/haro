@@ -1,18 +1,21 @@
 package opencode
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/HectorCortes/haro/internal/agent"
 )
 
+const goesOn = `"experimental":{"continue_loop_on_deny":true},`
+
 func TestAccessKeepsTheOrderOfTheRules(t *testing.T) {
 	const added = `"external_directory":{"/x":"allow","/x/**":"allow"}}}`
 	for config, want := range map[string]string{
-		"":                            `{"permission":{` + added,
-		"null":                        `{"permission":{` + added,
-		`{"permission":"deny","a":1}`: `{"a":1,"permission":{"*":"deny",` + added,
-		`{"permission":{"edit":{"src/**":"allow","**/secret*":"deny"},"external_directory":"ask"}}`: `{"permission":{"edit":{"src/**":"allow","**/secret*":"deny"},"external_directory":{"*":"ask","/x":"allow","/x/**":"allow"}}}`,
+		"":                            `{` + goesOn + `"permission":{` + added,
+		"null":                        `{` + goesOn + `"permission":{` + added,
+		`{"permission":"deny","a":1}`: `{"a":1,` + goesOn + `"permission":{"*":"deny",` + added,
+		`{"permission":{"edit":{"src/**":"allow","**/secret*":"deny"},"external_directory":"ask"}}`: `{` + goesOn + `"permission":{"edit":{"src/**":"allow","**/secret*":"deny"},"external_directory":{"*":"ask","/x":"allow","/x/**":"allow"}}}`,
 		`{"a":1} // comment`: "",
 	} {
 		got := Adapter{}.Env(agent.Invocation{Access: []agent.Access{{Path: "/x", Mode: agent.Write}}, Env: map[string]string{configVariable: config}})
@@ -29,8 +32,8 @@ func TestScratchFolder(t *testing.T) {
 	const approved, own = `"external_directory":{"/x":"allow","/x/**":"allow"}`, `"external_directory":{"/s":"allow","/s/**":"allow"}`
 	const helpers = `,"general":{"permission":{` + own + `}},"explore":{"permission":{` + own + `}}`
 	for config, want := range map[string]string{
-		"": `{"permission":{` + approved + `},"agent":{"build":{"permission":{` + own + `}}` + helpers + `}}`,
-		`{"agent":{"plan":{"a":1},"build":{"b":2,"permission":{"edit":"deny","external_directory":{"/s/**":"deny","*":"deny"}}}}}`: `{"permission":{` + approved + `},"agent":{"plan":{"a":1},"build":{"b":2,"permission":{"edit":"deny","external_directory":{"*":"deny","/s":"allow","/s/**":"allow"}}}` + helpers + `}}`,
+		"": `{` + goesOn + `"permission":{` + approved + `},"agent":{"build":{"permission":{` + own + `}}` + helpers + `}}`,
+		`{"agent":{"plan":{"a":1},"build":{"b":2,"permission":{"edit":"deny","external_directory":{"/s/**":"deny","*":"deny"}}}}}`: `{` + goesOn + `"permission":{` + approved + `},"agent":{"plan":{"a":1},"build":{"b":2,"permission":{"edit":"deny","external_directory":{"*":"deny","/s":"allow","/s/**":"allow"}}}` + helpers + `}}`,
 		`{"a":1} // comment`: "",
 	} {
 		in := agent.Invocation{Access: []agent.Access{{Path: "/x", Mode: agent.Write}}, Scratch: "/s", Env: map[string]string{configVariable: config}}
@@ -44,10 +47,38 @@ func TestScratchFolder(t *testing.T) {
 	}
 	// Without approvals, the rules of the project are not touched.
 	in := agent.Invocation{Agent: "mine", Scratch: "/s", Env: map[string]string{configVariable: `{"permission":{"external_directory":"allow"}}`}}
-	if got, want := (Adapter{}).Env(in)[0], configVariable+`={"permission":{"external_directory":"allow"},"agent":{"mine":{"permission":{`+own+`}}`+helpers+`}}`; got != want {
+	if got, want := (Adapter{}).Env(in)[0], configVariable+`={"permission":{"external_directory":"allow"},`+goesOn+`"agent":{"mine":{"permission":{`+own+`}}`+helpers+`}}`; got != want {
 		t.Errorf("want %s\ngot  %s", want, got)
 	}
 	if usable, _ := (Adapter{}).Scratch(agent.Invocation{Scratch: "/s*", Env: map[string]string{configVariable: ""}}); usable {
 		t.Error("a wildcard would allow other folders")
+	}
+}
+
+func TestApprovedCommands(t *testing.T) {
+	const config = `{"experimental":{"continue_loop_on_deny":false},"agent":{"build":{"permission":{"bash":"ask"}}}}`
+	in := agent.Invocation{Env: map[string]string{configVariable: config}, Commands: []agent.Access{
+		{Command: "ls *.go | cat", Mode: agent.Run, Parts: []string{"ls *.go", "cat"}}, {Command: `~/x "a?"`, Mode: agent.Run}}}
+	const rules = `"b?sh":{"ls ?.go":"allow","cat":"allow","?/x \"a?\"":"allow"}}}`
+	want := configVariable + `={"experimental":{"continue_loop_on_deny":false},"agent":{"build":{"permission":{"bash":"ask",` + rules +
+		`,"general":{"permission":{` + rules + `,"explore":{"permission":{` + rules + `}}`
+	if got := (Adapter{}).Env(in); len(got) != 1 || got[0] != want {
+		t.Errorf("want %s\ngot  %s", want, got)
+	}
+}
+
+func TestPartsOfACommand(t *testing.T) {
+	for _, c := range []struct {
+		request, command string
+		subagent         bool
+		want             string
+	}{
+		{`touch a, echo "x, y", cat`, `touch a && echo "x, y" > b; ls | cat`, false, `touch a|echo "x, y"|cat`},
+		{"echo a, b", "echo a, b", false, "echo a, b"},
+		{"touch a, touch b", "touch a, touch b", true, "touch a, touch b|touch a|touch b"},
+	} {
+		if got := strings.Join(parts(c.request, c.command, c.subagent), "|"); got != c.want {
+			t.Errorf("%s: want %s, got %s", c.request, c.want, got)
+		}
 	}
 }

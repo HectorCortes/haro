@@ -61,7 +61,7 @@ func (Adapter) Check(in agent.Invocation) error {
 // the project when they are written as a single word.
 func (Adapter) Usable(list []agent.Access) []agent.Access {
 	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool {
-		return a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?") // wildcards cannot be escaped
+		return a.Command == "" && (a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?")) // wildcards cannot be escaped
 	})
 }
 
@@ -85,24 +85,31 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 
 // Env implements agent.Adapter.
 func (Adapter) Env(in agent.Invocation) []string {
-	if len(in.Places()) == 0 {
-		return nil
-	}
 	config, err := userConfig(in)
 	if err != nil {
 		return nil // the user's own stays, and the access is denied
 	}
+	// Otherwise a denied action ends the run, even if the agent could do
+	// without it.
+	experimental := config.child("experimental")
+	if experimental.child("continue_loop_on_deny") == nil {
+		experimental.set("continue_loop_on_deny", json.RawMessage("true"))
+		config.set("experimental", experimental.json())
+	}
 	if len(in.Access) > 0 {
 		allowFolders(&config, in.Access)
 	}
-	if in.Scratch != "" {
+	if in.Scratch != "" || len(in.Commands) > 0 {
 		// Every step has this folder, so it cannot go with the rules of the
 		// project: a list would replace "external_directory": "allow". The ones
 		// of an agent are added to them, but its subagents do not inherit them.
 		agents := config.child("agent")
 		for _, name := range append([]string{cmp.Or(in.Agent, defaultAgent)}, subagents...) {
 			one := agents.child(name)
-			allowFolders(&one, []agent.Access{{Path: in.Scratch, Mode: agent.Write}})
+			if in.Scratch != "" {
+				allowFolders(&one, []agent.Access{{Path: in.Scratch, Mode: agent.Write}})
+			}
+			allowCommands(&one, in.Commands)
 			agents.set(name, one.json())
 		}
 		config.set("agent", agents.json())
@@ -127,6 +134,43 @@ func allowFolders(config *object, places []agent.Access) {
 	}
 	permission.set("external_directory", folders.json())
 	config.set("permission", permission.json())
+}
+
+// shell matches the permission "bash". The rules for commands go under this
+// name because, under their own, they would replace the ones of the project when
+// they are written as a single word.
+const shell = "b?sh"
+
+// allowCommands adds rules for the commands that the user approved. OpenCode
+// decides on each simple command of a line.
+func allowCommands(config *object, commands []agent.Access) {
+	if len(commands) == 0 {
+		return
+	}
+	permission := config.child("permission")
+	rules := permission.child(shell)
+	for _, c := range commands {
+		parts := c.Parts
+		if len(parts) == 0 {
+			parts = []string{c.Command}
+		}
+		for _, part := range parts {
+			rules.set(literal(part), json.RawMessage(`"allow"`))
+		}
+	}
+	permission.set(shell, rules.json())
+	config.set("permission", permission.json())
+}
+
+// literal returns the narrowest pattern for a text. Wildcards cannot be
+// escaped, but ? stands for a single character. OpenCode replaces ~ and $HOME
+// at the start of a pattern.
+func literal(text string) string {
+	text = strings.ReplaceAll(text, "*", "?")
+	if strings.HasPrefix(text, "~") || strings.HasPrefix(text, "$") {
+		text = "?" + text[1:]
+	}
+	return text
 }
 
 // object is a JSON object that keeps the order of its fields: the last rule
@@ -219,6 +263,7 @@ type parser struct {
 	texts []string
 
 	denied, rejected, requested []string
+	open                        bool // the last request goes on in the next line
 	blocked                     string
 
 	ref    string            // reference of the last error
@@ -293,8 +338,20 @@ func (p *parser) Diagnostic(line []byte) {
 			p.causes[string(m[1])] = cause
 		}
 	}
+	text := ""
 	if m := rejection.FindSubmatch(line); m != nil {
-		p.requested = append(p.requested, fmt.Sprintf("%s(%s)", m[1], strings.TrimSuffix(string(m[2]), "); auto-rejecting")))
+		p.requested = append(p.requested, string(m[1])+"(")
+		p.open, text = true, string(m[2])
+	} else if p.open {
+		text = "\n" + string(line)
+	}
+	if p.open {
+		text, found := strings.CutSuffix(text, "); auto-rejecting")
+		p.requested[len(p.requested)-1] += text
+		if found {
+			p.requested[len(p.requested)-1] += ")"
+			p.open = false
+		}
 	}
 }
 
@@ -363,15 +420,26 @@ func (p *parser) Result() agent.Result {
 		rejected = p.requested
 	}
 	p.res.Denials = append(slices.Clone(p.denied), rejected...)
+	p.res.Denied, p.res.OnlyRead, p.res.ByRule = map[string]agent.Access{}, map[string]bool{}, map[string]bool{}
+	for _, d := range p.denied {
+		p.res.ByRule[d] = true
+	}
 	for i, r := range p.requested {
-		folder, ok := strings.CutPrefix(r, "external_directory(")
-		if !ok || i >= len(rejected) || len(p.requested) != len(rejected) {
-			continue
+		if len(p.requested) != len(rejected) {
+			break
 		}
-		if p.res.DeniedFiles == nil {
-			p.res.DeniedFiles = map[string]agent.Access{}
+		kind, what, _ := strings.Cut(strings.TrimSuffix(r, ")"), "(")
+		switch kind {
+		case "external_directory":
+			p.res.Denied[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(what, "/*")), Mode: agent.Write}
+			tool, _, _ := strings.Cut(rejected[i], "(")
+			p.res.OnlyRead[rejected[i]] = slices.Contains([]string{"read", "glob", "grep", "list"}, tool)
+		case "bash":
+			command, ok := strings.CutPrefix(rejected[i], "bash(")
+			if command = strings.TrimSuffix(command, ")"); ok && command != "" {
+				p.res.Denied[rejected[i]] = agent.Access{Command: command, Mode: agent.Run, Parts: parts(what, command, len(p.requested) > len(p.rejected))}
+			}
 		}
-		p.res.DeniedFiles[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(strings.TrimSuffix(folder, ")"), "/*")), Mode: agent.Write}
 	}
 	p.res.Text = strings.Join(p.texts, "\n")
 	p.res.CostUSD = p.cost
@@ -380,6 +448,24 @@ func (p *parser) Result() agent.Result {
 		p.res.Failure = explain(cause)
 	}
 	return p.res
+}
+
+// parts separates the simple commands of a request, which OpenCode prints with
+// commas between them. A comma that is also in the command belongs to a part.
+func parts(request, command string, subagent bool) []string {
+	var list []string
+	for _, piece := range strings.Split(request, ", ") {
+		if n := len(list) - 1; n >= 0 && strings.Contains(command, list[n]+", "+piece) {
+			list[n] += ", " + piece
+		} else {
+			list = append(list, piece)
+		}
+	}
+	if subagent && strings.Contains(request, ", ") {
+		// The request is all that is known of its command.
+		list = append(list, strings.Split(request, ", ")...)
+	}
+	return list
 }
 
 // alternatives lists, for each built-in tool, the ones that do the same work.

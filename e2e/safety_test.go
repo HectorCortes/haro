@@ -146,7 +146,7 @@ steps:
 	p.step("failed", id, "c")
 	v := p.fails("unclosed_changes", "step", "run", id, "implement")
 	contains(t, "message", get(v, "error.message"), "ok-c", "--accept-changes")
-	p.agent("implement", `echo half > half.txt; DENY=x`)
+	p.agent("implement", `echo half > half.txt; FAIL=x`)
 	want(t, "disclosed", get(p.step("failed", id, "implement", "--accept-changes"), "carried_changes"), "[ok-c]")
 	p.fails("unclosed_changes", "step", "run", id, "c")
 	want(t, "nothing was committed", p.git("rev-list", "--count", "main.."+branch), "0")
@@ -252,7 +252,7 @@ func TestLastLineWithoutNewlineCounts(t *testing.T) {
 	p := newFlow(t)
 	p.agent("design", `printf '{"type":"result","subtype":"success","result":"ok","permission_denials":[{"tool_name":"X"}]}'; exit 0`)
 	id, _, _ := p.start()
-	want(t, "reason", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+	want(t, "denials", get(p.step("failed", id, "design"), "attempts.0.denied_permissions"), "[X]")
 }
 
 func TestSimultaneousFirstUse(t *testing.T) {

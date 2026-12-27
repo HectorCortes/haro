@@ -2,6 +2,7 @@
 
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
+> Updated on 2026-12-27, not released yet: commands can be approved during a run, and a refused action that the agent did without does not fail the step.
 > Updated on 2026-12-27: what each execution used can be consulted, and each agent step has a scratch folder.
 > Updated on 2026-12-27: a workflow can repeat steps for each item of a list.
 > This document defines what the first version does. It does not define how it is built.
@@ -26,7 +27,7 @@ A user asks their agent to take a task through design, implementation and verifi
 5. One worktree and one branch per execution, with a configurable way to prepare the worktree (for example, installing dependencies).
 6. Agent steps are closed by the orchestrator, never automatically. On closing a step, Haro validates its declared artifacts and commits the work.
 7. Repeat with feedback, reopen, skip, cancel and resume.
-8. Access to folders outside the worktree, declared in the step or approved by the user during the run.
+8. Access to folders outside the worktree, declared in the step or approved by the user during the run, and commands that the user approves during the run.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
 10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
@@ -52,8 +53,9 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 
 - Haro does not judge the work or choose the path.
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
-- Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, the step stops until the user approves it. If it needs any other permission it does not have, the step fails and says so.
-- An approval covers one folder, to read or to write, for one execution, and appears in the report.
+- Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, or a command that is not allowed, the step stops until the user approves it, and then continues. If the user refuses, nothing else runs until they decide how to go on. If it needs any other permission it does not have, the step fails and says so.
+- What an agent was refused never runs. It does not fail a step whose agent went on and did the work without it, and the result of the step always shows it.
+- An approval covers one folder, to read or to write, or the exact text of one command, for one execution, and appears in the report. It never prevails over what the user's own settings forbid for commands.
 - The scratch folder is not an approval and does not appear as one. It is kept while its step can continue or repeat. Haro deletes only the ones it created.
 - When state is ambiguous, Haro stops and explains instead of guessing.
 - Adding another agent CLI does not require changing the core.
@@ -61,7 +63,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 ## Later versions
 
 - Gemini CLI, Codex and other agent CLIs.
-- Approval of other permissions during a run, such as tools and commands.
+- Approval of other permissions during a run, such as tools that are not commands.
 - A background service.
 - Workflow composition: using one workflow inside another.
 - Coordination between parallel executions.

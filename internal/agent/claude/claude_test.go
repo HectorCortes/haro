@@ -90,13 +90,13 @@ func TestFilesDeniedByARule(t *testing.T) {
 		p.Line([]byte(fmt.Sprintf(denied, "1")))
 		p.Line([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"2","is_error":true,"content":"File does not exist."}]}}`))
 		p.Line([]byte(`{"type":"result","subtype":"success","permission_denials":[` + list + `]}`))
-		if r := p.Result(); len(r.Denials) != want || r.DeniedFiles["Read(/c/a)"].Path != "/c/a" {
+		if r := p.Result(); len(r.Denials) != want || r.Denied["Read(/c/a)"].Path != "/c/a" {
 			t.Errorf("%q: got %+v", list, r)
 		}
 	}
 }
 
-func TestDeniedFiles(t *testing.T) {
+func TestDenied(t *testing.T) {
 	for input, want := range map[string]string{
 		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                   "/c/a",
 		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:       "/c/n",
@@ -108,7 +108,7 @@ func TestDeniedFiles(t *testing.T) {
 		p := Adapter{}.NewParser()
 		p.Line([]byte(`{"type":"result","subtype":"success","permission_denials":[{` + input + `}]}`))
 		r := p.Result()
-		if got := r.DeniedFiles[r.Denials[0]].Path; got != want {
+		if got := r.Denied[r.Denials[0]].Path; got != want {
 			t.Errorf("%s: want %q, got %q", input, want, got)
 		}
 	}
@@ -154,5 +154,21 @@ func TestAmbiguousFolders(t *testing.T) {
 		if got := (Adapter{}).Usable([]agent.Access{{Path: filepath.Join(dir, name), Mode: agent.Read}}); len(got) != want {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+func TestDeniedCommands(t *testing.T) {
+	p := Adapter{}.NewParser()
+	for _, l := range []string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Bash","input":{"command":"rm x"}},{"type":"tool_use","id":"2","name":"Bash","input":{"command":"npm test"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","is_error":true,"content":"Permission to use Bash with command rm x has been denied."}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"2","is_error":true,"content":"Permission to use Bash has been denied because Claude Code is running in don't ask mode."}]}}`,
+		`{"type":"result","subtype":"success","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"rm x"}},{"tool_name":"Bash","tool_input":{"command":"npm test"}}]}`,
+	} {
+		p.Line([]byte(l))
+	}
+	r := p.Result()
+	if len(r.Denials) != 2 || !r.ByRule["Bash(rm x)"] || r.ByRule["Bash(npm test)"] || r.Denied["Bash(npm test)"].Command != "npm test" {
+		t.Errorf("%+v", r)
 	}
 }

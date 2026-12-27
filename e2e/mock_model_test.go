@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +27,22 @@ var artifactLine = regexp.MustCompile(`(?m)^\s*- (/.*/\.haro/artifacts/.+)$`)
 
 var resultPath = regexp.MustCompile(`/.*/\.haro/artifacts/result\.json`)
 
-// plan decides what the scripted model does for a prompt: its work and, when
+// plan decides what the mock model does for a prompt: its work and, when
 // Haro asks for it, the result of the step.
 func plan(prompt string) []toolCall {
 	calls := work(prompt)
 	if file := resultPath.FindString(prompt); file != "" {
-		calls = append(calls, toolCall{"write", obj{"filePath": file, "content": `{"outcome":"pass","summary":"scripted","findings":[]}`}})
+		end := func(outcome string) toolCall {
+			return toolCall{"write", obj{"filePath": file, "content": `{"outcome":"` + outcome + `","summary":"scripted","findings":[]}`}}
+		}
+		if strings.Contains(prompt, "NEEDS-IT") { // it stops, and repeats its work when it continues
+			calls = append(slices.Clone(calls), end("needs_access"))
+			if strings.Contains(prompt, "You stopped because") {
+				return append(append(calls, work(prompt)...), end("pass"))
+			}
+			return calls
+		}
+		calls = append(calls, end("pass"))
 	}
 	return calls
 }
@@ -63,8 +74,8 @@ func work(prompt string) []toolCall {
 	return write("greet.sh", greet)
 }
 
-// scriptedModel is an OpenAI-compatible server that follows plan.
-func scriptedModel(t *testing.T) string {
+// mockModel is an OpenAI-compatible server that follows plan.
+func mockModel(t *testing.T) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Tools    []any `json:"tools"`
@@ -131,19 +142,19 @@ func scriptedModel(t *testing.T) string {
 	return srv.URL + "/v1"
 }
 
-// TestOpenCodeWithLocalModel runs the OpenCode found in PATH against a
-// scripted local model: no account, cost or limits, and the user's OpenCode
+// TestOpenCodeWithMockModel runs the OpenCode found in PATH against a
+// mock model: no account, cost or limits, and the user's OpenCode
 // data is not used. It checks what Haro assumes about each new version.
-func TestOpenCodeWithLocalModel(t *testing.T) {
-	if os.Getenv("HARO_REAL_LOCAL") != "1" {
-		t.Skip("set HARO_REAL_LOCAL=1 to run the installed OpenCode against a local model")
+func TestOpenCodeWithMockModel(t *testing.T) {
+	if os.Getenv("HARO_MOCK_MODEL") != "1" {
+		t.Skip("set HARO_MOCK_MODEL=1 to run the installed OpenCode against a mock model")
 	}
 	version, err := exec.Command("opencode", "--version").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("opencode %s", version)
-	url := scriptedModel(t)
+	url := mockModel(t)
 	// One warm-up per environment would download the same files many times.
 	home := t.TempDir()
 	env := func(extra obj) []string {
@@ -197,16 +208,21 @@ steps:
 	for name, c := range map[string]struct {
 		script string
 		cfg    obj
+		reason string
 	}{
-		"ask":      {work, obj{"permission": rules("ask")}},
-		"deny":     {work, obj{"permission": rules("deny")}},
-		"subagent": {delegated, obj{"permission": rules("ask")}},
+		"ask":                      {work, obj{"permission": rules("ask")}, "permission_denied"}, // nor can it write its result
+		"deny":                     {work, obj{"permission": rules("deny")}, "permission_denied"},
+		"subagent that needs it":   {"NEEDS-IT " + delegated, obj{"permission": obj{"bash": "ask"}}, "access_needed"},
+		"subagent that carries on": {delegated, obj{"permission": obj{"bash": "ask"}}, ""},
 		"permissive default agent": {work, obj{"permission": rules("deny"), "default_agent": "mine", "agent": obj{
-			"mine": obj{"mode": "primary", "tools": obj{"bash": true, "edit": true, "write": true}}}}},
+			"mine": obj{"mode": "primary", "tools": obj{"bash": true, "edit": true, "write": true}}}}, "permission_denied"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v, wt := run(t, c.script, 60, c.cfg)
-			want(t, "reason, from "+printed(t, v), get(v, "reason"), "permission_denied")
+			want(t, "reason, from "+printed(t, v), get(v, "reason"), c.reason)
+			if get(v, "attempts.0.denied_permissions") == "" {
+				t.Error("the denial is not shown")
+			}
 			if isThere(wt+"/w.txt") || isThere(wt+"/s.txt") {
 				t.Fatal("a denied action was done")
 			}
@@ -234,7 +250,7 @@ steps:
 `, env(nil)...)
 			p.write("app.txt", "USER-CONTENT")
 			id, _, _ := p.start()
-			v := p.step("awaiting_approval", id, "implement", "--feedback", "SCRIPT ["+strings.ReplaceAll(call, "CHECKOUT", p.dir)+"]")
+			v := p.step("awaiting_approval", id, "implement", "--feedback", "NEEDS-IT SCRIPT ["+strings.ReplaceAll(call, "CHECKOUT", p.dir)+"]")
 			want(t, "reason, from "+printed(t, v), get(v, "reason"), "access_needed")
 			if isThere(p.dir+"/new.txt") || strings.Contains(printed(t, v), "USER-CONTENT") {
 				t.Fatal("the agent reached the checkout")
@@ -255,7 +271,7 @@ steps:
 		}
 		ext = p.folder("ext")
 		id, _, _ = p.start()
-		return p, id, ext, p.ok("step", "run", id, "implement", "--feedback", "SCRIPT "+strings.ReplaceAll(script, "EXT", ext))
+		return p, id, ext, p.ok("step", "run", id, "implement", "--feedback", strings.Replace("SCRIPT "+strings.ReplaceAll(script, "EXT", ext), "SCRIPT NEEDS-IT", "NEEDS-IT SCRIPT", 1))
 	}
 	scratchOf := func(t *testing.T, p *proj, v obj) string {
 		t.Helper()
@@ -300,12 +316,31 @@ steps:
 		})
 	}
 	t.Run("scratch folder after an approval", func(t *testing.T) {
-		p, id, ext, v := scratchProject(t, "", `[{"tool":"write","args":{"filePath":"EXT/a","content":"x"}},{"tool":"write","args":{"filePath":"SCRATCH/b","content":"x"}},{"tool":"write","args":{"filePath":"EXT/c","content":"x"}}]`)
+		p, id, ext, v := scratchProject(t, "", `NEEDS-IT [{"tool":"write","args":{"filePath":"EXT/a","content":"x"}},{"tool":"write","args":{"filePath":"SCRATCH/b","content":"x"}},{"tool":"write","args":{"filePath":"EXT/c","content":"x"}}]`)
 		want(t, "reason, from "+printed(t, v), get(v, "reason"), "access_needed")
 		p.ok("step", "allow", id, "implement")
 		p.step("awaiting_close", id, "implement")
 		if !isThere(scratchOf(t, p, v)+"/b") || !isThere(ext+"/c") {
 			t.Fatal("the session that continued could not write")
+		}
+	})
+	// The project decides with a single word, which an approval must not replace.
+	t.Run("approved command", func(t *testing.T) {
+		p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+		p.write("opencode.json", `{"permission":{"bash":"ask"},"agent":{"build":{"permission":{"bash":{"*":"ask","unlink *":"deny"}}}}}`)
+		p.commit("rules")
+		id, wt, _ := p.start()
+		const line = `echo "a, b" > one.txt && ls *.txt | cat\nprintf '%s' '*' > two.txt`
+		v := p.step("awaiting_approval", id, "implement", "--feedback", `NEEDS-IT SCRIPT [{"tool":"bash","args":{"command":"`+strings.ReplaceAll(line, `"`, `\"`)+`","description":"d"}},{"tool":"bash","args":{"command":"touch no.txt","description":"d"}}]`)
+		command := strings.ReplaceAll(line, `\n`, "\n")
+		contains(t, "request, from "+printed(t, v), get(v, "attempts.0.access_requested"), "command:"+command, "command:touch no.txt")
+		p.ok("step", "allow", id, "implement", "--command", command)
+		v = p.step("awaiting_close", id, "implement") // it could do without the other
+		if !isThere(wt+"/one.txt") || p.read(wt+"/two.txt") != "*" || isThere(wt+"/no.txt") {
+			t.Fatal("only the approved command must run, from " + printed(t, v))
 		}
 	})
 	t.Run("temporary folder of the project", func(t *testing.T) {

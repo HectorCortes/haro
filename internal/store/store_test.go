@@ -10,13 +10,14 @@ import (
 
 func TestStateOfPreviousVersionsIsKept(t *testing.T) {
 	for name, downgrade := range map[string]string{
-		"1": "ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
-		"2": "ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
-		"3": "ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; PRAGMA user_version = 3;",
-		"4": "ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;",
-		"5": "PRAGMA user_version = 5;",
+		"1": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
+		"2": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
+		"3": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; PRAGMA user_version = 3;",
+		"4": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;",
+		"5": "ALTER TABLE steps DROP COLUMN item; PRAGMA user_version = 5;",
+		"6": "PRAGMA user_version = 6;",
 	} {
-		t.Run(name, func(t *testing.T) { testUpgrade(t, "ALTER TABLE steps DROP COLUMN item; "+downgrade) })
+		t.Run(name, func(t *testing.T) { testUpgrade(t, "DROP TABLE approved_commands; "+downgrade) })
 	}
 }
 
@@ -59,6 +60,13 @@ func testUpgrade(t *testing.T, downgrade string) {
 		}
 	}
 	if got, err := s.Approvals(ctx, "e"); err != nil || len(got) != 1 || got[0].Mode != agent.Read {
+		t.Fatalf("%+v %v", got, err)
+	}
+	command := agent.Access{Command: "a && b", Mode: agent.Run, Parts: []string{"a", "b"}}
+	if err := s.Update(ctx, func(tx *Tx) { tx.Approve("e", "a", command); tx.Approve("e", "a", command) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Approvals(ctx, "e"); err != nil || len(got) != 2 || got[1].Command != "a && b" || len(got[1].Parts) != 2 || got[1].Mode != agent.Run {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if list, err = s.Attempts(ctx, "e", "a"); err != nil || list[0].Result == nil || list[0].Result.Summary != "ok" || len(list[0].ModelsUsed) != 1 {
