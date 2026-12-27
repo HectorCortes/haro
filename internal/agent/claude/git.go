@@ -31,6 +31,9 @@ func (Adapter) Git(in agent.Invocation) []string {
 func gitRules(in agent.Invocation) (allow, deny []string, ask bool) {
 	git := (Adapter{}).Git(in)
 	if len(git) == 0 {
+		if in.Haro != "" {
+			return nil, nil, false // the hook denies it, so that the user can approve one
+		}
 		return nil, []string{"Bash(git *)"}, false
 	}
 	if slices.Equal(git, []string{agent.GitAll}) {
@@ -56,6 +59,11 @@ type policy struct {
 	// Approved has the digest of each command that the user approved. They are
 	// not written as rules, where some characters would allow other commands.
 	Approved []string
+	// ApprovedParts identifies the simple commands in them that say all they do.
+	ApprovedParts []string
+	// Any and Forbid are Invocation.AnyCommand and Invocation.Forbid.
+	Any    bool
+	Forbid []string
 }
 
 func digest(command string) string {
@@ -65,9 +73,14 @@ func digest(command string) string {
 
 func hookArg(in agent.Invocation) string {
 	_, _, ask := gitRules(in)
-	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil}
+	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil, nil, in.AnyCommand, in.Forbid}
 	for _, c := range in.Commands {
 		p.Approved = append(p.Approved, digest(c.Command))
+		eachCommand(in.Worktree, c.Command, false, func(c simple) {
+			if c.plain {
+				p.ApprovedParts = append(p.ApprovedParts, part(c))
+			}
+		})
 	}
 	data, _ := json.Marshal(p)
 	return base64.RawURLEncoding.EncodeToString(data)
@@ -108,8 +121,15 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 	var decision, reason string
 	if cwd := agent.Real(call.Cwd); slices.Contains(p.Approved, digest(call.Input.Command)) && !call.Input.NoSandbox && (inside(cwd, p.Worktree) || p.scratch(cwd)) {
 		decision, reason = "allow", "The user approved this command"
-	} else if p.Ask {
-		decision, reason = p.decide(call.Cwd, call.Input.Command)
+	} else if why := p.forbidden(call.Cwd, call.Input.Command, false); why != "" {
+		decision, reason = "deny", why
+	} else {
+		if p.Ask {
+			decision, reason = p.decide(call.Cwd, call.Input.Command)
+		}
+		if decision == "" && p.Any && !call.Input.NoSandbox {
+			decision, reason = "allow", "The project allows any command"
+		}
 	}
 	if decision == "" {
 		return nil
@@ -225,6 +245,9 @@ func gitCall(words []string, cwd string) (name string, args []string, dir string
 		case w == "-C" && i+1 < len(words):
 			i++
 			dir = resolve(dir, words[i])
+		case slices.Contains([]string{"-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}, w):
+			i++ // its value
+			ok = false
 		case strings.HasPrefix(w, "-"):
 			ok = false
 		default:

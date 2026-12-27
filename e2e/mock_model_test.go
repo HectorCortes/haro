@@ -157,6 +157,20 @@ func TestOpenCodeWithMockModel(t *testing.T) {
 	url := mockModel(t)
 	// One warm-up per environment would download the same files many times.
 	home := t.TempDir()
+	// In a new configuration folder, OpenCode installs a package inside its own
+	// process, which can take more than 1 GB and stall it. It skips it if it
+	// cannot write there.
+	settings := home + "/CONFIG/opencode"
+	if err := os.MkdirAll(settings, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings+"/.gitignore", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(settings, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(settings, 0o755) })
 	env := func(extra obj) []string {
 		cfg := obj{"provider": obj{"local": obj{"npm": "@ai-sdk/openai-compatible", "name": "local",
 			"options": obj{"baseURL": url, "apiKey": "none"},
@@ -341,6 +355,26 @@ steps:
 		v = p.step("awaiting_close", id, "implement") // it could do without the other
 		if !isThere(wt+"/one.txt") || p.read(wt+"/two.txt") != "*" || isThere(wt+"/no.txt") {
 			t.Fatal("only the approved command must run, from " + printed(t, v))
+		}
+	})
+	t.Run("any command", func(t *testing.T) {
+		p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+		p.write(".haro/config.yaml", "version: 1\ncommands: {allow: all}\n")
+		p.write("opencode.json", `{"permission":{"bash":"ask"},"agent":{"build":{"permission":{"bash":{"*":"ask","unlink *":"deny"}}}}}`)
+		p.commit("rules")
+		id, wt, _ := p.start()
+		v := p.step("awaiting_approval", id, "implement", "--feedback", `NEEDS-IT SCRIPT [{"tool":"bash","args":{"command":"echo a > a.txt && cp a.txt b.txt","description":"d"}},{"tool":"bash","args":{"command":"unlink a.txt","description":"d"}},{"tool":"bash","args":{"command":"git push","description":"d"}}]`)
+		want(t, "requests, from "+printed(t, v), get(v, "attempts.0.access_requested"), "[map[access:run command:unlink a.txt parts:[unlink a.txt]] map[access:run command:git push parts:[git push]]]")
+		if !isThere(wt+"/a.txt") || !isThere(wt+"/b.txt") {
+			t.Fatal("the other command did not run")
+		}
+		p.ok("step", "allow", id, "implement", "--command", "unlink a.txt")
+		p.step("awaiting_close", id, "implement")
+		if isThere(wt + "/a.txt") {
+			t.Fatal("the approved command did not run")
 		}
 	})
 	t.Run("temporary folder of the project", func(t *testing.T) {

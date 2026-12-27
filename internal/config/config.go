@@ -72,6 +72,18 @@ func (g *Git) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// Commands says which shell commands the agents can run.
+type Commands struct {
+	// Allow is "all", or "" to ask about the ones that nothing else allows.
+	Allow string `yaml:"allow"`
+	// Forbid lists the ones that always need the user, as patterns with *. With
+	// Allow, nil means DefaultForbid.
+	Forbid []string `yaml:"forbid"`
+}
+
+// DefaultForbid are commands whose effects leave the computer.
+var DefaultForbid = []string{"git push *", "gh pr merge *", "gh release *", "gh repo *", "npm publish *"}
+
 // Worktree configures how each execution's folder is prepared.
 type Worktree struct {
 	// Copy lists git-ignored files to copy from the main checkout.
@@ -86,6 +98,7 @@ type Worktree struct {
 type Config struct {
 	Version   int                `yaml:"version"`
 	Harnesses map[string]Harness `yaml:"harnesses"`
+	Commands  Commands           `yaml:"commands"`
 	Worktree  Worktree           `yaml:"worktree"`
 	// ShowUsage adds what a step used to the answer of the command that ends it.
 	ShowUsage bool `yaml:"show_usage"`
@@ -120,6 +133,17 @@ func Load(root string) (*Config, error) {
 		if strings.HasPrefix(h.Agent, "-") {
 			return nil, fmt.Errorf(".haro/config.yaml: harnesses.%s.agent: invalid value %q", name, h.Agent)
 		}
+	}
+	if c.Commands.Allow != "" && c.Commands.Allow != "all" {
+		return nil, fmt.Errorf(".haro/config.yaml: commands.allow must be all, or not be there, found %q", c.Commands.Allow)
+	}
+	for _, p := range c.Commands.Forbid {
+		if strings.TrimSpace(p) != p || p == "" {
+			return nil, fmt.Errorf(".haro/config.yaml: commands.forbid: invalid pattern %q", p)
+		}
+	}
+	if c.Commands.Allow != "" && c.Commands.Forbid == nil {
+		c.Commands.Forbid = slices.Clone(DefaultForbid)
 	}
 	for field, paths := range map[string][]string{"copy": c.Worktree.Copy, "ignore": c.Worktree.Ignore} {
 		for _, p := range paths {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -328,7 +329,7 @@ func (s *session) invocation(c workflow.Candidate, access []agent.Access, scratc
 			places = append(places, a)
 		}
 	}
-	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self,
+	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self, AnyCommand: s.cfg.Commands.Allow != "", Forbid: s.cfg.Commands.Forbid,
 		Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env}
 	if usable, _ := s.agents[c.Harness].Scratch(in); !usable {
 		in.Scratch = ""
@@ -484,6 +485,19 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		if in.Scratch != "" {
 			env = append(env, ceiling(in))
 		}
+		if in.Rules, err = s.inspect(ctx, c.Harness, in, env, s.tag(def.ID, a.Number)); err != nil {
+			switch cause := context.Cause(ctx); {
+			case errors.Is(cause, errCancelled):
+				a.Status, a.Reason = cancelled, cancelled
+			case cause != nil && !errors.Is(cause, errTimeout):
+				a.Status, a.Reason = interrupted, interrupted
+			case cause != nil:
+				a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
+			default:
+				a.Reason, a.Message = "agent_failed", err.Error()
+			}
+			return nil
+		}
 		env = append(env, adapter.Env(in)...)
 		parser = adapter.NewParser()
 		reader, diagnostics = &lines{each: parser.Line}, &lines{each: func(line []byte) {
@@ -550,6 +564,37 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	}
 	return actions
 }
+
+// inspect returns the rules of a CLI, if its adapter needs them.
+func (s *session) inspect(ctx context.Context, harness string, in agent.Invocation, env []string, tag string) ([]byte, error) {
+	adapter, ok := s.agents[harness].(agent.Inspector)
+	if !ok {
+		return nil, nil
+	}
+	args := adapter.Inspect(in)
+	if args == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
+	defer cancel()
+	var out, diagnostics bytes.Buffer
+	cmd := exec.Command(s.binary(harness), args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(env, "PWD="+s.wt.Dir), &out, &diagnostics
+	err := process.Run(ctx, cmd, tag)
+	if err != nil {
+		err = errors.New(strings.TrimSpace(err.Error() + " " + lastLine(diagnostics.String())))
+	}
+	if err == nil {
+		in.Rules = out.Bytes()
+		err = adapter.CheckRules(in)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("commands.allow needs the rules of %s: %w", harness, err)
+	}
+	return in.Rules, nil
+}
+
+const inspectTimeout = time.Minute
 
 const permissionDenied = "permission_denied"
 

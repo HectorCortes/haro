@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,7 +53,7 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 	if len(in.Access) > 0 {
 		text += "\n\nIn total, outside your worktree you can " + describeAccess(in.Access) + "."
 	}
-	text += commandsText(in.Commands, "\n\n")
+	text += commandsText(in, "\n\n")
 	if feedback != "" {
 		text += "\n\nThe user also says:\n\n" + feedback
 	}
@@ -65,11 +66,15 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 
 // commandsText lists the approved commands, each in a block of its own so that
 // nothing in it is taken for something else.
-func commandsText(list []agent.Access, before string) string {
+func commandsText(in agent.Invocation, before string) string {
+	list := in.Commands
 	if len(list) == 0 {
 		return ""
 	}
 	text := before + "The user approved these commands. Run them only with exactly this text, from your worktree:"
+	if in.AnyCommand {
+		text = before + "The user approved these commands. Do not change their arguments; they can be part of a longer line:"
+	}
 	for _, a := range list {
 		fence := "```"
 		for strings.Contains(a.Command, fence) {
@@ -98,7 +103,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	}
 	operating += "\n- Any other file or folder outside your worktree needs the user's approval. Only if the step cannot be done without it, try to use it once with your file tools; when it is denied, stop and report needs_access. Haro asks the user, and you continue from there. Do not look for another way."
 	operating += "\n- If a command is denied, do not try variants of it: go on without it if you can. Only if the step cannot be done without it, stop and report needs_access. Haro asks the user about that exact command, and you continue from there. Write it as you really need it."
-	operating += commandsText(in.Commands, "\n- ")
+	operating += commandsText(in, "\n- ")
 	if len(def.Produces) > 0 {
 		operating += "\n- This step must leave these files, at exactly these paths. They are kept outside the commit:"
 		for _, a := range def.Produces {
@@ -120,7 +125,9 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	git := s.agents[harness].Git(in)
 	if len(in.Allow) > 0 {
 		tools := slices.Clone(in.Allow)
-		if slices.Equal(git, []string{agent.GitAll}) {
+		if in.AnyCommand {
+			tools = append(tools, "any command in a shell, with the exceptions below")
+		} else if slices.Equal(git, []string{agent.GitAll}) {
 			tools = append(tools, "any git command in a shell")
 		} else if len(git) > 0 {
 			tools = append(tools, "these git commands in a shell: "+strings.Join(git, ", "))
@@ -128,7 +135,12 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		operating += "\n- These are the only tools you may use: " + strings.Join(tools, ", ") +
 			". Any other is denied: do not try one only to look around, such as listing files in a shell."
 	}
+	if len(in.Forbid) > 0 {
+		operating += "\n- These commands need the user's approval, where * is any text: `" + strings.Join(in.Forbid, "`, `") + "`. Do not use another way to get the same effect."
+	}
 	switch {
+	case in.AnyCommand && git != nil && !slices.Equal(git, []string{agent.GitAll}):
+		operating += "\n- Git commands other than these also need the user's approval: " + cmp.Or(strings.Join(git, ", "), "none") + "."
 	case slices.Equal(git, []string{agent.GitAll}):
 		operating += "\n- Do not change the user's other branches, remotes or git configuration."
 	case len(git) > 0:

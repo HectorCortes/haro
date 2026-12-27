@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -80,5 +81,51 @@ func TestPartsOfACommand(t *testing.T) {
 		if got := strings.Join(parts(c.request, c.command, c.subagent), "|"); got != c.want {
 			t.Errorf("%s: want %s, got %s", c.request, c.want, got)
 		}
+	}
+}
+
+func TestAnyCommand(t *testing.T) {
+	rules := func(list string) []byte {
+		return []byte(`{"permission":[{"permission":"*","action":"allow","pattern":"*"},` + list + `{"permission":"edit","action":"deny","pattern":"*"}]}`)
+	}
+	for list, want := range map[string]string{
+		"": `{"*":"allow","git push *":"ask"}`,
+		`{"permission":"bash","pattern":"*","action":"ask"},{"permission":"bash","pattern":"rm -rf *","action":"ask"},{"permission":"bash","pattern":"ssh *","action":"deny"},{"permission":"bash","pattern":"ssh -V","action":"allow"},`: `{"*":"allow","rm -rf *":"ask","ssh *":"ask","ssh -V":"allow","git push *":"ask"}`,
+		`{"permission":"bash","pattern":"ls *","action":"deny"},{"permission":"bash","pattern":"*","action":"deny"},`:                                                                                                                     `{}`,
+		`{"permission":"bash","pattern":"*","action":"deny"},{"permission":"bash","pattern":"git *","action":"allow"},`:                                                                                                                   `{"git push *":"ask"}`,
+	} {
+		in := agent.Invocation{AnyCommand: true, Forbid: []string{"git push *"}, Rules: rules(list)}
+		if err := (Adapter{}).CheckRules(in); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := commandRules(in); string(got.json()) != want {
+			t.Errorf("%s:\nwant %s\ngot  %s", list, want, got.json())
+		}
+	}
+	if err := (Adapter{}).CheckRules(agent.Invocation{AnyCommand: true, Rules: []byte("x")}); err == nil {
+		t.Error("rules that cannot be read were accepted")
+	}
+	in := agent.Invocation{AnyCommand: true, Rules: rules(""), Env: map[string]string{configVariable: ""}, Commands: []agent.Access{{Command: "git push", Mode: agent.Run, Parts: []string{"git push"}}}}
+	if got := (Adapter{}).Env(in)[0]; !strings.Contains(got, `"build":{"permission":{"b?sh":{"*":"allow","git push":"allow"}}}`) || !strings.Contains(got, `"permission":{"b?sh":{"*":"allow"}},"agent"`) {
+		t.Error(got)
+	}
+}
+
+// TestSharedRules checks that other agents do not get what the project denies
+// and only the main one is allowed.
+func TestSharedRules(t *testing.T) {
+	for list, want := range map[string]string{
+		`{"permission":"bash","pattern":"*","action":"deny"},{"permission":"bash","pattern":"*","action":"allow"}`:                                                            `{"git push *":"ask"}`,
+		`{"permission":"bash","pattern":"ssh *","action":"deny"},{"permission":"bash","pattern":"ssh *","action":"allow"},{"permission":"bash","pattern":"x","action":"ask"}`: `{"*":"allow","x":"ask","ssh *":"ask","git push *":"ask"}`,
+	} {
+		_, got := commandRules(agent.Invocation{AnyCommand: true, Forbid: []string{"git push *"}, Rules: []byte(`{"permission":[` + list + `]}`)})
+		if string(got.json()) != want {
+			t.Errorf("%s:\nwant %s\ngot  %s", list, want, got.json())
+		}
+	}
+	// Without a scratch folder nor approvals, the subagents have nothing to add.
+	in := agent.Invocation{Forbid: []string{"git push *"}, Env: map[string]string{configVariable: ""}}
+	if _, value, _ := strings.Cut((Adapter{}).Env(in)[0], "="); !json.Valid([]byte(value)) {
+		t.Error(value)
 	}
 }

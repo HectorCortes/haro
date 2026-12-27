@@ -118,3 +118,33 @@ func TestCommandsThatCannotBeApproved(t *testing.T) {
 		p.step("awaiting_close", id, "design")
 	}
 }
+
+func TestAnyCommandExceptTheForbiddenOnes(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	p.write(".haro/config.yaml", "version: 1\ncommands: {allow: all}\nharnesses:\n  claude: {allow: [Read, Edit]}\n")
+	id, wt, _ := p.start()
+	p.agent("design", `DENY="git push origin x"`+needsAccess)
+	v := p.step("awaiting_approval", id, "design")
+	contains(t, "request", get(v, "attempts.0.access_requested"), "command:git push origin x")
+	contains(t, "prompt", p.prompt("design"), "any command in a shell", "`git push *`, `gh pr merge *`", "log, diff, show")
+	for command, want := range map[string]string{"npm test > a": "allow", "gh pr view 1": "allow", "gh pr merge 1": "deny", "git push origin x": "deny", "git commit": "deny"} {
+		contains(t, command, p.decision("00-claude-design", wt, command), `"permissionDecision":"`+want+`"`)
+	}
+	p.ok("step", "allow", id, "design")
+	p.agent("design", design)
+	p.step("awaiting_close", id, "design")
+	contains(t, "approved", p.decision("01-claude-design", wt, "git push origin x"), `"permissionDecision":"allow"`)
+	p.ok("step", "complete", id, "design")
+
+	v = p.step("awaiting_close", id, "implement") // OpenCode does not say its rules, so the next agent works
+	contains(t, "message", dump(v), "commands.allow needs the rules of opencode")
+	p.write(p.fake+"/rules.json", `{"permission":[{"permission":"bash","pattern":"*","action":"ask"},{"permission":"bash","pattern":"ssh *","action":"deny"}]}`)
+	p.step("awaiting_close", id, "implement", "--harness", "opencode")
+	contains(t, "rules", p.read(p.fake+"/config-implement"), `"b?sh":{"*":"allow","ssh *":"ask","git push *":"ask"`)
+
+	for _, bad := range []string{"{allow: some}", "{forbid: ['']}", "{deny: [x]}"} {
+		p.write(".haro/config.yaml", "version: 1\ncommands: "+bad+"\n")
+		p.fails("invalid_config", "status")
+	}
+}
