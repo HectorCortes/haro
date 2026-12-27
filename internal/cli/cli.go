@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +41,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro steps next <execution>
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
                 [--feedback T | --feedback-file F] [--accept-changes] [--detach]
-  haro step wait <execution> <step> [--timeout SECONDS]
+  haro step wait <execution> <step> [--timeout SECONDS|5m]
   haro step complete <execution> <step> [--message T] [--accept-changes]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
@@ -92,6 +94,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		}
 	}
 	out, err := a.dispatch(ctx, args)
+	if errors.Is(err, flag.ErrHelp) {
+		_, _ = io.WriteString(a.Stdout, help(args))
+		return 0
+	}
 	code := 0
 	if err != nil {
 		var known *engine.Error
@@ -107,6 +113,27 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	return code
 }
 
+// help returns the lines of the usage about a command, or about the ones that
+// begin like it, and all of it if there are none.
+func help(args []string) string {
+	for n := min(len(args), 2); n > 0; n-- {
+		var found strings.Builder
+		matches := false
+		for line := range strings.Lines(usage) {
+			if words := strings.Fields(line); strings.HasPrefix(line, "  haro ") {
+				matches = len(words) > n && slices.Equal(words[1:n+1], args[:n])
+			}
+			if matches {
+				found.WriteString(line)
+			}
+		}
+		if found.Len() > 0 {
+			return found.String()
+		}
+	}
+	return usage
+}
+
 func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 	switch strings.Join(args, " ") {
 	case "init":
@@ -119,10 +146,13 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 		if len(args) < len(words) || strings.Join(args[:len(words)], " ") != c.name {
 			continue
 		}
+		positional, err := parse(c, args[len(words):])
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, err
+		}
 		if step := os.Getenv("HARO_STEP"); step != "" && !c.reads {
 			return nil, &engine.Error{Code: "inside_step", Message: "an agent running step " + step + " cannot change executions"}
 		}
-		positional, err := parse(c, args[len(words):])
 		if err != nil {
 			return nil, err
 		}
@@ -132,6 +162,9 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 		}
 		defer e.Close()
 		return c.run(ctx, e, positional)
+	}
+	if last := args[len(args)-1]; last == "--help" || last == "-h" { // haro step --help
+		return nil, flag.ErrHelp
 	}
 	return nil, &engine.Error{Code: "unknown_command", Message: fmt.Sprintf("unknown command %q; see 'haro help'", strings.Join(args, " "))}
 }
@@ -145,7 +178,9 @@ func parse(c command, args []string) ([]string, error) {
 	}
 	var positional []string
 	for len(args) > 0 {
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+			return nil, err
+		} else if err != nil {
 			return nil, usageError("%s: %v", c.name, err)
 		}
 		if args = fs.Args(); len(args) > 0 {
@@ -182,7 +217,7 @@ func (a *App) commands(all []string) []command {
 	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
-	var timeout int
+	timeout := seconds(5 * time.Minute)
 	stepArgs := []string{"<execution>", "<step>"}
 	feedbackFlags := func(fs *flag.FlagSet) {
 		fs.StringVar(&feedback, "feedback", "", "")
@@ -248,9 +283,9 @@ func (a *App) commands(all []string) []command {
 			return e.RunStep(ctx, p[0], p[1], opts)
 		}},
 		{name: "step wait", args: stepArgs, reads: true, flags: func(fs *flag.FlagSet) {
-			fs.IntVar(&timeout, "timeout", 300, "")
+			fs.Var(&timeout, "timeout", "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.WaitStep(ctx, p[0], p[1], time.Duration(timeout)*time.Second)
+			return e.WaitStep(ctx, p[0], p[1], time.Duration(timeout))
 		}},
 		{name: "step complete", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&message, "message", "", "")
@@ -296,6 +331,23 @@ func (a *App) commands(all []string) []command {
 			return e.Report(ctx, p[0])
 		}},
 	}
+}
+
+// seconds is a time given as a number of seconds or with units, such as 5m.
+type seconds time.Duration
+
+func (s *seconds) String() string { return time.Duration(*s).String() }
+
+func (s *seconds) Set(text string) error {
+	if n, err := strconv.Atoi(text); err == nil {
+		text = fmt.Sprintf("%ds", n)
+	}
+	d, err := time.ParseDuration(text)
+	if err != nil {
+		return errors.New("use a number of seconds, or a time such as 90s or 5m")
+	}
+	*s = seconds(d)
+	return nil
 }
 
 const maxText = 256 * 1024

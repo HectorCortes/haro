@@ -104,4 +104,25 @@ The product definition is the specification. References below use its section na
 - Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so agents were working without this project's conventions. `CLAUDE.md` now includes it; checked with 2.1.245.
 - Measured for a later change, with 2.1.245 and Sonnet 5: a step starts with about 79,000 tokens on this computer, of which 31,000 are the user's personal instructions, 15,000 MCP servers and 15,000 tools that Haro does not allow. Without them, 18,000.
 - Risk: none.
+- DeepSeek Flash is again the first verifier (2026-12-27, approved by the user). The previous change had made it the alternative to Sonnet 5.6 without measuring either. They were then compared: a past change (#23) with six planted defects that the test suite does not detect, verified with this workflow's instructions and permissions.
+
+  | Verifier | Defects found, terse design | Time | Cost (USD) |
+  |---|---|---|---|
+  | DeepSeek Flash, 4 runs | 6, 6, 5, 5 | 4 to 11 min | 0.03 to 0.04 |
+  | Sonnet 5.6, 1 run | 6 | 2.2 min | 0.76 |
+  | Haiku 5.5, 2 runs | 3, 3 | 2.6 min | 0.04 |
+  | GPT-6 Luna, 2 runs | 1, and one without a result | 4.5 min | not reported |
+  | DeepSeek V4 Pro, 1 run | no result: asked for access to `/tmp` | 3.1 min | 0.12 |
+  | MiMo 2.6 Flash (free), 1 run | no result in 25 min | 25 min | 0 |
+  | Muse Ember 1.1 (free), 2 runs | 6, 6 | 3.4 and 6.2 min | 0 |
+  | DeepSeek V4.1 Flash (free), 1 run | 4 | 4.8 min | 0 |
+  | Hy4 Flash (free), 1 run | 3 | 6.7 min | 0 |
+  | Big Pickle (free), 1 run | 3 | 7.7 min | 0 |
+  | Nemotron 3.5 Super (free), 1 run | 0, and it approved the change | 3.9 min | 0 |
+  | Iceman (free), 1 run | no result: asked for access to `/tmp` | 5.6 min | 0 |
+
+  With a design that spelled out the requirements, DeepSeek Flash, Haiku and Sonnet found all six, so that round does not tell them apart. One change, few runs, judged by the orchestrator. GLM, Kimi, Qwen and MiniMax were not measured: the account's key had expired.
+- The free models were measured later the same day, and Muse Ember 1.1 goes first in `verify`: it found as much as the best ones, and the user asked for the cheapest among equals. Its free quota ran out in the third and fourth runs; Haro then used DeepSeek Flash by itself, which found 5 in one and asked for access to `/tmp` in the other. These two runs are not in the row of DeepSeek. OpenCode can withdraw a free model at any time, and its provider may keep what it receives; this repository is public.
+- Before, five of six DeepSeek Flash runs ended without a result, stopped by a permission, mostly for creating test repositories. `verify.md` now says what the agent can do with git; with it, four of four finished. The design was also changed between both rounds. Haiku was marked as failed in all three runs, after writing its result, for joining an unlisted command to an allowed one.
+- Risk: none.
 - `git: read` includes `ls-files` (2026-12-27). A real agent (`claude-haiku-5-5`) asked for the files of the project with it in two of two runs, and the step failed with `permission_denied` although the command only reads. It has the same limits as the others: its own worktree and the approved folders. Risk: permissions; tests cover lists of patterns read from the user's checkout.
