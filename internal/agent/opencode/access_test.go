@@ -58,7 +58,7 @@ func TestScratchFolder(t *testing.T) {
 func TestApprovedCommands(t *testing.T) {
 	const config = `{"experimental":{"continue_loop_on_deny":false},"agent":{"build":{"permission":{"bash":"ask"}}}}`
 	in := agent.Invocation{Env: map[string]string{configVariable: config}, Commands: []agent.Access{
-		{Command: "ls *.go | cat", Mode: agent.Run, Parts: []string{"ls *.go", "cat"}}, {Command: `~/x "a?"`, Mode: agent.Run}}}
+		{Command: "ls *.go | cat", Mode: agent.Run, Parts: []string{"ls *.go", "cat"}}, {Command: `~/x "a?"`, Mode: agent.Run, Parts: []string{`~/x "a?"`}}}}
 	const rules = `"b?sh":{"ls ?.go":"allow","cat":"allow","?/x \"a?\"":"allow"}}}`
 	want := configVariable + `={"experimental":{"continue_loop_on_deny":false},"agent":{"build":{"permission":{"bash":"ask",` + rules +
 		`,"general":{"permission":{` + rules + `,"explore":{"permission":{` + rules + `}}`

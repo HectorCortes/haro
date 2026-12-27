@@ -50,11 +50,19 @@ func TestApprovalOfACommand(t *testing.T) {
 	contains(t, "prompt", p.prompt("design"), "```\nnpm test -- *\n```")
 	p.ok("step", "complete", id, "design")
 
-	p.step("awaiting_close", id, "implement") // it lasts for the execution, with any agent
+	// The rules of OpenCode can deny it, and the approval would prevail.
+	p.agent("implement", `DENY="npm test -- *"`+needsAccess)
+	p.step("awaiting_approval", id, "implement")
+	lacks(t, "configuration", p.read(p.fake+"/config-implement"), "npm test")
+	lacks(t, "prompt", p.prompt("implement"), "npm test")
+	p.ok("step", "allow", id, "implement")
+	p.agent("implement", "echo x > feature.txt")
+	p.step("awaiting_close", id, "implement")
 	contains(t, "configuration", p.read(p.fake+"/config-implement"), `"b?sh":{"npm test -- ?":"allow"}`)
+	p.step("awaiting_close", id, "implement", "--harness", "claude") // it lasts for the execution
 	contains(t, "prompt", p.prompt("implement"), "```\nnpm test -- *\n```")
 	r := p.ok("report", id)
-	want(t, "report", get(r, "approved_access"), "[map[access:run command:npm test -- * step:design]]")
+	want(t, "report", get(r, "approved_access"), "[map[access:run command:npm test -- * parts:[npm test -- *] step:implement]]")
 	contains(t, "events", dump(r["events"]), "access_approved", "npm test")
 
 	other, _, _ := p.start()

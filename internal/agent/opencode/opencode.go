@@ -58,10 +58,15 @@ func (Adapter) Check(in agent.Invocation) error {
 
 // Usable implements agent.Adapter. OpenCode has one permission for reading and
 // writing outside its folder. Adding a rule for edits would replace the ones of
-// the project when they are written as a single word.
+// the project when they are written as a single word. A command must have been asked
+// for by OpenCode, which has its parts: its rules could deny one that another CLI
+// asked for, and an approval prevails over them.
 func (Adapter) Usable(list []agent.Access) []agent.Access {
 	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool {
-		return a.Command == "" && (a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?")) // wildcards cannot be escaped
+		if a.Command != "" {
+			return len(a.Parts) == 0
+		}
+		return a.Mode != agent.Write || strings.ContainsAny(a.Path+a.Link, "*?") // wildcards cannot be escaped
 	})
 }
 
@@ -150,11 +155,7 @@ func allowCommands(config *object, commands []agent.Access) {
 	permission := config.child("permission")
 	rules := permission.child(shell)
 	for _, c := range commands {
-		parts := c.Parts
-		if len(parts) == 0 {
-			parts = []string{c.Command}
-		}
-		for _, part := range parts {
+		for _, part := range c.Parts {
 			rules.set(literal(part), json.RawMessage(`"allow"`))
 		}
 	}
