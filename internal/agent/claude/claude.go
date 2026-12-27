@@ -73,6 +73,30 @@ func (Adapter) Usable(list []agent.Access) []agent.Access {
 	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool { return slices.ContainsFunc(a.Paths(), ambiguous) })
 }
 
+// Scratch implements agent.Adapter.
+func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
+	note = "\n- In your scratch folder, the tools Read, Edit and Write work"
+	if len(in.Allow) > 0 {
+		note += " even if they are not in that list"
+	}
+	note += ". In a shell, the same limits apply there as in your worktree."
+	if _, _, ask := gitRules(in); ask && in.Haro != "" {
+		where := "in your scratch folder"
+		if editsWorktree(in) {
+			where += " and your worktree"
+		}
+		note += " You can also create folders with mkdir " + where + ": write each path in full, without variables, braces, wildcards or \"..\"." +
+			"\n- Git is denied in your scratch folder: do not create repositories there."
+	}
+	return len(a.Usable([]agent.Access{{Path: in.Scratch, Mode: agent.Write}})) == 1, note
+}
+
+// editsWorktree reports whether the project lets the agent change any file of
+// the worktree.
+func editsWorktree(in agent.Invocation) bool {
+	return in.Worktree != "" && slices.Contains(limited(in), "Edit("+rulePath(in.Worktree)+"/**)")
+}
+
 // ambiguous reports whether the rules for a path would also cover another one
 // that exists, because of a character that cannot be written in a rule.
 func ambiguous(path string) bool {
@@ -109,9 +133,9 @@ func matches(pattern, name string) bool {
 }
 
 // limited replaces the rules that allow using any file by ones that cover the
-// worktree and the access granted. Claude Code has a single kind of path rule
-// for all the tools that change files; it ignores the ones written as
-// Write(path).
+// worktree, the access granted and the scratch folder. Claude Code has a single
+// kind of path rule for all the tools that change files; it ignores the ones
+// written as Write(path).
 func limited(in agent.Invocation) []string {
 	var rules []string
 	add := func(rule string) {
@@ -136,7 +160,7 @@ func limited(in agent.Invocation) []string {
 		}
 		add(rule)
 	}
-	for _, a := range in.Access {
+	for _, a := range in.Places() {
 		tools := readers
 		if a.Mode == agent.Write {
 			tools = append(slices.Clone(readers), "Edit")

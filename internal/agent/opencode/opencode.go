@@ -68,22 +68,57 @@ func (Adapter) Usable(list []agent.Access) []agent.Access {
 // configVariable holds configuration that OpenCode adds to the one in files.
 const configVariable = "OPENCODE_CONFIG_CONTENT"
 
-// Env implements agent.Adapter.
-func (Adapter) Env(in agent.Invocation) []string {
-	if len(in.Access) == 0 {
-		return nil
-	}
+// userConfig returns the configuration that the user has in the variable.
+func userConfig(in agent.Invocation) (object, error) {
 	text, ok := in.Env[configVariable]
 	if !ok {
 		text = os.Getenv(configVariable)
 	}
-	config, err := parseObject([]byte(text))
+	return parseObject([]byte(text))
+}
+
+// Scratch implements agent.Adapter.
+func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
+	_, err := userConfig(in)
+	return err == nil && len(a.Usable([]agent.Access{{Path: in.Scratch, Mode: agent.Write}})) == 1, ""
+}
+
+// Env implements agent.Adapter.
+func (Adapter) Env(in agent.Invocation) []string {
+	if len(in.Places()) == 0 {
+		return nil
+	}
+	config, err := userConfig(in)
 	if err != nil {
 		return nil // the user's own stays, and the access is denied
 	}
+	if len(in.Access) > 0 {
+		allowFolders(&config, in.Access)
+	}
+	if in.Scratch != "" {
+		// Every step has this folder, so it cannot go with the rules of the
+		// project: a list would replace "external_directory": "allow". The ones
+		// of an agent are added to them, but its subagents do not inherit them.
+		agents := config.child("agent")
+		for _, name := range append([]string{cmp.Or(in.Agent, defaultAgent)}, subagents...) {
+			one := agents.child(name)
+			allowFolders(&one, []agent.Access{{Path: in.Scratch, Mode: agent.Write}})
+			agents.set(name, one.json())
+		}
+		config.set("agent", agents.json())
+	}
+	return []string{configVariable + "=" + string(config.json())}
+}
+
+// subagents are the ones that OpenCode brings.
+var subagents = []string{"general", "explore"}
+
+// allowFolders adds rules to the permissions in a configuration, of the project
+// or of an agent.
+func allowFolders(config *object, places []agent.Access) {
 	permission := config.child("permission")
 	folders := permission.child("external_directory")
-	for _, a := range in.Access {
+	for _, a := range places {
 		for _, path := range a.Paths() {
 			path = filepath.ToSlash(path)
 			folders.set(path, json.RawMessage(`"allow"`))
@@ -92,7 +127,6 @@ func (Adapter) Env(in agent.Invocation) []string {
 	}
 	permission.set("external_directory", folders.json())
 	config.set("permission", permission.json())
-	return []string{configVariable + "=" + string(config.json())}
 }
 
 // object is a JSON object that keeps the order of its fields: the last rule

@@ -5,6 +5,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // GitAll stands for every git command.
@@ -54,10 +55,21 @@ type Invocation struct {
 	Checkout string
 	// Access lists what the agent can use outside the worktree.
 	Access []Access
+	// Scratch is a folder where the agent can always read and write, or "". It
+	// is not part of Access because nobody approved it.
+	Scratch string
 	// Env is what the project adds to the environment.
 	Env map[string]string
 	// Session is the one to continue, or "" for a new one.
 	Session string
+}
+
+// Places returns everything the agent can use outside the worktree.
+func (in Invocation) Places() []Access {
+	if in.Scratch == "" {
+		return in.Access
+	}
+	return append(slices.Clone(in.Access), Access{Path: in.Scratch, Mode: Write})
 }
 
 // Result is what a CLI reported.
@@ -163,6 +175,9 @@ type Adapter interface {
 	Env(Invocation) []string
 	// Usable leaves out the access this CLI cannot limit as asked.
 	Usable([]Access) []Access
+	// Scratch reports whether this CLI can use Invocation.Scratch, and what the
+	// agent must know about it, or "".
+	Scratch(Invocation) (usable bool, note string)
 	NewParser() Parser
 }
 

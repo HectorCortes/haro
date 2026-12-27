@@ -38,20 +38,26 @@ func worktreesHome() (string, error) {
 	return filepath.Join(home, "haro", "worktrees"), nil
 }
 
-// placeWorktree chooses and records where the worktree of a new execution goes.
-func (e *Engine) placeWorktree(id string) error {
+// projectHome returns the folder for the worktrees of this project.
+func (e *Engine) projectHome() (string, error) {
 	home, err := worktreesHome()
 	if err != nil {
-		return err
+		return "", err
 	}
 	sum := sha256.Sum256([]byte(e.root))
 	name := strings.Trim(unusual.ReplaceAllString(filepath.Base(e.root), "-"), "-.")
 	dir := filepath.Join(home, strings.TrimPrefix(name+"-"+hex.EncodeToString(sum[:4]), "-"))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return "", err
 	}
 	// Git and the agents report real paths, without links.
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+	return filepath.EvalSymlinks(dir)
+}
+
+// placeWorktree chooses and records where the worktree of a new execution goes.
+func (e *Engine) placeWorktree(id string) error {
+	dir, err := e.projectHome()
+	if err != nil {
 		return err
 	}
 	dir = filepath.Join(dir, id)

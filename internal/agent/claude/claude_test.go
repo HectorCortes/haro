@@ -122,6 +122,27 @@ func TestAFolderNameCannotAddRules(t *testing.T) {
 	}
 }
 
+func TestScratchRules(t *testing.T) {
+	for allow, want := range map[string]string{
+		"":           "--allowedTools\nRead(//s)\nRead(//s/**)\nEdit(//s)\nEdit(//s/**)",
+		"Read, Grep": "--allowedTools\nRead(//w/**)\nGrep(//w/**)\nRead(//s)\nRead(//s/**)\nGrep(//s)\nGrep(//s/**)\nEdit(//s)\nEdit(//s/**)",
+	} {
+		in := agent.Invocation{Worktree: "/w", Scratch: "/s", Allow: split([]string{allow})}
+		if got := strings.Join(Adapter{}.Args(in), "\n"); !strings.HasSuffix(got, want) {
+			t.Errorf("%q: got %s", allow, got)
+		}
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"a[b", "a-b"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if usable, _ := (Adapter{}).Scratch(agent.Invocation{Scratch: filepath.Join(dir, "a[b")}); usable {
+		t.Error("its rules would also cover the other folder")
+	}
+}
+
 func TestAmbiguousFolders(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a[b", "a-b", "c[d", "e+f", "e-f"} {

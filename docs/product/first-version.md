@@ -2,7 +2,7 @@
 
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
-> Updated on 2026-12-27: what each execution used can be consulted.
+> Updated on 2026-12-27: what each execution used can be consulted, and each agent step has a scratch folder.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -28,6 +28,7 @@ A user asks their agent to take a task through design, implementation and verifi
 8. Access to folders outside the worktree, declared in the step or approved by the user during the run.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
 10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
+11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
 
 ## Branches
 
@@ -49,8 +50,9 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 
 - Haro does not judge the work or choose the path.
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
-- Haro never bypasses permissions. If an agent needs a folder outside its worktree, the step stops until the user approves it. If it needs any other permission it does not have, the step fails and says so.
+- Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, the step stops until the user approves it. If it needs any other permission it does not have, the step fails and says so.
 - An approval covers one folder, to read or to write, for one execution, and appears in the report.
+- The scratch folder is not an approval and does not appear as one. It is kept while its step can continue or repeat. Haro deletes only the ones it created.
 - When state is ambiguous, Haro stops and explains instead of guessing.
 - Adding another agent CLI does not require changing the core.
 

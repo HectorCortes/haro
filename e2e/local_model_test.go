@@ -37,9 +37,12 @@ func plan(prompt string) []toolCall {
 }
 
 // work returns the calls after the word SCRIPT, or what the real scenarios
-// ask for.
+// ask for. In a script, SCRATCH is the scratch folder that the prompt names.
 func work(prompt string) []toolCall {
 	if _, script, ok := strings.Cut(prompt, "SCRIPT "); ok {
+		if m := scratchLine.FindStringSubmatch(prompt); m != nil {
+			script = strings.ReplaceAll(script, "SCRATCH", m[1])
+		}
 		var calls []toolCall
 		_ = json.NewDecoder(strings.NewReader(script)).Decode(&calls)
 		return calls
@@ -238,6 +241,84 @@ steps:
 			}
 		})
 	}
+	// Each case has the opencode.json of the project and what the agent does.
+	// SCRATCH and EXT, another folder, are replaced in both lists.
+	scratchProject := func(t *testing.T, rules, script string) (p *proj, id, ext string, v obj) {
+		t.Helper()
+		p = realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+		if rules != "" {
+			p.write("opencode.json", rules)
+			p.commit("rules")
+		}
+		ext = p.folder("ext")
+		id, _, _ = p.start()
+		return p, id, ext, p.ok("step", "run", id, "implement", "--feedback", "SCRIPT "+strings.ReplaceAll(script, "EXT", ext))
+	}
+	scratchOf := func(t *testing.T, p *proj, v obj) string {
+		t.Helper()
+		m := scratchLine.FindStringSubmatch(p.read(get(v, "attempts.0.evidence") + "/prompt.md"))
+		if m == nil {
+			t.Fatal("the prompt names no scratch folder")
+		}
+		return m[1]
+	}
+	const sampleRepository = `{"tool":"bash","args":{"workdir":"SCRATCH","description":"d","command":"git init -q repo && cd repo && echo x > a.txt && git add a.txt && git -c user.name=T -c user.email=t@example.invalid commit -q -m first"}}`
+	for name, c := range map[string]struct {
+		rules, script, reason string
+		files, ext            []string // that must exist
+	}{
+		"scratch folder": {"", `[{"tool":"write","args":{"filePath":"SCRATCH/src/n.txt","content":"one"}},{"tool":"read","args":{"filePath":"SCRATCH/src/n.txt"}},` +
+			`{"tool":"glob","args":{"pattern":"**/*.txt","path":"SCRATCH"}},` + sampleRepository + `]`, "", []string{"src/n.txt", "repo/a.txt", "repo/.git/logs/HEAD"}, nil},
+		// If this fails, adding the scratch folder replaces the rule of the project.
+		"scratch folder and a project that allows any other": {`{"permission":{"external_directory":"allow"}}`,
+			`[{"tool":"write","args":{"filePath":"SCRATCH/a","content":"x"}},{"tool":"write","args":{"filePath":"EXT/b","content":"x"}}]`, "", []string{"a"}, []string{"b"}},
+		"scratch folder used by a subagent": {"", `[{"tool":"task","args":{"description":"d","subagent_type":"general","prompt":"SCRIPT [{\"tool\":\"write\",\"args\":{\"filePath\":\"SCRATCH/a\",\"content\":\"x\"}}]"}}]`, "", []string{"a"}, nil},
+		"scratch folder and a project that denies any other": {`{"permission":{"external_directory":"deny"}}`,
+			`[{"tool":"write","args":{"filePath":"SCRATCH/a","content":"x"}}]`, "", []string{"a"}, nil},
+		"edit rules apply to the scratch folder": {`{"permission":{"edit":{"*":"deny","src/**":"allow"}}}`,
+			`[{"tool":"write","args":{"filePath":"SCRATCH/a","content":"x"}}]`, "permission_denied", nil, nil},
+		"the scratch folder does not allow edits": {`{"permission":{"edit":"deny"}}`,
+			`[{"tool":"write","args":{"filePath":"w.txt","content":"x"}}]`, "permission_denied", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _, ext, v := scratchProject(t, c.rules, c.script)
+			want(t, "reason, from "+printed(t, v), get(v, "reason"), c.reason)
+			s := scratchOf(t, p, v)
+			for _, f := range c.files {
+				if !isThere(s + "/" + f) {
+					t.Errorf("missing in the scratch folder: %s", f)
+				}
+			}
+			for _, f := range c.ext {
+				if !isThere(ext + "/" + f) {
+					t.Errorf("missing in the other folder: %s", f)
+				}
+			}
+		})
+	}
+	t.Run("scratch folder after an approval", func(t *testing.T) {
+		p, id, ext, v := scratchProject(t, "", `[{"tool":"write","args":{"filePath":"EXT/a","content":"x"}},{"tool":"write","args":{"filePath":"SCRATCH/b","content":"x"}},{"tool":"write","args":{"filePath":"EXT/c","content":"x"}}]`)
+		want(t, "reason, from "+printed(t, v), get(v, "reason"), "access_needed")
+		p.ok("step", "allow", id, "implement")
+		p.step("awaiting_close", id, "implement")
+		if !isThere(scratchOf(t, p, v)+"/b") || !isThere(ext+"/c") {
+			t.Fatal("the session that continued could not write")
+		}
+	})
+	t.Run("temporary folder of the project", func(t *testing.T) {
+		p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 60}
+`, env(nil)...)
+		tmp := p.folder("tmp")
+		p.write(".haro/config.yaml", "version: 1\nharnesses:\n  opencode:\n    env: {TMPDIR: '"+tmp+"'}\n")
+		id, wt, _ := p.start()
+		p.step("awaiting_close", id, "implement", "--feedback", `SCRIPT [{"tool":"bash","args":{"command":"echo $TMPDIR > tmp.txt","description":"d"}}]`)
+		want(t, "TMPDIR", p.read(wt+"/tmp.txt"), tmp+"\n")
+	})
 	// The step takes three turns: the work, its result and the answer. Haro
 	// assumes that the turns of a subagent are not among the ones printed.
 	for name, c := range map[string]struct{ script, incomplete string }{

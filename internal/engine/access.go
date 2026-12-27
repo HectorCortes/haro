@@ -98,7 +98,7 @@ func place(path, mode string) agent.Access {
 
 // request turns a denied file into what to ask the user for: its folder, or
 // only the file when the folder is too much to ask for.
-func (s *session) request(a agent.Access) (agent.Access, bool) {
+func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 	if a.Mode == "" || a.Path == "" || strings.ContainsFunc(a.Path, unicode.IsControl) {
 		return a, false
 	}
@@ -106,7 +106,7 @@ func (s *session) request(a agent.Access) (agent.Access, bool) {
 		a.Path = filepath.Join(s.wt.Dir, a.Path)
 	}
 	a = place(filepath.Clean(a.Path), a.Mode)
-	if within(a.Path, agent.Real(s.wt.Dir)) || a.Path == filepath.Dir(a.Path) {
+	if s.ownPlace(a.Path, scratch) || a.Path == filepath.Dir(a.Path) {
 		return a, false
 	}
 	if info, err := os.Stat(a.Path); err == nil && info.IsDir() {
@@ -133,7 +133,7 @@ func (s *session) request(a agent.Access) (agent.Access, bool) {
 // did not need what it only tried to read, nor the user's checkout, which it
 // often reaches for by mistake. Asking again for what it already has would not
 // change anything.
-func (s *session) denied(harness string, res agent.Result, access []agent.Access) (actions []string, places []agent.Access, stopped bool) {
+func (s *session) denied(harness string, res agent.Result, access []agent.Access, scratch string) (actions []string, places []agent.Access, stopped bool) {
 	for _, d := range res.Denials {
 		if s.optional(harness, d) {
 			continue
@@ -142,13 +142,16 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		if ok && res.Finished && filepath.IsAbs(file.Path) {
 			real := agent.Real(file.Path)
 			byMistake := file.Mode == "" && s.offLimits() != "" && within(real, agent.Real(s.root))
-			protected := file.Mode == agent.Read && res.ByRule[d] && within(real, agent.Real(s.wt.Dir))
+			protected := file.Mode == agent.Read && res.ByRule[d] && s.ownPlace(real, scratch)
 			if byMistake || protected {
 				continue
 			}
 		}
-		place, ok2 := s.request(file)
+		place, ok2 := s.request(file, scratch)
 		if !ok || !ok2 {
+			if scratch != "" && within(place.Path, agent.Real(scratch)) {
+				d += " (in its scratch folder, but " + harness + " protects it or its settings do)"
+			}
 			actions = append(actions, d)
 			continue
 		}

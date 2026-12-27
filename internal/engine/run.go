@@ -104,6 +104,13 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		return nil, err
 	}
 	err = s.ensureWorktree(ctx)
+	var scratch string
+	if err == nil && def.Type == workflow.Agent {
+		// One attempt more, for a session that continues.
+		if scratch, err = s.prepareScratch(ctx, step, time.Duration(len(candidates)+1)*timeLimit(def)); err != nil {
+			err = s.stopped(ctx, fail("scratch_failed", "preparing the scratch folder of %s: %v", step, err))
+		}
+	}
 	_ = os.Remove(preparing)
 	if err != nil {
 		return nil, err
@@ -136,7 +143,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		if i > 0 {
 			before = nil
 		}
-		a, err := s.attempt(ctx, st, def, c, feedback, before, i < len(candidates)-1)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1)
 		if err != nil {
 			return nil, err
 		}
@@ -307,24 +314,66 @@ func (s *session) evidenceDir(step string, number int) string {
 	return s.runDir(s.exec.ID, "attempts", step, strconv.Itoa(number))
 }
 
+// invocation is what the CLI of an agent needs to know, except the prompt.
+func (s *session) invocation(c workflow.Candidate, access []agent.Access, scratch string) agent.Invocation {
+	h := s.cfg.Harnesses[c.Harness]
+	self, _ := os.Executable() // without it, the agent only lacks git
+	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self,
+		Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: access, Scratch: scratch, Env: h.Env}
+	if usable, _ := s.agents[c.Harness].Scratch(in); !usable {
+		in.Scratch = ""
+	}
+	return in
+}
+
+// ceilingVariable lists the folders where git stops looking for a repository.
+const ceilingVariable = "GIT_CEILING_DIRECTORIES"
+
+// ceiling keeps git, run in a scratch folder, from using a repository above it,
+// such as the user's home.
+func ceiling(in agent.Invocation) string {
+	list, ok := in.Env[ceilingVariable]
+	if !ok {
+		list = os.Getenv(ceilingVariable)
+	}
+	if list != "" {
+		list += string(filepath.ListSeparator)
+	}
+	return ceilingVariable + "=" + list + filepath.Dir(in.Scratch)
+}
+
+// timeLimit is how long one attempt of a step can take.
+func timeLimit(def *workflow.Step) time.Duration {
+	if def.TimeoutSeconds > 0 {
+		return time.Duration(def.TimeoutSeconds) * time.Second
+	}
+	if def.Type == workflow.Agent {
+		return defaultAgentTimeout
+	}
+	return defaultCommandTimeout
+}
+
 // attempt runs a step once and records the outcome. It continues the session
 // of before, an attempt that stopped to ask for access, if there is one.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, feedback string, before *store.Attempt, hasNext bool) (*store.Attempt, error) {
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, hasNext bool) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	previous, err := s.readProduced(def)
 	if err != nil {
 		return nil, err
 	}
-	var prompt, session string
-	var access []agent.Access
+	var prompt string
+	var in agent.Invocation
 	if def.Type == workflow.Agent {
-		if access, err = s.access(record, def, c.Harness); err != nil {
+		access, err := s.access(record, def, c.Harness)
+		if err != nil {
 			return nil, err
 		}
+		in = s.invocation(c, access, scratch)
 		if before != nil {
-			prompt, session = s.continuation(before, access, feedback), before.SessionID
-		} else if prompt, err = s.prompt(record, def, c.Harness, feedback, previous, access); err != nil {
+			in.Session = before.SessionID
+			prompt = s.continuation(before, in, feedback)
+		} else if prompt, err = s.prompt(record, def, c.Harness, in, feedback, previous); err != nil {
 			return nil, err
 		}
 	}
@@ -339,7 +388,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 	}
 	old := []string{workflow.ResultFile}
-	if session == "" { // otherwise the agent knows what it already wrote
+	if in.Session == "" { // otherwise the agent knows what it already wrote
 		old = append(old, def.Produces...)
 	}
 	if err := s.clearProduced(old, filepath.Join(dir, "previous")); err != nil {
@@ -355,7 +404,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		return nil, err
 	}
 
-	s.execute(ctx, def, c, prompt, dir, access, session, a)
+	s.execute(ctx, def, c, in, prompt, dir, a)
 	if def.Type == workflow.Agent {
 		s.judge(a, dir)
 	}
@@ -380,15 +429,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 }
 
 // execute runs the program of an attempt and fills in its outcome.
-func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, prompt, dir string, access []agent.Access, session string, a *store.Attempt) {
+func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) {
 	a.Status = failed
-	limit := defaultCommandTimeout
-	if def.Type == workflow.Agent {
-		limit = defaultAgentTimeout
-	}
-	if def.TimeoutSeconds > 0 {
-		limit = time.Duration(def.TimeoutSeconds) * time.Second
-	}
+	limit := timeLimit(def)
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
 	defer cancel()
 	ctx, stopBlocked := context.WithCancelCause(ctx)
@@ -419,14 +462,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		}
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, stdoutLog), io.MultiWriter(stderr, stderrLog)
 	} else {
-		h := s.cfg.Harnesses[c.Harness]
 		adapter := s.agents[c.Harness]
-		self, _ := os.Executable() // without it, the agent only lacks git
-		in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self,
-			Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: access, Env: h.Env, Session: session}
 		cmd = exec.Command(s.binary(c.Harness), adapter.Args(in)...)
-		for k, v := range h.Env {
+		for k, v := range in.Env {
 			env = append(env, k+"="+v)
+		}
+		if in.Scratch != "" {
+			env = append(env, ceiling(in))
 		}
 		env = append(env, adapter.Env(in)...)
 		parser = adapter.NewParser()
@@ -461,7 +503,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			a.CostUSD = *res.CostUSD
 		}
 	}
-	actions, places, stopped := s.denied(c.Harness, res, access)
+	actions, places, stopped := s.denied(c.Harness, res, in.Access, in.Scratch)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch {

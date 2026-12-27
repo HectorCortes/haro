@@ -112,6 +112,61 @@ func TestGitDecisions(t *testing.T) {
 	}
 }
 
+func TestMkdirDecisions(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, s, x := base+"/wt", base+"/scratch/implement", base+"/ext"
+	for _, d := range []string{w + "/src", w + "/nested/.git", s + "/sample", x, base + "/git"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for from, to := range map[string]string{w + "/out": x, s + "/out": x, s + "/gone": x + "/none", w + "/in": s, w + "/g": w + "/nested/.git"} {
+		if err := os.Symlink(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(w+"/.git", []byte("gitdir: "+base+"/git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expand := strings.NewReplacer("$W", w, "$S", s, "$X", x)
+	const (
+		scratch  = "only in the scratch folder"
+		both     = "also in the worktree"
+		undecide = "never"
+	)
+	for where, commands := range map[string][]string{
+		scratch: {
+			"mkdir $S/a", "mkdir -p $S/a/b $S/c", "mkdir --parents -v --verbose '$S/a b'", "mkdir -- $S/a", "cd $S && mkdir a", "cd $S/sample; mkdir -p a/b", "mkdir $S/a && git status",
+			"mkdir $S/a 2>&1 | tail -3", "mkdir in/a",
+		},
+		both: {"mkdir a", "mkdir -p src/a/b", "mkdir $W/a", "cd src && mkdir a", "mkdir a $S/b", "git log -1 && mkdir a", "mkdir -- -m"},
+		undecide: {
+			"mkdir", "mkdir -p", "mkdir $X/a", "mkdir $S/a $X/a", "mkdir /tmp/a", "mkdir out/a", "mkdir $S/out/a", "mkdir -p $S/gone/a", "mkdir ../a", "mkdir $S/../a", "mkdir -p ../new/../wt/a",
+			"mkdir -m 777 $S/a", "mkdir -m777 $S/a", "mkdir --mode=777 $S/a", "mkdir -Z $S/a", "mkdir $S/{a,b}", "mkdir $S/*", "mkdir $HOME/a", "mkdir $S/$(x)", "mkdir $S/a > x",
+			"mkdir $S/.git", "mkdir -p $S/a/.git/hooks", "mkdir $S/.GIT/x", "mkdir .git/x", "mkdir g/hooks", "mkdir $S/a && npm test", "mkdir $S/a; rm -r $S/a", "X=1 mkdir $S/a",
+			"mkdir $S/a && cd $S/a", "cd $S && git init", "cd $S && git status", "git -C $S status", "git init $S/a", "/bin/mkdir $S/a", "rmdir $S/a", "cd $S", "mkdir $S/a &", "(mkdir $S/a)",
+		},
+	} {
+		for _, command := range commands {
+			for name, allow := range map[string][]string{"nothing": nil, "a part": {"Read", "Edit(docs/**)"}, "any file": {"Read", "Edit, Write"}} {
+				in, _ := json.Marshal(map[string]any{"cwd": w, "tool_name": "Bash", "tool_input": map[string]string{"command": expand.Replace(command)}})
+				out := Adapter{}.Hook(hookArg(agent.Invocation{Worktree: w, Scratch: s, Allow: allow, Access: []agent.Access{{Path: x, Mode: agent.Write}}}), in)
+				want := where == scratch || where == both && name == "any file"
+				if got := strings.Contains(string(out), `"permissionDecision":"allow"`); got != want || !got && len(out) > 0 {
+					t.Errorf("%s, allowing %s: want %v, got %q", command, name, want, out)
+				}
+			}
+		}
+	}
+	in, _ := json.Marshal(map[string]any{"cwd": w, "tool_name": "Bash", "tool_input": map[string]string{"command": "mkdir a"}})
+	if out := (Adapter{}).Hook(hookArg(agent.Invocation{Worktree: w, Allow: []string{"Read"}}), in); len(out) > 0 {
+		t.Errorf("without a scratch folder: %s", out)
+	}
+}
+
 func TestArgsGit(t *testing.T) {
 	for name, c := range map[string]struct {
 		git       []string
