@@ -27,7 +27,7 @@ func TestWorktreesAreOutsideTheCheckout(t *testing.T) {
 	args := "\n" + p.args("00-claude-design")
 	contains(t, "arguments", args, "\n--allowedTools\nRead(/"+wt+"/**)\nEdit(/"+wt+"/**)\nBash(go test *)\n--disallowedTools\n",
 		"\n--disallowedTools\nRead(/"+p.dir+"/**)\nEdit(/"+p.dir+"/**)\n", "\n--settings\n{", " hook claude ")
-	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame. Any other")
+	contains(t, "prompt", p.prompt("design"), "Bash(go test *), these git commands in a shell: log, diff, show, status, blame, ls-files. Any other")
 	contains(t, "prompt", p.prompt("design"), p.dir+" is the user's own copy")
 	p.ok("step", "complete", id, "design")
 	want(t, "checkout", p.git("status", "--porcelain", "--", ".", ":(exclude).haro/config.yaml"), "")

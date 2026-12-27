@@ -11,7 +11,7 @@ import (
 const GitAll = "all"
 
 // GitRead are the git commands to consult the history and the changes.
-var GitRead = []string{"log", "diff", "show", "status", "blame"}
+var GitRead = []string{"log", "diff", "show", "status", "blame", "ls-files"}
 
 // Ways to use a folder.
 const (
