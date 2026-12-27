@@ -177,7 +177,7 @@ func TestUsageOfAnEarlierVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;"); err != nil {
+	if _, err = db.Exec("ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

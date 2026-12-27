@@ -14,8 +14,9 @@ func TestStateOfPreviousVersionsIsKept(t *testing.T) {
 		"2": "ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
 		"3": "ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; PRAGMA user_version = 3;",
 		"4": "ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;",
+		"5": "PRAGMA user_version = 5;",
 	} {
-		t.Run(name, func(t *testing.T) { testUpgrade(t, downgrade) })
+		t.Run(name, func(t *testing.T) { testUpgrade(t, "ALTER TABLE steps DROP COLUMN item; "+downgrade) })
 	}
 }
 
@@ -40,6 +41,9 @@ func testUpgrade(t *testing.T, downgrade string) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if steps, err := s.Steps(ctx, "e"); err != nil || len(steps) != 1 || steps[0].Item != nil {
+		t.Fatalf("%+v %v", steps, err)
+	}
 	list, err := s.Attempts(ctx, "e", "a")
 	if err != nil || len(list) != 1 || list[0].Result != nil || list[0].Usage != nil {
 		t.Fatalf("%+v %v", list, err)

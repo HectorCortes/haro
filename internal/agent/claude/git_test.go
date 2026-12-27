@@ -117,7 +117,7 @@ func TestMkdirDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, s, x := base+"/wt", base+"/scratch/implement", base+"/ext"
+	w, s, x := base+"/wt", base+"/scratch/implement@t1", base+"/ext"
 	for _, d := range []string{w + "/src", w + "/nested/.git", s + "/sample", x, base + "/git"} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)

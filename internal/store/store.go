@@ -16,9 +16,10 @@ import (
 	_ "modernc.org/sqlite" // database driver
 
 	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/workflow"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
@@ -26,6 +27,7 @@ var upgrades = [schemaVersion]string{
 	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
 	3: `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
 	4: `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
+	5: `ALTER TABLE steps ADD COLUMN item TEXT NOT NULL DEFAULT '';`,
 }
 
 const approvals = `
@@ -45,7 +47,7 @@ CREATE TABLE steps (
 	execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE, id TEXT NOT NULL, position INTEGER NOT NULL,
 	status TEXT NOT NULL CHECK (status IN ('pending','running','awaiting_close','completed','failed','skipped')),
 	reason TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '',
-	attempt INTEGER NOT NULL DEFAULT 0,
+	attempt INTEGER NOT NULL DEFAULT 0, item TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (execution_id, id)
 );
 CREATE TABLE attempts (
@@ -87,6 +89,8 @@ type Step struct {
 	ID, Status, Reason, Feedback, Commit string
 	// Attempt is the number of the latest attempt, or 0.
 	Attempt int
+	// Item is nil unless the step was created for an item of a list.
+	Item *workflow.Item
 }
 
 // Attempt is one run of a step.
@@ -285,6 +289,23 @@ func (t *Tx) SaveStep(execution string, s *Step) {
 		s.Status, s.Reason, s.Feedback, s.Commit, s.Attempt, execution, s.ID)
 }
 
+// PlaceSteps stores the order of all the steps of an execution, creating the
+// ones that do not exist, with their state and item.
+func (t *Tx) PlaceSteps(execution string, steps []Step) {
+	for i, s := range steps {
+		item := []byte{}
+		if s.Item != nil {
+			var err error
+			if item, err = json.Marshal(s.Item); err != nil && t.err == nil {
+				t.err = err
+			}
+		}
+		t.exec(`INSERT INTO steps (execution_id,id,position,status,reason,item) VALUES (?,?,?,?,?,?)
+			ON CONFLICT DO UPDATE SET position=excluded.position, status=excluded.status, reason=excluded.reason, item=excluded.item`,
+			execution, s.ID, i, s.Status, s.Reason, string(item))
+	}
+}
+
 // CreateAttempt stores a new attempt.
 func (t *Tx) CreateAttempt(execution string, a *Attempt) {
 	a.StartedAt = now()
@@ -398,13 +419,18 @@ func (s *Store) Executions(ctx context.Context) ([]Execution, error) {
 	return query(ctx, s, scanExecution, `SELECT `+executionColumns+` FROM executions ORDER BY created_at DESC`)
 }
 
-// Steps returns the steps of an execution in definition order.
+// Steps returns the steps of an execution in definition order. The ones of each
+// item come after their group.
 func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 	return query(ctx, s, func(scan func(...any) error) (Step, error) {
 		var st Step
-		err := scan(&st.ID, &st.Status, &st.Reason, &st.Feedback, &st.Commit, &st.Attempt)
+		var item string
+		err := scan(&st.ID, &st.Status, &st.Reason, &st.Feedback, &st.Commit, &st.Attempt, &item)
+		if err == nil && item != "" {
+			err = json.Unmarshal([]byte(item), &st.Item)
+		}
 		return st, err
-	}, `SELECT id,status,reason,feedback,commit_id,attempt FROM steps WHERE execution_id=? ORDER BY position`, execution)
+	}, `SELECT id,status,reason,feedback,commit_id,attempt,item FROM steps WHERE execution_id=? ORDER BY position`, execution)
 }
 
 // Attempts returns the attempts of a step, oldest first.

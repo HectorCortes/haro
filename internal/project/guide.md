@@ -29,6 +29,7 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
 - `failed`: read `reason` and `message`. For `permission_denied`, ask the user before changing any permission.
   - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
   - `invalid_result`: the agent did not leave a valid result. Run the step again.
+  - `invalid_items`: the list that later steps are repeated for is not valid; `message` says why. Run the step again.
 
 If an answer has `usage`, the user wants to know what the work uses: tell them the cost, tokens and time of the step, and the total of the execution. Say "at least" for a figure that `incomplete` lists, and "not reported" for one that is absent.
 
@@ -37,6 +38,14 @@ If a run answers `unclosed_changes`, another unfinished step left uncommitted fi
 If the execution ends with a warning that the worktree was kept, tell the user what it still holds.
 
 Choose another agent or model for one run with `--harness`, `--model` and `--effort`.
+
+## Steps repeated for each item
+
+A step of type `group` repeats its steps for each item of a list that an earlier step makes. Closing that step creates them, with names such as `implement@t1`, and `items` in the answer says which items there are. Before closing it, check the list: each item is a new agent session and at least one commit, so it should be worth both. The group itself is never run: drive its steps like any other, in the order of `next`. An item starts when the earlier ones are closed or skipped.
+
+- If the test of an item fails, reopen the step that must fix it, such as `implement@t1`, with `--cascade` and what failed as feedback. The other items stay as they are. The feedback of an item does not reach the others: if it matters for them, repeat it.
+- To change the list, reopen the step that makes it. The closed steps of the items show `was_closed` until it is closed again. In the new list, an item with only its `id` stays exactly as it was. The answer then has the items that were `added`, `changed` or `removed`, and the ones `kept`: they are identical, so their closed steps stay closed. Review `kept`: if the change also affects one, reopen its step.
+- The commits of a removed item stay in the branch. If its work must go, add an item to undo it.
 
 ## Change course
 

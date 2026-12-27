@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,6 +32,9 @@ const (
 const (
 	Command = "command"
 	Agent   = "agent"
+	// Group repeats its steps for each item of a list. The file does not say
+	// this type: a group is what has for_each.
+	Group = "group"
 )
 
 const (
@@ -67,11 +71,23 @@ type Step struct {
 	// Folders lists what an agent step uses outside the worktree. Relative
 	// paths start at the user's checkout.
 	Folders []agent.Access `yaml:"folders" json:"folders,omitempty"`
+	// ForEach names the artifact with the list of a group, and Steps are the
+	// ones repeated for each of its items.
+	ForEach string `yaml:"for_each" json:"for_each,omitempty"`
+	Steps   []Step `yaml:"steps" json:"steps,omitempty"`
 
 	// Contents loaded with the definition, so an execution never depends on
 	// files that can change while it runs.
 	InstructionsText string  `yaml:"-" json:"instructions_text,omitempty"`
 	Skills           []Skill `yaml:"-" json:"skills,omitempty"`
+
+	// Set by Repeat in the steps of an item: their group, the item and the
+	// steps of earlier items that go first, although nothing depends on them.
+	Group string   `yaml:"-" json:"-"`
+	Item  *Item    `yaml:"-" json:"-"`
+	After []string `yaml:"-" json:"-"`
+	// Set by Repeat in a group: the steps of the items in its list.
+	Repeated []string `yaml:"-" json:"-"`
 }
 
 // Workflow is a loaded definition.
@@ -94,13 +110,25 @@ func (w *Workflow) Step(id string) *Step {
 	return nil
 }
 
+// All returns every step of a definition, also the ones inside groups.
+func (w *Workflow) All() []*Step {
+	var all []*Step
+	for i := range w.Steps {
+		all = append(all, &w.Steps[i])
+		for j := range w.Steps[i].Steps {
+			all = append(all, &w.Steps[i].Steps[j])
+		}
+	}
+	return all
+}
+
 // Ancestors returns every step that id depends on, directly or not.
 func (w *Workflow) Ancestors(id string) map[string]bool {
 	seen := map[string]bool{}
 	var visit func(string)
 	visit = func(id string) {
 		if s := w.Step(id); s != nil {
-			for _, d := range s.DependsOn {
+			for _, d := range slices.Concat(s.DependsOn, s.Repeated) {
 				if !seen[d] {
 					seen[d] = true
 					visit(d)
@@ -178,8 +206,10 @@ func Load(root, name string, knownHarness func(string) bool) (*Workflow, error) 
 	if w.Guide, err = readText(base, dir+"instructions.md"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	for i := range w.Steps {
-		s := &w.Steps[i]
+	for _, s := range w.All() {
+		if s.ForEach != "" {
+			s.Type = Group
+		}
 		if s.Type != Agent {
 			continue
 		}
@@ -228,14 +258,22 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 		return errors.New("steps: at least one step is required")
 	}
 	ids, producers := map[string]bool{}, map[string]string{}
-	for i, s := range w.Steps {
+	flat, groups := &Workflow{}, map[string]string{} // every step at the same level, and the group of the ones that have one
+	add := func(at, group string, s Step) error {
 		if !idPattern.MatchString(s.ID) {
-			return fmt.Errorf("steps[%d].id: %q must use lowercase letters, digits, '-' and '_'", i, s.ID)
+			return fmt.Errorf("%s.id: %q must use lowercase letters, digits, '-' and '_'", at, s.ID)
 		}
 		if ids[s.ID] {
 			return fmt.Errorf("steps.%s: duplicate id", s.ID)
 		}
 		ids[s.ID] = true
+		if group != "" {
+			groups[s.ID] = group
+			if s.ForEach != "" || len(s.Steps) > 0 {
+				return fmt.Errorf("steps.%s.for_each: a group cannot be inside another", s.ID)
+			}
+		}
+		flat.Steps = append(flat.Steps, s)
 		if err := s.validate(knownHarness); err != nil {
 			return fmt.Errorf("steps.%s.%w", s.ID, err)
 		}
@@ -251,25 +289,62 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			}
 			producers[a] = s.ID
 		}
+		return nil
 	}
-	for _, s := range w.Steps {
-		for _, d := range s.DependsOn {
-			if !ids[d] {
-				return fmt.Errorf("steps.%s.depends_on: unknown step %q", s.ID, d)
+	for i, s := range w.Steps {
+		if err := add(fmt.Sprintf("steps[%d]", i), "", s); err != nil {
+			return err
+		}
+		for j, inner := range s.Steps {
+			if err := add(fmt.Sprintf("steps.%s.steps[%d]", s.ID, j), s.ID, inner); err != nil {
+				return err
 			}
 		}
 	}
-	if cycle := w.cycle(); cycle != nil {
+	for i := range flat.Steps {
+		s := &flat.Steps[i]
+		group := groups[s.ID]
+		for _, d := range s.DependsOn {
+			switch {
+			case !ids[d]:
+				return fmt.Errorf("steps.%s.depends_on: unknown step %q", s.ID, d)
+			case groups[d] == group:
+			case group != "":
+				return fmt.Errorf("steps.%s.depends_on: %q is not in the same group; what %s depends on goes in the group", s.ID, d, group)
+			default:
+				return fmt.Errorf("steps.%s.depends_on: %q is repeated for each item; depend on %s", s.ID, d, groups[d])
+			}
+		}
+		if group != "" {
+			s.DependsOn = slices.Concat(s.DependsOn, flat.Step(group).DependsOn)
+			continue
+		}
+		for _, a := range s.Produces {
+			top, _, _ := strings.Cut(a, "/")
+			if g := flat.Step(top); g != nil && g.ForEach != "" {
+				return fmt.Errorf("steps.%s.produces: %q is in a folder reserved for the items of %s", s.ID, a, top)
+			}
+		}
+	}
+	if cycle := flat.cycle(); cycle != nil {
 		return fmt.Errorf("steps: dependency cycle: %s", strings.Join(cycle, " -> "))
 	}
-	for _, s := range w.Steps {
-		ancestors := w.Ancestors(s.ID)
-		for _, a := range s.Requires {
-			if producers[a] == "" {
-				return fmt.Errorf("steps.%s.requires: no step produces %q", s.ID, a)
+	for _, s := range flat.Steps {
+		ancestors := flat.Ancestors(s.ID)
+		field, names := "requires", s.Requires
+		if s.ForEach != "" {
+			field, names = "for_each", []string{s.ForEach}
+		}
+		for _, a := range names {
+			from := producers[a]
+			if from == "" {
+				return fmt.Errorf("steps.%s.%s: no step produces %q", s.ID, field, a)
 			}
-			if !ancestors[producers[a]] {
-				return fmt.Errorf("steps.%s.requires: %q comes from %s, which is not in depends_on", s.ID, a, producers[a])
+			if groups[from] != "" && groups[from] != groups[s.ID] {
+				return fmt.Errorf("steps.%s.%s: %q is produced once for each item of %s, so only its steps can use it", s.ID, field, a, groups[from])
+			}
+			if !ancestors[from] {
+				return fmt.Errorf("steps.%s.%s: %q comes from %s, which is not in depends_on", s.ID, field, a, from)
 			}
 		}
 	}
@@ -277,6 +352,15 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 }
 
 func (s Step) validate(knownHarness func(string) bool) error {
+	if s.ForEach != "" || len(s.Steps) > 0 {
+		if s.ForEach == "" || len(s.Steps) == 0 {
+			return errors.New("for_each: a group needs for_each and steps")
+		}
+		if !reflect.DeepEqual(s, Step{ID: s.ID, DependsOn: s.DependsOn, ForEach: s.ForEach, Steps: s.Steps}) {
+			return errors.New("for_each: a group has only id, depends_on, for_each and steps")
+		}
+		return nil
+	}
 	if s.TimeoutSeconds < 0 {
 		return errors.New("timeout_seconds: must be positive")
 	}

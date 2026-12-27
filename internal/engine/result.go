@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/redact"
@@ -91,9 +92,10 @@ func parseResult(data []byte) (*store.Result, error) {
 }
 
 // judge records what the agent reported and fails an attempt that ended well
-// but whose result is missing, invalid or negative. An agent that could not go
-// on without some access is not a failure: the user decides.
-func (s *session) judge(a *store.Attempt, evidence string) {
+// but whose result is missing, invalid or negative, or that left a list that
+// cannot be used. An agent that could not go on without some access is not a
+// failure: the user decides.
+func (s *session) judge(def *workflow.Step, a *store.Attempt, evidence string) {
 	r, err := s.collectResult(evidence)
 	a.Result = r
 	if len(a.Access) > 0 {
@@ -116,5 +118,13 @@ func (s *session) judge(a *store.Attempt, evidence string) {
 		a.Status, a.Reason, a.Message = failed, "invalid_result", err.Error()
 	case r.Outcome != store.Pass:
 		a.Status, a.Reason, a.Message = failed, reportedFailure, "the agent reported a failure: "+r.Summary
+	case slices.ContainsFunc(def.Produces, s.repeats):
+		files, err := s.readProduced(def)
+		if err == nil {
+			_, err = s.lists(def, files)
+		}
+		if err != nil {
+			a.Status, a.Reason, a.Message = failed, "invalid_items", err.Error()
+		}
 	}
 }

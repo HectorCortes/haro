@@ -8,6 +8,7 @@ import (
 
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
 )
 
 // UsageView is what some attempts used. A figure that nobody reported is
@@ -48,11 +49,21 @@ type StepUsage struct {
 	Models []ModelUsage `json:"models,omitempty"`
 }
 
-// ExecutionUsage is what an execution used, by step and by model.
+// ItemUsage is what all the steps of an item used, also after it was removed
+// from its list.
+type ItemUsage struct {
+	Group string `json:"group"`
+	ID    string `json:"id"`
+	UsageView
+}
+
+// ExecutionUsage is what an execution used, by step and by model. Items adds
+// the steps of each item, which are also in Steps.
 type ExecutionUsage struct {
 	ID     string       `json:"execution_id"`
 	Status string       `json:"status"`
 	Steps  []StepUsage  `json:"steps"`
+	Items  []ItemUsage  `json:"items,omitempty"`
 	Models []ModelUsage `json:"models"`
 	Total  UsageView    `json:"total"`
 }
@@ -180,7 +191,12 @@ func (e *Engine) Usage(ctx context.Context, id string) (*ExecutionUsage, error) 
 
 func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage, error) {
 	u := &ExecutionUsage{ID: state.ID, Status: state.Status, Steps: []StepUsage{}, Models: []ModelUsage{}}
+	var group string // the steps of its items come after it
 	for _, st := range state.Steps {
+		if st.Type == workflow.Group {
+			group = st.ID
+			continue
+		}
 		attempts, err := e.st.Attempts(ctx, state.ID, st.ID)
 		if err != nil {
 			return nil, err
@@ -196,6 +212,12 @@ func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage,
 			}
 		}
 		u.Steps = append(u.Steps, step)
+		if st.Item != "" {
+			if n := len(u.Items); n == 0 || u.Items[n-1].Group != group || u.Items[n-1].ID != st.Item {
+				u.Items = append(u.Items, ItemUsage{Group: group, ID: st.Item})
+			}
+			u.Items[len(u.Items)-1].add(step.UsageView)
+		}
 	}
 	return u, nil
 }

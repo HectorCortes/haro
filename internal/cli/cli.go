@@ -199,8 +199,8 @@ func (a *App) commands(all []string) []command {
 			if err != nil {
 				return nil, err
 			}
-			for i := range w.Steps { // summaries, not the whole context
-				w.Steps[i].InstructionsText, w.Steps[i].Skills = "", nil
+			for _, s := range w.All() { // summaries, not the whole context
+				s.InstructionsText, s.Skills = "", nil
 			}
 			return w, nil
 		}},
