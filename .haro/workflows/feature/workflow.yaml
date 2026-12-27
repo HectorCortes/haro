@@ -29,8 +29,8 @@ steps:
     depends_on: [test]
     agents:
       # A different model from the one that implements.
-      - {harness: claude, model: claude-sonnet-5-6, effort: high}
       - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: high}
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]

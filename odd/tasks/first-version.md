@@ -104,3 +104,4 @@ The product definition is the specification. References below use its section na
 - Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so agents were working without this project's conventions. `CLAUDE.md` now includes it; checked with 2.1.245.
 - Measured for a later change, with 2.1.245 and Sonnet 5: a step starts with about 79,000 tokens on this computer, of which 31,000 are the user's personal instructions, 15,000 MCP servers and 15,000 tools that Haro does not allow. Without them, 18,000.
 - Risk: none.
+- DeepSeek Flash is again the first verifier (2026-12-27, approved by the user). The previous change had made it the alternative to Sonnet 5.6 without measuring either. A comparison, with other models too, comes next.
