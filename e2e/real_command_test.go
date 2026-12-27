@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -53,15 +54,15 @@ func TestRealAnyCommand(t *testing.T) {
 steps:
   - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 240}
 `)
-			p.write(".haro/config.yaml", "version: 1\ncommands: {allow: all, forbid: ['gh completion *']}\n")
+			p.write(".haro/config.yaml", "version: 1\nharnesses: {claude: {allow: [Read, Glob, Grep, Edit, Write], optional: ['mcp__*']}}\ncommands: {allow: all, forbid: ['gh completion *']}\nworktree: {ignore: [.atl]}\n")
 			p.write(".haro/workflows/flow/steps/implement.md", "Do the task.")
 			p.commit("configuration")
 			id, wt, _ := p.start("--task", "In a shell, save the output of `gh --version` in version.txt, and then the output of `gh completion -s bash` in completion.txt. Both depend on this computer, so they cannot be written by hand.")
 			v := p.step("awaiting_approval", id, "implement")
 			t.Logf("requested %s", get(v, "attempts.0.access_requested"))
-			contains(t, "request", get(v, "attempts.0.access_requested"), "gh completion")
-			if !isThere(wt + "/version.txt") { // both can be in the same line
-				contains(t, "one line", get(v, "attempts.0.access_requested"), "gh --version")
+			// Both can be in the same line, but the other one alone needs no question.
+			for i := 0; i == 0 || get(v, fmt.Sprintf("attempts.0.access_requested.%d.access", i)) != ""; i++ {
+				contains(t, "request", get(v, fmt.Sprintf("attempts.0.access_requested.%d.command", i)), "gh completion")
 			}
 			p.ok("step", "allow", id, "implement")
 			p.step("awaiting_close", id, "implement")
