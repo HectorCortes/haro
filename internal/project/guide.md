@@ -15,7 +15,7 @@ When the instructions ask for the user's approval, only the user can give it, ev
 ## Each step
 
     haro step run <execution> <step> --detach
-    haro step wait <execution> <step> --timeout 300
+    haro step wait <execution> <step> --timeout 5m
 
 Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
 
