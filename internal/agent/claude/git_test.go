@@ -297,7 +297,7 @@ func TestAnyCommand(t *testing.T) {
 	approved.Commands = []agent.Access{{Command: "gh pr merge 1 --squash", Mode: agent.Run}}
 	for command, want := range map[string]string{
 		"gh pr merge 1 --squash > out.txt 2>&1 && cat out.txt": "allow",
-		"echo x | gh pr merge 1 --squash":                      "allow",
+		"echo x | gh pr merge 1 --squash":                      "deny",
 		"gh pr merge 1 --squash --admin":                       "deny",
 		"gh pr merge 2 --squash":                               "deny",
 		"gh pr merge 1 --squash; git push":                     "deny",

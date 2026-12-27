@@ -104,9 +104,9 @@ func (Adapter) Env(in agent.Invocation) []string {
 	if len(in.Access) > 0 {
 		allowFolders(&config, in.Access)
 	}
-	general := commandRules(in)
-	if general != nil {
-		addRules(&config, general)
+	general, shared := commandRules(in)
+	if shared != nil {
+		addRules(&config, shared)
 	}
 	if in.Scratch != "" || len(in.Commands) > 0 || general != nil {
 		// Every step has this folder, so it cannot go with the rules of the
@@ -122,7 +122,9 @@ func (Adapter) Env(in agent.Invocation) []string {
 				allowFolders(&one, []agent.Access{{Path: in.Scratch, Mode: agent.Write}})
 			}
 			allowCommands(&one, in.Commands)
-			agents.set(name, one.json())
+			if len(one) > 0 {
+				agents.set(name, one.json())
+			}
 		}
 		config.set("agent", agents.json())
 	}
@@ -196,7 +198,7 @@ func (Adapter) CheckRules(in agent.Invocation) error {
 	if _, err := namedCommands(in.Rules); err != nil {
 		return err
 	}
-	if len(commandRules(in).json()) > maxRules {
+	if rules, _ := commandRules(in); len(rules.json()) > maxRules {
 		return errors.New("it has too many rules for commands")
 	}
 	return nil
@@ -204,20 +206,20 @@ func (Adapter) CheckRules(in agent.Invocation) error {
 
 // commandRules returns the rules for all commands. With AnyCommand, OpenCode
 // only asks about the ones that its configuration names, also to deny them, and
-// the ones that the project forbids.
-func commandRules(in agent.Invocation) object {
-	var rules object
+// the ones that the project forbids. The ones in shared are also for other agents.
+func commandRules(in agent.Invocation) (rules, shared object) {
 	if in.AnyCommand {
 		named, err := namedCommands(in.Rules)
 		if err != nil || !named.usable {
-			return nil
+			return nil, nil
 		}
-		rules = named.rules
+		rules, shared = named.rules, named.shared
 	}
 	for _, pattern := range in.Forbid {
 		rules.set(pattern, json.RawMessage(`"ask"`))
+		shared.set(pattern, json.RawMessage(`"ask"`))
 	}
-	return rules
+	return rules, shared
 }
 
 // named has the rules that allow everything except what the ones of an agent
@@ -226,6 +228,9 @@ func commandRules(in agent.Invocation) object {
 type named struct {
 	rules  object
 	usable bool
+	// shared are the rules for other agents. The ones of this agent could allow
+	// it what the project denies to the rest: there, that is still denied.
+	shared object
 }
 
 func namedCommands(data []byte) (named, error) {
@@ -236,24 +241,37 @@ func namedCommands(data []byte) (named, error) {
 		return named{}, errors.New("its rules could not be read")
 	}
 	rules, denied, exceptions := object{{"*", json.RawMessage(`"allow"`)}}, false, false
+	everDenied := false
+	var asked object
 	for _, r := range agent.Permission {
 		switch {
 		case r.Permission != "bash" && r.Permission != "*":
 		case r.Pattern == "*":
 			// It replaces every earlier rule.
 			rules, denied, exceptions = object{{"*", json.RawMessage(`"allow"`)}}, r.Action == "deny", false
+			everDenied = everDenied || denied
 		case r.Action == "allow":
 			rules.set(r.Pattern, json.RawMessage(`"allow"`))
 			exceptions = true
 		default:
 			rules.set(r.Pattern, json.RawMessage(`"ask"`))
+			asked.set(r.Pattern, json.RawMessage(`"ask"`))
 			exceptions = exceptions || r.Action == "ask"
 		}
 	}
 	if denied {
-		return named{nil, exceptions}, nil
+		return named{usable: exceptions}, nil
 	}
-	return named{rules, true}, nil
+	var shared object
+	if !everDenied {
+		shared = slices.Clone(rules)
+		for _, r := range asked {
+			if slices.ContainsFunc(shared, func(f field) bool { return f.key == r.key && string(f.value) != string(r.value) }) {
+				shared.set(r.key, r.value)
+			}
+		}
+	}
+	return named{rules, true, shared}, nil
 }
 
 // literal returns the narrowest pattern for a text. Wildcards cannot be
@@ -321,6 +339,9 @@ func (o *object) set(key string, value json.RawMessage) {
 }
 
 func (o object) json() json.RawMessage {
+	if len(o) == 0 {
+		return json.RawMessage("{}")
+	}
 	var b bytes.Buffer
 	for i, f := range o {
 		b.WriteByte("{,"[min(i, 1)])

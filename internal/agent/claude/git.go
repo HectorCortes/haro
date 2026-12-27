@@ -59,7 +59,7 @@ type policy struct {
 	// Approved has the digest of each command that the user approved. They are
 	// not written as rules, where some characters would allow other commands.
 	Approved []string
-	// ApprovedParts has the digests of the simple commands in them.
+	// ApprovedParts identifies the simple commands in them that say all they do.
 	ApprovedParts []string
 	// Any and Forbid are Invocation.AnyCommand and Invocation.Forbid.
 	Any    bool
@@ -76,8 +76,10 @@ func hookArg(in agent.Invocation) string {
 	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil, nil, in.AnyCommand, in.Forbid}
 	for _, c := range in.Commands {
 		p.Approved = append(p.Approved, digest(c.Command))
-		eachCommand(in.Worktree, c.Command, func(_ string, words []string) {
-			p.ApprovedParts = append(p.ApprovedParts, digest(strings.Join(words, "\x00")))
+		eachCommand(in.Worktree, c.Command, false, func(c simple) {
+			if c.plain {
+				p.ApprovedParts = append(p.ApprovedParts, part(c))
+			}
 		})
 	}
 	data, _ := json.Marshal(p)
@@ -119,7 +121,7 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 	var decision, reason string
 	if cwd := agent.Real(call.Cwd); slices.Contains(p.Approved, digest(call.Input.Command)) && !call.Input.NoSandbox && (inside(cwd, p.Worktree) || p.scratch(cwd)) {
 		decision, reason = "allow", "The user approved this command"
-	} else if why := p.forbidden(call.Cwd, call.Input.Command); why != "" {
+	} else if why := p.forbidden(call.Cwd, call.Input.Command, false); why != "" {
 		decision, reason = "deny", why
 	} else {
 		if p.Ask {

@@ -491,6 +491,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 				a.Status, a.Reason = cancelled, cancelled
 			case cause != nil && !errors.Is(cause, errTimeout):
 				a.Status, a.Reason = interrupted, interrupted
+			case cause != nil:
+				a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
 			default:
 				a.Reason, a.Message = "agent_failed", err.Error()
 			}
@@ -575,10 +577,13 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 	}
 	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
 	defer cancel()
-	var out bytes.Buffer
+	var out, diagnostics bytes.Buffer
 	cmd := exec.Command(s.binary(harness), args...)
-	cmd.Dir, cmd.Env, cmd.Stdout = s.wt.Dir, append(env, "PWD="+s.wt.Dir), &out
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(env, "PWD="+s.wt.Dir), &out, &diagnostics
 	err := process.Run(ctx, cmd, tag)
+	if err != nil {
+		err = errors.New(strings.TrimSpace(err.Error() + " " + lastLine(diagnostics.String())))
+	}
 	if err == nil {
 		in.Rules = out.Bytes()
 		err = adapter.CheckRules(in)
