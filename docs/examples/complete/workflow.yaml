@@ -1,0 +1,79 @@
+# Copy this folder to .haro/workflows/complete and adapt the agents, the models
+# and the commands to your project.
+version: 1
+description: Explore, specify, implement task by task, verify, review, correct and check
+steps:
+  - id: explore
+    type: agent
+    agents: [{harness: opencode}, {harness: claude}]
+    instructions: steps/explore.md
+    produces: [exploration.md]
+  - id: specify
+    type: agent
+    depends_on: [explore]
+    agents: [{harness: claude}]
+    instructions: steps/specify.md
+    requires: [exploration.md]
+    produces: [spec.md, tasks.json]
+  - id: task
+    depends_on: [specify]
+    for_each: tasks.json
+    steps:
+      - id: implement
+        type: agent
+        agents: [{harness: claude}]
+        instructions: steps/implement.md
+        requires: [spec.md]
+      - id: test
+        type: command
+        depends_on: [implement]
+        run: npm test
+  - id: verify
+    type: agent
+    depends_on: [task]
+    agents: [{harness: opencode}]
+    instructions: steps/verify.md
+    requires: [spec.md]
+    produces: [verification.md]
+  - id: risk
+    type: agent
+    depends_on: [verify]
+    agents: [{harness: opencode}]
+    instructions: steps/risk.md
+    requires: [spec.md]
+    produces: [risk.md]
+  - id: reliability
+    type: agent
+    depends_on: [verify]
+    agents: [{harness: opencode}]
+    instructions: steps/reliability.md
+    requires: [spec.md]
+    produces: [reliability.md]
+  - id: resilience
+    type: agent
+    depends_on: [verify]
+    agents: [{harness: opencode}]
+    instructions: steps/resilience.md
+    requires: [spec.md]
+    produces: [resilience.md]
+  - id: readability
+    type: agent
+    depends_on: [verify]
+    agents: [{harness: opencode}]
+    instructions: steps/readability.md
+    requires: [spec.md]
+    produces: [readability.md]
+  - id: fix
+    type: agent
+    depends_on: [risk, reliability, resilience, readability]
+    agents: [{harness: claude}]
+    instructions: steps/fix.md
+    requires: [spec.md]
+    uses: [risk.md, reliability.md, resilience.md, readability.md]
+  - id: check
+    type: agent
+    depends_on: [fix]
+    agents: [{harness: opencode}]
+    instructions: steps/check.md
+    uses: [risk.md, reliability.md, resilience.md, readability.md]
+    produces: [check.md]

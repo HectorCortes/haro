@@ -21,7 +21,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 - [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
 - [ ] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
 - [ ] T5 Piece 4: read-only steps at the same time.
-- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task.
+- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, with the reviews one after another; see the end.
 
 ## Log
 
@@ -100,3 +100,13 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - Haro v0.1.0 rejects a workflow with `uses`, as any unknown field.
 - Evidence: the tests of `e2e/uses_test.go` and the two new invalid definitions failed before the change.
 - Risk: item 3 (workflow format, only an addition).
+
+### The whole process, tried on 2026-12-27
+
+- On a shell notes tool of about ten lines: add `remove <number>` and number the list. Eleven kinds of step: explore, specify, implement and test two tasks, verify, two reviews of three (the third was skipped), correct, check and keep the specification outside the repository with a command. Sonnet 5.6 specified, Haiku 5.5 checked and DeepSeek Flash did the rest. A script drove it, not an agent, and closed every step without a review by a person.
+- It finished: 15 attempts, 7.5 minutes and 0.50 USD, of which 0.41 were the specification. The final program was then tried by hand and is right.
+- The verification found nothing and the two reviews reported 15 defects, for example that notes became readable by others and that a link was replaced by a file. The correction solved them, according to the check. Both reviews ended with `pass`, as their instructions asked, so Haro needs no setting for that.
+- Three steps failed with `permission_denied` and finished when repeated with an indication. In two, the agent cleaned its scratch folder with `rm -rf`, and the user's OpenCode configuration asks before that command: with nobody to answer, OpenCode refuses it and stops the agent. In the other, Claude ran `sh tests.sh; echo "exit=$?"` and only `sh tests.sh` was allowed; it had finished its work and reported `pass`.
+- Agents are now told to leave their trials in the scratch folder. In a review by DeepSeek, alternating the two texts, 0 of 4 finished with the old one and 2 of 4 with the new one. It helps, but few runs, and it is not enough.
+- Pending decision of the user: a refused command that the agent could do without makes the step fail, as `docs/product/first-version.md` says. The proposal is that the step succeeds if the agent went on and reported `pass`, with the refused commands in the answer and in the report. OpenCode has `experimental.continue_loop_on_deny` so that the agent goes on. Nothing refused would run.
+- The process is in `docs/examples/complete`, with the four reviews. That exact file is only validated, not run.

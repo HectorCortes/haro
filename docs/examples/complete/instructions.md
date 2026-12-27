@@ -1,0 +1,4 @@
+- Show the user `spec.md` and `tasks.json`, and complete `specify` only after they approve them.
+- Run only the reviews that the change needs, and skip the others with the reason: `risk` for data, credentials or permissions; `resilience` for errors, retries or concurrency; `readability` for interfaces and documentation; `reliability` for logic.
+- If no review found a defect, skip `fix` and `check`.
+- There is one correction. If `check` still finds something, tell the user instead of repeating it.

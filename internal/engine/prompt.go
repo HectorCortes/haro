@@ -29,7 +29,7 @@ const (
 - Finish with a short summary of what you did and anything left unresolved.`
 	turnText = `- Ending your turn ends the step: nobody calls you again, and what is still running is stopped. Run commands in the foreground, with a long enough time limit, and wait for them. Write the result only when you have finished.`
 	// scratchText has the scratch folder of the step.
-	scratchText = `- You can create files, folders and sample projects in %s without asking, to try things out. It is outside your worktree and only for this step; it may have files of an earlier attempt. Use it instead of any other temporary folder, even one that your tools suggest. Nothing in it reaches the branch and Haro deletes it later: results do not go there.`
+	scratchText = `- You can create files, folders and sample projects in %s without asking, to try things out. It is outside your worktree and only for this step; it may have files of an earlier attempt. Use it instead of any other temporary folder, even one that your tools suggest. Use a new folder in it for each trial and leave it there: Haro deletes everything later, and commands such as rm -rf can be refused. Nothing in it reaches the branch: results do not go there.`
 )
 
 // continuation is what an agent that stopped to ask for access receives.
