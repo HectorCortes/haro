@@ -323,8 +323,35 @@ func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, erro
 	return nil, fail("missing_artifact", "%s has no record of %s", st.ID, name)
 }
 
-// restoreArtifacts puts the required artifacts in the worktree exactly as
-// they were closed, whatever later steps did to them.
+// input is an artifact that a step works with.
+type input struct {
+	name string
+	data []byte
+	// skipped is the step that did not produce it, or nil.
+	skipped *store.Step
+}
+
+// inputs returns the artifacts of requires and uses, as they were closed.
+func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, error) {
+	var list []input
+	for _, name := range slices.Concat(def.Requires, def.Uses) {
+		in := input{name: name}
+		st, _, err := s.step(s.flow.Producer(name).ID)
+		if err != nil {
+			return nil, err
+		}
+		if st.Status == skipped && slices.Contains(def.Uses, name) {
+			in.skipped = st
+		} else if in.data, err = s.closedArtifact(ctx, name); err != nil {
+			return nil, err
+		}
+		list = append(list, in)
+	}
+	return list, nil
+}
+
+// restoreArtifacts puts the artifacts that a step works with in the worktree
+// exactly as they were closed, whatever later steps did to them.
 func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) error {
 	root, err := os.OpenRoot(s.wt.Dir)
 	if err != nil {
@@ -337,17 +364,23 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 	if err := root.MkdirAll(artifactsDir, 0o755); err != nil {
 		return fail("worktree_failed", "%v", err)
 	}
-	for _, name := range def.Requires {
-		data, err := s.closedArtifact(ctx, name)
-		if err != nil {
-			return err
+	inputs, err := s.inputs(ctx, def)
+	if err != nil {
+		return err
+	}
+	for _, in := range inputs {
+		file := path.Join(artifactsDir, in.name)
+		if in.skipped != nil { // it could have left one before it was skipped
+			if err := root.RemoveAll(file); err != nil {
+				return fail("worktree_failed", "%v", err)
+			}
+			continue
 		}
-		file := path.Join(artifactsDir, name)
 		if err := root.MkdirAll(path.Dir(file), 0o755); err != nil {
 			return fail("worktree_failed", "%v", err)
 		}
 		_ = root.Remove(file) // never write through a link left by an agent
-		if err := root.WriteFile(file, data, 0o644); err != nil {
+		if err := root.WriteFile(file, in.data, 0o644); err != nil {
 			return fail("worktree_failed", "%v", err)
 		}
 	}

@@ -74,7 +74,7 @@ A step that works outside the execution's folder declares where. Relative paths 
       - {path: ~/docs, access: write} # also allows reading
 ```
 
-Files in `produces` are written to `.haro/artifacts/` in the worktree. They are validated when the step is closed, passed to the steps that list them in `requires`, and never committed.
+Files in `produces` are written to `.haro/artifacts/` in the worktree. They are validated when the step is closed, passed to the steps that list them in `requires`, and never committed. A step that can do without some of them lists them in `uses` instead: if the step that produces one is skipped, the agent is told so, and a command does not find the file.
 
 Every agent step also ends with a result that Haro asks for, checks and records: `outcome` (`pass` or `fail`), `summary` and `findings`. You do not configure it. A step whose result is `fail`, missing or invalid cannot be closed, so a failed verification stops the workflow until it is fixed, repeated, or skipped with a reason. See it with `haro status` and `haro report`. The agent writes it to `.haro/artifacts/result.json`, so it needs permission to write files.
 

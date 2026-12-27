@@ -57,10 +57,12 @@ type Skill struct {
 
 // Step is one unit of work.
 type Step struct {
-	ID             string            `yaml:"id" json:"id"`
-	Type           string            `yaml:"type" json:"type"`
-	DependsOn      []string          `yaml:"depends_on" json:"depends_on"`
-	Requires       []string          `yaml:"requires" json:"requires"`
+	ID        string   `yaml:"id" json:"id"`
+	Type      string   `yaml:"type" json:"type"`
+	DependsOn []string `yaml:"depends_on" json:"depends_on"`
+	Requires  []string `yaml:"requires" json:"requires"`
+	// Uses is like Requires, but the step that produces it can be skipped.
+	Uses           []string          `yaml:"uses" json:"uses,omitempty"`
 	Produces       []string          `yaml:"produces" json:"produces"`
 	TimeoutSeconds int               `yaml:"timeout_seconds" json:"timeout_seconds,omitempty"`
 	Run            string            `yaml:"run" json:"run,omitempty"`
@@ -331,11 +333,17 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 	}
 	for _, s := range flat.Steps {
 		ancestors := flat.Ancestors(s.ID)
-		field, names := "requires", s.Requires
+		field, names := "requires", slices.Concat(s.Requires, s.Uses)
 		if s.ForEach != "" {
 			field, names = "for_each", []string{s.ForEach}
 		}
-		for _, a := range names {
+		for i, a := range names {
+			if s.ForEach == "" && i >= len(s.Requires) {
+				field = "uses"
+				if slices.Contains(s.Requires, a) {
+					return fmt.Errorf("steps.%s.uses: %q is already in requires", s.ID, a)
+				}
+			}
 			from := producers[a]
 			if from == "" {
 				return fmt.Errorf("steps.%s.%s: no step produces %q", s.ID, field, a)
