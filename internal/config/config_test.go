@@ -35,7 +35,7 @@ func TestShowUsage(t *testing.T) {
 func TestGit(t *testing.T) {
 	for value, want := range map[string]string{
 		"":              "unset",
-		"git: read":     "log diff show status blame",
+		"git: read":     "log diff show status blame ls-files",
 		"git: none":     "",
 		"git: []":       "",
 		"git: all":      "all",
