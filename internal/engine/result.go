@@ -22,7 +22,7 @@ const resultText = `
 - When you finish, write the result of this step to %s, as JSON with exactly these fields:
   {"outcome": "pass", "summary": "one or two sentences", "findings": [{"file": "path/in/the/repository", "line": 1, "message": "what is wrong"}]}
   - outcome: "pass" if you did everything the step asks and, when the step checks something, the check is satisfactory. Otherwise "fail".
-    "needs_access" only if you stopped because you were denied a file or folder outside your worktree that the step needs. Say in summary what for, and whether you must change it or only read it.
+    "needs_access" only if you stopped because you were denied a command, or a file or folder outside your worktree, that the step needs. Say in summary what for and, for a file or folder, whether you must change it or only read it.
   - findings: problems or notes that matter, or []. Leave out file or line when they do not apply.
   Haro reads this file. Without it, or if it is not valid JSON, the step fails.`
 
@@ -94,16 +94,20 @@ func parseResult(data []byte) (*store.Result, error) {
 // judge records what the agent reported and fails an attempt that ended well
 // but whose result is missing, invalid or negative, or that left a list that
 // cannot be used. An agent that could not go on without some access is not a
-// failure: the user decides.
-func (s *session) judge(def *workflow.Step, a *store.Attempt, evidence string) {
+// failure: the user decides. What it was refused does not matter if it did the
+// work without it.
+func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, evidence string) {
 	r, err := s.collectResult(evidence)
 	a.Result = r
-	if len(a.Access) > 0 {
-		asks := err == nil && r.Outcome == store.NeedsAccess
+	asks := err == nil && r.Outcome == store.NeedsAccess
+	if len(a.Access) > 0 && (asks || len(refused) == 0) {
 		// Denied commands are then other ways it tried to reach the place.
-		if asks && a.Reason == "permission_denied" || a.Status == succeeded && (asks || err != nil) {
+		if asks && a.Reason == permissionDenied || a.Status == succeeded && (asks || err != nil) {
 			a.Status, a.Reason = failed, accessNeeded
 		}
+	}
+	if len(refused) > 0 && a.Status == succeeded && (asks || err != nil) {
+		a.Status, a.Reason, a.Message = failed, permissionDenied, deniedMessage(refused)
 	}
 	if a.Reason == accessNeeded {
 		a.Message = "the agent needs the user's approval to " + describeAccess(a.Access)

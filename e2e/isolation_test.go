@@ -42,7 +42,7 @@ func TestReachingForTheCheckoutIsBlockedButNotFatal(t *testing.T) {
 	p.agent("design", `DENY_READ="`+p.dir+`x/app.txt"`+work)
 	p.step("awaiting_close", id, "design") // another folder it did not need
 	p.agent("design", `DENY="`+p.dir+`/gradlew test"`+work)
-	want(t, "a command is not a reach", get(p.step("failed", id, "design"), "reason"), "permission_denied")
+	p.step("awaiting_close", id, "design")
 	p.agent("design", `DENY_NOTEBOOK="`+p.dir+`/n.ipynb"`+work)
 	p.step("awaiting_close", id, "design")
 	p.agent("design", `DENY_READ="`+p.dir+`/app.txt"`+work)

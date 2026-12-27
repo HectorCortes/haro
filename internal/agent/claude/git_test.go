@@ -190,3 +190,45 @@ func TestArgsGit(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovedCommandIsExact(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"wt/sub", "scratch", "out"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := base + "/wt"
+	for _, git := range [][]string{nil, {agent.GitAll}, {}} {
+		for _, command := range []string{"npm test", `x),Bash(*`, "cat <<'E'\na, b\nE", `sh -c "echo $(date) > a" && ls *.go | wc`, "git push origin HEAD"} {
+			in := agent.Invocation{Worktree: w, Scratch: base + "/scratch", Haro: "haro", Git: git, Commands: []agent.Access{{Command: command, Mode: agent.Run}}}
+			answer := func(cwd, text string, more string) string {
+				quoted, _ := json.Marshal(text)
+				return string(Adapter{}.Hook(hookArg(in), []byte(`{"cwd":"`+cwd+`","tool_name":"Bash","tool_input":{"command":`+string(quoted)+more+`}}`)))
+			}
+			for _, cwd := range []string{w, w + "/sub", base + "/scratch"} {
+				if out := answer(cwd, command, ""); !strings.Contains(out, `"permissionDecision":"allow"`) {
+					t.Errorf("%s in %s: %s", command, cwd, out)
+				}
+			}
+			for _, out := range []string{answer(w, command+" ", ""), answer(w, command+" && x", ""), answer(w, "x; "+command, ""),
+				answer(base+"/out", command, ""), answer(w, command, `,"dangerouslyDisableSandbox":true`)} {
+				if out != "" {
+					t.Errorf("%s: something else was decided: %s", command, out)
+				}
+			}
+			args := strings.Join(Adapter{}.Args(in), "\n")
+			if !strings.Contains(args, "PreToolUse") || strings.Contains(args, command) {
+				t.Errorf("arguments: %s", args)
+			}
+		}
+	}
+	in, _ := json.Marshal(map[string]any{"cwd": w, "tool_name": "Bash", "tool_input": map[string]string{"command": "mkdir a"}})
+	all := agent.Invocation{Worktree: w, Allow: []string{"Edit"}, Git: []string{agent.GitAll}, Commands: []agent.Access{{Command: "x", Mode: agent.Run}}}
+	if out := (Adapter{}).Hook(hookArg(all), in); len(out) > 0 {
+		t.Errorf("an approval changes what the project decides: %s", out)
+	}
+}

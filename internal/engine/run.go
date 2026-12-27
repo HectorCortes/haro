@@ -320,8 +320,16 @@ func (s *session) evidenceDir(step string, number int) string {
 func (s *session) invocation(c workflow.Candidate, access []agent.Access, scratch string) agent.Invocation {
 	h := s.cfg.Harnesses[c.Harness]
 	self, _ := os.Executable() // without it, the agent only lacks git
+	var places, commands []agent.Access
+	for _, a := range access {
+		if a.Command != "" {
+			commands = append(commands, a)
+		} else {
+			places = append(places, a)
+		}
+	}
 	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self,
-		Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: access, Scratch: scratch, Env: h.Env}
+		Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env}
 	if usable, _ := s.agents[c.Harness].Scratch(in); !usable {
 		in.Scratch = ""
 	}
@@ -406,9 +414,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		return nil, err
 	}
 
-	s.execute(ctx, def, c, in, prompt, dir, a)
+	refused := s.execute(ctx, def, c, in, prompt, dir, a)
 	if def.Type == workflow.Agent {
-		s.judge(def, a, dir)
+		s.judge(def, a, refused, dir)
 	}
 
 	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
@@ -430,8 +438,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	})
 }
 
-// execute runs the program of an attempt and fills in its outcome.
-func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) {
+// execute runs the program of an attempt and fills in its outcome. It returns
+// the actions the agent was refused that the user cannot approve.
+func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) (refused []string) {
 	a.Status = failed
 	limit := timeLimit(def)
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
@@ -442,13 +451,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	stdoutLog, err := createLog(filepath.Join(dir, "stdout.log"))
 	if err != nil {
 		a.Reason, a.Message = "start_failed", err.Error()
-		return
+		return nil
 	}
 	defer stdoutLog.Close()
 	stderrLog, err := createLog(filepath.Join(dir, "stderr.log"))
 	if err != nil {
 		a.Reason, a.Message = "start_failed", err.Error()
-		return
+		return nil
 	}
 	defer stderrLog.Close()
 
@@ -508,7 +517,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			a.CostUSD = *res.CostUSD
 		}
 	}
-	actions, places, stopped := s.denied(c.Harness, res, in.Access, in.Scratch)
+	actions, places, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch {
@@ -526,11 +535,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "command_failed", runErr.Error()
 	case parser == nil:
 		a.Status = succeeded
-	case len(actions) > 0:
-		a.Reason = "permission_denied"
-		a.Message = "the agent was denied: " + strings.Join(actions, ", ") +
-			". Allow it, or list it as optional if the work does not need it, and run the step again."
-		a.Access = places
+	case len(actions) > 0 && (!res.Finished || res.Failure != ""):
+		a.Reason, a.Message, a.Access = permissionDenied, deniedMessage(actions), places
 	case res.Failure != "":
 		a.Reason, a.Message = "agent_failed", res.Failure
 	case stopped:
@@ -542,6 +548,14 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	default:
 		a.Status, a.Access = succeeded, places
 	}
+	return actions
+}
+
+const permissionDenied = "permission_denied"
+
+func deniedMessage(actions []string) string {
+	return "the agent was denied: " + strings.Join(actions, ", ") +
+		". Allow it in the settings, or tell the agent how to go on without it, and run the step again."
 }
 
 // optional reports whether the project does not mind a denial.

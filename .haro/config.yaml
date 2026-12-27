@@ -1,7 +1,8 @@
 version: 1
 
-# Agent CLIs. Haro never bypasses their permissions: whatever is not allowed
-# here, or in the CLI's own configuration, makes the step fail.
+# Agent CLIs. Haro never bypasses their permissions: a command that is not
+# allowed here, or in the CLI's own configuration, does not run unless you
+# approve it when a step needs it.
 harnesses:
   claude:
     # Rules in Claude Code's --allowedTools format. Add the commands your
@@ -13,8 +14,8 @@ harnesses:
     # a list such as [log, diff], none, or all. With all, an agent can push with
     # your credentials and change the branches and settings of your repository.
     git: read
-    # Tools whose denial is recorded but does not fail the step, for example
-    # "mcp__*" if your personal setup adds tools the work does not need.
+    # Tools whose denial is only recorded: you are not asked about them. For
+    # example "mcp__*", if your personal setup adds tools the work does not need.
     optional: ["mcp__*"]
   opencode:
     # OpenCode agent to use. Its permissions are set in opencode.json.

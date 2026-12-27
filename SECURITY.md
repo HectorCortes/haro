@@ -10,7 +10,7 @@ Report through this channel any vulnerability that affects Haro's security, incl
 
 - Vulnerabilities in the CLI or in input handling (YAML parsing, arguments).
 - Unintended code execution (command injection, unsanitized paths, harness payloads).
-- Failures in permission and approval handling (rules passed to the agent CLIs, git commands, approved folders).
+- Failures in permission and approval handling (rules passed to the agent CLIs, git commands, approved folders and commands).
 - Isolation of an execution (file access outside its folder, the scratch folder of each step and the folders the user approved; deleting anything that is not a scratch folder Haro created).
 - Vulnerabilities in dependencies (including the build chain, known CVEs).
 - Persistence issues (SQLite, execution data) that expose information.

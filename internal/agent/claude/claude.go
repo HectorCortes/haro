@@ -40,7 +40,7 @@ func (Adapter) Args(in agent.Invocation) []string {
 		args = append(args, "--resume", in.Session)
 	}
 	allow, deny, ask := gitRules(in)
-	if ask && in.Haro != "" {
+	if (ask || len(in.Commands) > 0) && in.Haro != "" {
 		args = append(args, "--settings", hookSettings(in))
 	}
 	if allow = append(limited(in), allow...); len(allow) > 0 {
@@ -70,7 +70,9 @@ func (Adapter) Env(agent.Invocation) []string { return nil }
 
 // Usable implements agent.Adapter.
 func (Adapter) Usable(list []agent.Access) []agent.Access {
-	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool { return slices.ContainsFunc(a.Paths(), ambiguous) })
+	return slices.DeleteFunc(slices.Clone(list), func(a agent.Access) bool {
+		return a.Command == "" && slices.ContainsFunc(a.Paths(), ambiguous)
+	})
 }
 
 // Scratch implements agent.Adapter.
@@ -214,7 +216,7 @@ func (Adapter) NewParser() agent.Parser { return &parser{} }
 
 type parser struct {
 	res   agent.Result
-	calls map[string]call // file tools used, by their identifier
+	calls map[string]call // file tools and commands used, by their identifier
 	rules []call          // the ones a rule denied
 }
 
@@ -268,10 +270,12 @@ func (p *parser) Line(line []byte) {
 			}
 		}
 		p.res.Denials = append(p.res.Denials, denial)
-		if file := target(d.Tool, d.Input); file != "" {
-			if p.res.DeniedFiles == nil {
-				p.res.DeniedFiles = map[string]agent.Access{}
-			}
+		if p.res.Denied == nil {
+			p.res.Denied = map[string]agent.Access{}
+		}
+		if command, _ := d.Input["command"].(string); d.Tool == "Bash" && command != "" {
+			p.res.Denied[denial] = agent.Access{Command: command, Mode: agent.Run}
+		} else if file := target(d.Tool, d.Input); file != "" {
 			mode := ""
 			switch d.Tool {
 			case "Read", "Glob", "Grep":
@@ -279,7 +283,7 @@ func (p *parser) Line(line []byte) {
 			case "Edit", "Write", "MultiEdit", "NotebookEdit":
 				mode = agent.Write
 			}
-			p.res.DeniedFiles[denial] = agent.Access{Path: file, Mode: mode}
+			p.res.Denied[denial] = agent.Access{Path: file, Mode: mode}
 		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
@@ -318,7 +322,11 @@ func usage(raw json.RawMessage) []agent.Usage {
 // versions leave these out of the list of denials.
 const ruleDenied = "denied by your permission settings"
 
-// watch finds the files that a rule denied.
+// commandDenied is what it answers when a rule denies a command. The answer
+// about a command that nothing allows does not have its text.
+const commandDenied = "Permission to use Bash with command "
+
+// watch finds the files and commands that a rule denied.
 func (p *parser) watch(message json.RawMessage) {
 	var m struct {
 		Content []struct {
@@ -336,12 +344,12 @@ func (p *parser) watch(message json.RawMessage) {
 	}
 	for _, c := range m.Content {
 		switch {
-		case c.Type == "tool_use" && target(c.Name, c.Input) != "":
+		case c.Type == "tool_use" && (c.Name == "Bash" || target(c.Name, c.Input) != ""):
 			if p.calls == nil {
 				p.calls = map[string]call{}
 			}
 			p.calls[c.ID] = call{c.Name, c.Input}
-		case c.Type == "tool_result" && c.IsError && strings.Contains(string(c.Content), ruleDenied):
+		case c.Type == "tool_result" && c.IsError && (strings.Contains(string(c.Content), ruleDenied) || strings.Contains(string(c.Content), commandDenied)):
 			if used, ok := p.calls[c.Use]; ok {
 				p.rules = append(p.rules, used)
 			}

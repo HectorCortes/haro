@@ -55,7 +55,7 @@ const fakeClaude = `
 echo '{"type":"system","subtype":"init","session_id":"c-1"}'
 echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_id":null}'
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
-D='[]'; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
+: "${D:=[]}"; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}}]'
 [ -n "$DENY_READ" ] && [ -n "$DENY" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && [ -n "$DENY_WRITE" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Write","tool_input":{"file_path":"'"$DENY_WRITE"'"}}]'
@@ -66,6 +66,7 @@ echo '{"type":"system","subtype":"task_summary"}'
 
 const fakeOpenCode = `
 if [ -n "$FAIL" ]; then echo '{"type":"error","sessionID":"o-1","error":{"name":"UnknownError","data":{"message":"'"$FAIL"'"}}}'; exit 1; fi
+[ -n "$DENY" ] && echo "! permission requested: bash ($DENY); auto-rejecting" >&2
 [ -n "$DENY" ] && echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"bash","state":{"status":"error","input":{"command":"'"$DENY"'"},"error":"The user rejected permission to use this specific tool call."}}}'
 if [ -n "$DENY_FILE" ]; then
   echo "! permission requested: external_directory (${DENY_FILE%/*}/*); auto-rejecting" >&2

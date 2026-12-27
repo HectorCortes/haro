@@ -20,10 +20,18 @@ const (
 	Write = "write" // also allows reading
 )
 
-// Access is a file or folder outside the worktree, and how it can be used.
+// Run is the mode of an Access that is a command.
+const Run = "run"
+
+// Access is a file or folder outside the worktree, and how it can be used, or a
+// shell command.
 type Access struct {
-	Path string `yaml:"path" json:"path"`
+	Path string `yaml:"path" json:"path,omitempty"`
 	Mode string `yaml:"access" json:"access"`
+	// Command is the exact text of a command, or "" for a file or folder.
+	Command string `yaml:"-" json:"command,omitempty"`
+	// Parts are the simple commands in Command, for a CLI that decides on each.
+	Parts []string `yaml:"-" json:"parts,omitempty"`
 	// Link is another path to the same place, through a symbolic link, when
 	// that is how it is used.
 	Link string `yaml:"-" json:"link,omitempty"`
@@ -55,6 +63,8 @@ type Invocation struct {
 	Checkout string
 	// Access lists what the agent can use outside the worktree.
 	Access []Access
+	// Commands lists the commands that the user approved.
+	Commands []Access
 	// Scratch is a folder where the agent can always read and write, or "". It
 	// is not part of Access because nobody approved it.
 	Scratch string
@@ -72,6 +82,9 @@ func (in Invocation) Places() []Access {
 	return append(slices.Clone(in.Access), Access{Path: in.Scratch, Mode: Write})
 }
 
+// Granted returns everything that was approved or declared.
+func (in Invocation) Granted() []Access { return slices.Concat(in.Access, in.Commands) }
+
 // Result is what a CLI reported.
 type Result struct {
 	// Finished is true only when the CLI said it reached the end of its work.
@@ -81,9 +94,12 @@ type Result struct {
 	Failure   string
 	// Denials lists the actions the CLI refused for lack of permission.
 	Denials []string
-	// DeniedFiles has the file or folder of the denials that name one. Its
+	// Denied has the command, file or folder of the denials that name one. Its
 	// mode is "" when the tool is not one that Access can allow.
-	DeniedFiles map[string]Access
+	Denied map[string]Access
+	// OnlyRead has the denials of tools that change nothing, although the CLI
+	// can only be given access to write.
+	OnlyRead map[string]bool
 	// ByRule has the denials caused by a rule of the user or the project.
 	ByRule map[string]bool
 	// CostUSD is nil when the CLI does not report it.

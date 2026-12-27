@@ -96,13 +96,17 @@ func TestWhatNeedsApproval(t *testing.T) {
 		{"it says it wrote", `DENY_NOTEBOOK="` + ext + `/a"` + work, "awaiting_approval", "access_needed"},
 		{"it stopped without a result", `DENY_READ="` + ext + `/a"; RESULT=none`, "awaiting_approval", "access_needed"},
 		{"a real failure", `DENY_READ="` + ext + `/a"; RESULT='{"outcome":"fail","summary":"bug","findings":[]}'`, "failed", "reported_failure"},
-		{"a command", `DENY="cat ` + ext + `/a"` + needsAccess, "failed", "permission_denied"},
+		{"a command", `DENY="cat ` + ext + `/a"` + needsAccess, "awaiting_approval", "access_needed"},
+		{"a command it did without", `DENY=x` + work, "awaiting_close", ""},
+		{"a command and a real failure", `DENY=x; RESULT='{"outcome":"fail","summary":"bug","findings":[]}'`, "failed", "reported_failure"},
 		{"a file and then a command", `DENY_READ="` + ext + `/a"; DENY="cat ` + ext + `/a"` + needsAccess, "awaiting_approval", "access_needed"},
-		{"a command without a result", `DENY_READ="` + ext + `/a"; DENY=x; RESULT=none`, "failed", "permission_denied"},
+		{"a command without a result", `DENY_READ="` + ext + `/a"; DENY=x; RESULT=none`, "awaiting_approval", "access_needed"},
+		{"a command and an edit, without a result", `D='[{"tool_name":"Bash","tool_input":{"command":"x"}},{"tool_name":"X"}]'; RESULT=none`, "failed", "permission_denied"},
 		{"the agent broke", `DENY_READ="` + ext + `/a"; FAIL=overloaded`, "failed", "agent_failed"},
 		{"a relative path", `DENY_READ="../../../../../a/b"` + needsAccess, "awaiting_approval", "access_needed"},
 		{"nothing was denied", `true` + needsAccess, "failed", "reported_failure"},
-		{"inside the worktree", `DENY_NOTEBOOK="$PWD/a.ipynb"` + work, "failed", "permission_denied"},
+		{"inside the worktree", `DENY_NOTEBOOK="$PWD/a.ipynb"` + work, "awaiting_close", ""},
+		{"inside the worktree, and it needs it", `DENY_NOTEBOOK="$PWD/a.ipynb"` + needsAccess, "failed", "permission_denied"},
 	} {
 		p.agent("design", c.script)
 		v := p.ok("step", "run", id, "design")

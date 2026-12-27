@@ -9,13 +9,14 @@ import (
 	"unicode"
 
 	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/redact"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
 const (
-	// accessNeeded is the reason of a step that cannot go on without a folder
-	// outside the worktree that nobody approved.
+	// accessNeeded is the reason of a step that cannot go on without a command, or
+	// a folder outside the worktree, that nobody approved.
 	accessNeeded = "access_needed"
 	// accessDecided is the reason of a step that can go on after an approval.
 	accessDecided = "access_approved"
@@ -33,6 +34,11 @@ func shown(st store.Step) string {
 
 // covers reports whether having a includes having b.
 func covers(a, b agent.Access) bool {
+	if a.Command != "" || b.Command != "" {
+		return a.Command == b.Command && !slices.ContainsFunc(b.Parts, func(part string) bool {
+			return part != a.Command && !slices.Contains(a.Parts, part)
+		})
+	}
 	return within(b.Path, a.Path) && (a.Mode == agent.Write || b.Mode == agent.Read) &&
 		(b.Link == "" || slices.ContainsFunc(a.Paths(), func(p string) bool { return within(b.Link, p) }))
 }
@@ -41,8 +47,9 @@ func covered(list []agent.Access, a agent.Access) bool {
 	return slices.ContainsFunc(list, func(g agent.Access) bool { return covers(g, a) })
 }
 
-// access returns the places outside the worktree a step can use: the ones its
-// definition declares and the ones approved for the execution.
+// access returns the places outside the worktree a step can use, which are the
+// ones its definition declares and the ones approved for the execution, and the
+// approved commands.
 func (s *session) access(ctx context.Context, def *workflow.Step, harness string) ([]agent.Access, error) {
 	approved, err := s.st.Approvals(ctx, s.exec.ID)
 	if err != nil {
@@ -128,8 +135,26 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 	return a, true
 }
 
+const maxCommand = 16 * 1024
+
+// notApprovable says why the user cannot be asked about a command: they must see
+// all of it, and Haro does not keep credentials.
+func notApprovable(command string) string {
+	switch {
+	case len(command) > maxCommand:
+		return "too long to approve"
+	case strings.ContainsFunc(command, func(c rune) bool {
+		return c != '\n' && c != '\t' && (unicode.IsControl(c) || unicode.Is(unicode.Cf, c))
+	}):
+		return "it has invisible characters, so it cannot be approved"
+	case redact.Text(command) != command:
+		return "it seems to have a credential, so it cannot be approved"
+	}
+	return ""
+}
+
 // denied separates what an agent was refused: the actions the project must
-// allow, and the places the user can approve. If the agent could finish, it
+// allow, and the places and commands the user can approve. If the agent could finish, it
 // did not need what it only tried to read, nor the user's checkout, which it
 // often reaches for by mistake. Asking again for what it already has would not
 // change anything.
@@ -138,7 +163,24 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		if s.optional(harness, d) {
 			continue
 		}
-		file, ok := res.DeniedFiles[d]
+		file, ok := res.Denied[d]
+		if ok && file.Command != "" {
+			why := notApprovable(file.Command)
+			if res.ByRule[d] {
+				why = "a rule in the settings of " + harness + " denies it"
+			} else if covered(access, file) {
+				why = "already approved, but the settings of " + harness + " do not allow it"
+			}
+			if why != "" {
+				actions = append(actions, d+" ("+why+")")
+				continue
+			}
+			if !covered(places, file) {
+				places = append(places, file)
+			}
+			stopped = stopped || !res.Finished
+			continue
+		}
 		if ok && res.Finished && filepath.IsAbs(file.Path) {
 			real := agent.Real(file.Path)
 			byMistake := file.Mode == "" && s.offLimits() != "" && within(real, agent.Real(s.root))
@@ -164,7 +206,7 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		if !covered(places, place) {
 			places = append(slices.DeleteFunc(places, func(old agent.Access) bool { return covers(place, old) }), place)
 		}
-		if !res.Finished || place.Mode == agent.Write && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
+		if !res.Finished || place.Mode == agent.Write && !res.OnlyRead[d] && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
 			stopped = true
 		}
 	}
@@ -174,6 +216,10 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 func describeAccess(list []agent.Access) string {
 	var texts []string
 	for _, a := range list {
+		if a.Command != "" {
+			texts = append(texts, "run `"+a.Command+"`")
+			continue
+		}
 		verb := "read "
 		if a.Mode == agent.Write {
 			verb = "read and write "
@@ -187,9 +233,9 @@ func describeAccess(list []agent.Access) string {
 }
 
 // Allow records that the user approved what a step asked for: all of it, or
-// only one folder that contains some of it. The mode replaces the one asked for,
-// unless it is "".
-func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*StatusView, error) {
+// only one folder that contains some of it, one of the commands, or both. The
+// mode replaces the one asked for a folder, unless it is "".
+func (e *Engine) Allow(ctx context.Context, id, step, path, command, mode string) (*StatusView, error) {
 	if mode != "" && mode != agent.Read && mode != agent.Write {
 		return nil, fail("invalid_argument", "--access must be %q or %q", agent.Read, agent.Write)
 	}
@@ -214,6 +260,16 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 	}
 	last := attempts[len(attempts)-1]
 	approve := slices.Clone(last.Access)
+	if path != "" || command != "" {
+		approve = nil
+	}
+	if command != "" {
+		i := slices.IndexFunc(last.Access, func(a agent.Access) bool { return a.Command == command })
+		if i < 0 {
+			return nil, fail("invalid_argument", "that is not the exact text of a command that the step asked for: %s", describeAccess(last.Access))
+		}
+		approve = append(approve, last.Access[i])
+	}
 	if path != "" {
 		if path, err = s.expand(path); err != nil {
 			return nil, err
@@ -222,7 +278,7 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 		var aliases []agent.Access // other names the agent uses inside it
 		asked := false
 		for _, a := range last.Access {
-			if within(a.Path, one.Path) {
+			if a.Command == "" && within(a.Path, one.Path) {
 				asked = true
 				if a.Link != "" {
 					aliases = append(aliases, a)
@@ -235,15 +291,15 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 		if !asked || one.Path == filepath.Dir(one.Path) {
 			return nil, fail("invalid_argument", "%s must be a folder that contains something the step asked for: %s", path, describeAccess(last.Access))
 		}
-		approve = append([]agent.Access{one}, aliases...)
+		approve = append(append(approve, one), aliases...)
 	}
 	for i := range approve {
-		if mode != "" {
+		if mode != "" && approve[i].Command == "" {
 			approve[i].Mode = mode
 		}
 	}
 	for i, a := range approve { // the same place can appear with several names
-		if slices.ContainsFunc(approve, func(b agent.Access) bool { return b.Path == a.Path && b.Mode == agent.Write }) {
+		if slices.ContainsFunc(approve, func(b agent.Access) bool { return a.Command == "" && b.Path == a.Path && b.Mode == agent.Write }) {
 			approve[i].Mode = agent.Write
 		}
 	}
@@ -254,7 +310,11 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, mode string) (*Statu
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range approve {
 			tx.Approve(id, step, a)
-			tx.Event(id, step, "access_approved", map[string]any{"path": a.Path, "link": a.Link, "access": a.Mode})
+			detail := map[string]any{"path": a.Path, "link": a.Link, "access": a.Mode}
+			if a.Command != "" {
+				detail = map[string]any{"command": a.Command, "access": a.Mode}
+			}
+			tx.Event(id, step, "access_approved", detail)
 		}
 		tx.SaveStep(id, st)
 	}); err != nil {

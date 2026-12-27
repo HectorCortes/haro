@@ -1,7 +1,7 @@
 # Repeat steps, and run steps at the same time
 
 Objective: that a workflow can express the whole process of gentle-ai: explore, specify, implement task by task, verify, review from several points of view, correct and remember.
-Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. Made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_REAL_LOCAL=1` and `HARO_REAL=1`.
+Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. Made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_MOCK_MODEL=1` and `HARO_REAL=1`.
 
 ## Specs of piece 1
 
@@ -31,7 +31,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 ### Piece 1
 
 - Ways compared: real steps for each item (chosen), one step with rounds, and one execution per item. With rounds, every command, attempt and artifact would need the pair of step and item; with real steps an id is enough, and almost all the code works unchanged.
-- Decisions, taken by the assistant that reviewed the design and still to be confirmed by the user: a second commit is acceptable when an item is corrected after closing, because one exact commit would mean rewriting history; one command for each item and step, because closing agent work is accepting it; reopening an item leaves the others closed; the names `for_each` and `<step>@<item>`.
+- Decisions, taken by the assistant that reviewed the design and accepted by the user on 2026-12-27: a second commit is acceptable when an item is corrected after closing, because one exact commit would mean rewriting history; one command for each item and step, because closing agent work is accepting it; reopening an item leaves the others closed; the names `for_each` and `<step>@<item>`.
 - Decision of the same kind that replaces the design: there is no `--items keep|repeat`. An identical item keeps its closed steps closed, also when a command makes the list, and the orchestrator reopens the ones that the change affects. The guide tells it to review `kept`.
 - An item with only its `id` stays as it was in the last closed list. Asked to copy the text of what did not change, a real agent rewrote it and nothing was kept (measured, below). Haro takes the text from the steps of the item, not from the file of an earlier attempt, which may never have been closed. An `id` alone that is not in that list, or was removed from it, is `invalid_items`. Both checks of the list are the same function; closing replaces the file in the worktree in one move and saves that content as the artifact, so repeating it after a cut finds a complete list. The agent is told, with the ids, only when there is a closed list, and it is no longer asked to write that file "complete".
 - How the closed steps are known: reopening the step that makes the list, or one before it, resets them with the reason `was_closed`. Closing the list again, if the item is identical, completes them. If something that is not the list is reopened, the mark is removed and they are repeated, as any dependent step.
@@ -108,5 +108,5 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - The verification found nothing and the two reviews reported 15 defects, for example that notes became readable by others and that a link was replaced by a file. The correction solved them, according to the check. Both reviews ended with `pass`, as their instructions asked, so Haro needs no setting for that.
 - Three steps failed with `permission_denied` and finished when repeated with an indication. In two, the agent cleaned its scratch folder with `rm -rf`, and the user's OpenCode configuration asks before that command: with nobody to answer, OpenCode refuses it and stops the agent. In the other, Claude ran `sh tests.sh; echo "exit=$?"` and only `sh tests.sh` was allowed; it had finished its work and reported `pass`.
 - Agents are now told to leave their trials in the scratch folder. In a review by DeepSeek, alternating the two texts, 0 of 4 finished with the old one and 2 of 4 with the new one. It helps, but few runs, and it is not enough.
-- Pending decision of the user: a refused command that the agent could do without makes the step fail, as `docs/product/first-version.md` says. The proposal is that the step succeeds if the agent went on and reported `pass`, with the refused commands in the answer and in the report. OpenCode has `experimental.continue_loop_on_deny` so that the agent goes on. Nothing refused would run.
+- Decided by the user on 2026-12-27: a refused command that the agent did without no longer fails the step. See `odd/tasks/approve-command.md`.
 - The process is in `docs/examples/complete`, with the four reviews. That exact file is only validated, not run.

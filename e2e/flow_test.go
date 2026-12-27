@@ -117,20 +117,19 @@ func TestMissingArtifactCannotBeClosed(t *testing.T) {
 	p.fails("invalid_artifacts", "step", "complete", id, "design")
 }
 
-func TestDeniedPermissionFailsTheStepWithoutTryingAnotherAgent(t *testing.T) {
+func TestDeniedPermissionStopsTheStepWithoutTryingAnotherAgent(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
-	p.agent("design", `DENY="npm test"`)
+	p.agent("design", `DENY="npm test"; RESULT=none`)
 	id, _, _ := p.start()
-	v := p.step("failed", id, "design")
-	want(t, "reason", get(v, "reason"), "permission_denied")
-	contains(t, "message", get(v, "attempts.0.message"), "Bash(npm test)")
+	v := p.step("awaiting_approval", id, "design")
+	contains(t, "message", get(v, "attempts.0.message"), "run `npm test`")
+	p.ok("step", "allow", id, "design")
 	p.agent("design", `echo d > .haro/artifacts/design.md`)
 	p.step("awaiting_close", id, "design")
 	p.ok("step", "complete", id, "design")
-	p.agent("implement", `DENY="npm test"`)
-	v = p.step("failed", id, "implement")
-	want(t, "opencode reason", get(v, "reason"), "permission_denied")
+	p.agent("implement", `DENY="npm run x"; RESULT=none`)
+	p.step("awaiting_approval", id, "implement")
 	want(t, "calls", p.calls(), "claude-design claude-design opencode-implement")
 }
 
@@ -138,9 +137,10 @@ func TestDenialOfAnOptionalToolIsOnlyRecorded(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
 	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    optional: ['Ba*']\n")
-	p.agent("design", `DENY="npm test"; echo d > .haro/artifacts/design.md`)
+	p.agent("design", `DENY="npm test"; echo d > .haro/artifacts/design.md`+needsAccess)
 	id, _, _ := p.start()
-	v := p.step("awaiting_close", id, "design")
+	v := p.step("failed", id, "design") // it is not asked for
+	want(t, "reason", get(v, "reason"), "reported_failure")
 	contains(t, "recorded", get(v, "attempts.0.denied_permissions"), "Bash(npm test)")
 	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    optional: ['[']\n")
 	p.fails("invalid_config", "status")

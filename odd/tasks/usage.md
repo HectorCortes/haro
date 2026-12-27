@@ -1,7 +1,7 @@
 # Usage
 
 Objective: let the user see how much each execution used, on demand and as each step ends.
-Branch: `feat/usage`. Delivery: one unit of work, made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_REAL_LOCAL=1` and `HARO_REAL=1`.
+Branch: `feat/usage`. Delivery: one unit of work, made with Haro's own workflow. Tests: `go test ./...`; real CLIs: `HARO_MOCK_MODEL=1` and `HARO_REAL=1`.
 
 ## Specs
 

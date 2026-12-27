@@ -45,7 +45,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro step complete <execution> <step> [--message T] [--accept-changes]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
-  haro step allow <execution> <step> [--path FOLDER] [--access read|write]   after the user approves the access
+  haro step allow <execution> <step> [--path FOLDER] [--access read|write] [--command TEXT]   after the user approves the access
   haro step cancel <execution> <step>
   haro step output <execution> <step>
   haro cancel <execution>
@@ -214,7 +214,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 }
 
 func (a *App) commands(all []string) []command {
-	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access string
+	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved string
 	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
@@ -312,8 +312,9 @@ func (a *App) commands(all []string) []command {
 		{name: "step allow", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&folder, "path", "", "")
 			fs.StringVar(&access, "access", "", "")
+			fs.StringVar(&approved, "command", "", "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.Allow(ctx, p[0], p[1], folder, access)
+			return e.Allow(ctx, p[0], p[1], folder, approved, access)
 		}},
 		{name: "step cancel", args: stepArgs, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.CancelStep(ctx, p[0], p[1])
