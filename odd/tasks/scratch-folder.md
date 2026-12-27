@@ -44,6 +44,7 @@ OpenCode 1.18.31 with the mock model (`HARO_MOCK_MODEL=1`), and Claude Code 2.1.
 | Claude Code: `mkdir` approved by the hook in the scratch folder, also after `cd`, and in the worktree | Works. A user's rule that denies it prevails, and the step fails and says which command |
 | Claude Code uses this folder and not its own when told to use any throwaway folder | Yes, in the one run made (2.1.245) |
 | Claude Code waits for a command that takes longer than the two minutes its shell allows by default | Yes: it set a longer limit by itself |
+| Claude Code, both versions: `git status` in a repository of the folder whose configuration makes git run a program, normal or bare, with `cd` and with `-C` | Denied by Claude Code, and the program did not run |
 | `TMPDIR` in `harnesses.<name>.env` reaches the commands | Yes, with both CLIs |
 | OpenCode: file tools, `git init` and a commit in the folder | Works |
 | OpenCode: after an approval, the continued session uses the folder | Works |
@@ -53,3 +54,5 @@ OpenCode 1.18.31 with the mock model (`HARO_MOCK_MODEL=1`), and Claude Code 2.1.
 | OpenCode: subagents inherit the rule of the agent | They do not, so Haro also adds it to `general` and `explore`. The ones a project defines are not covered, and the README says so |
 
 Not measured: how Claude Code refuses a `.git/config` or `.claude` in the folder, a session of Claude Code that continues after an approval, and OpenCode with a command longer than its shell's limit.
+
+Verified by another model (DeepSeek Flash) without failures. Two of its notes stay open, on purpose: `.haro/state` and the data folder belong to the user, so a link in place of `scratch/` stops the step but its `.gitignore` is written first, as already happens with `worktrees/`; and the comparison of verifiers has not been repeated with the new text.
