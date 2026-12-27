@@ -26,9 +26,9 @@ harnesses:
 # commands that "git" leaves out and, with OpenCode, the ones that its own
 # configuration names to ask or deny. This is a guide for agents, not a barrier:
 # a program they run can still do anything.
-# commands:
-#   allow: all
-#   forbid: ["git push *", "gh pr merge *", "gh release *", "gh repo *", "npm publish *"]
+commands:
+  allow: all
+  forbid: ["git push *", "gh pr merge *", "gh release *", "gh repo *", "npm publish *"]
 
 # How to prepare the folder where each execution works.
 worktree:
