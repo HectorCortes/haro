@@ -122,6 +122,8 @@ The list is JSON, with 1 to 50 items and exactly these fields, all required. Har
 - If the list is made again, Haro compares the items by `id`. New and changed ones are pending, removed ones are skipped, and an identical one keeps its closed steps closed. The commits of a removed item stay in the branch.
 - In a list made again, an item that stays as it was can have only its `id`: `{"id": "t1"}`. Haro takes its title and details from the last closed list, and completes the file when the step is closed. An `id` alone that is not in that list is an error.
 
+[`docs/examples/complete`](docs/examples/complete/workflow.yaml) is a whole process to copy and adapt: explore, specify, implement task by task, verify, review from up to four points of view, correct once and check.
+
 Haro v0.1.0 rejects a workflow with a group.
 
 ### Cost, tokens and time
