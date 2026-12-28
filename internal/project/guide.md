@@ -35,9 +35,19 @@ If an answer has `usage`, the user wants to know what the work uses: tell them t
 
 If a run answers `unclosed_changes`, another unfinished step left uncommitted files. Look at them in the worktree: if they belong in the result, repeat with `--accept-changes`.
 
-If the execution ends with a warning that the worktree was kept, tell the user what it still holds.
+If the execution ends with a warning that the worktree or a read-only copy was kept, tell the user what it still holds.
 
 Choose another agent or model for one run with `--harness`, `--model` and `--effort`.
+
+## Steps that work in a copy
+
+A step marked `read_only: true` works in its own copy of the last closed commit, not in the execution's folder. Its `worktree.copy` and `worktree.setup` run in the copy, and it receives only the artifacts it lists in `requires` or `uses`. It never commits to the branch.
+
+- Closing or skipping it has no `--message` or `--accept-changes` and no `unexpected_files`. Haro keeps its declared artifacts and result, lists other changes in `discarded_changes`, saves them as `changes.patch` in the attempt's evidence, and removes the copy.
+- A failed or cancelled read-only step can be skipped with `--reason`. A preparation failure is `setup_failed` in an attempt with no cost. Skipping removes its copy.
+- An approval continues in the same copy. Reopening starts a new copy on the current commit and restores its previous produced files for the prompt.
+- If the patch cannot be saved, or the copy holds a nested git repository with work of its own, closing or skipping succeeds with a warning and keeps the copy: tell the user what it still holds.
+- `uncommitted_changes` and branch checks describe the execution's main folder and do not apply to the copy.
 
 ## Steps repeated for each item
 

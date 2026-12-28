@@ -148,6 +148,16 @@ func (r Repo) AddWorktreeNewBranch(ctx context.Context, path, branch, commit str
 	return err
 }
 
+// AddDetachedWorktree checks out commit at path, on no branch.
+func (r Repo) AddDetachedWorktree(ctx context.Context, path, commit string) error {
+	r.forget(ctx, path)
+	_, err := r.git(ctx, "worktree", "add", "--quiet", "--detach", path, commit)
+	if err != nil {
+		r.forget(ctx, path)
+	}
+	return err
+}
+
 // forget drops git's record of a worktree of ours that is gone or was never
 // usable. Only that path: the user's own worktrees may be missing for a while.
 func (r Repo) forget(ctx context.Context, path string) { _ = r.RemoveWorktree(ctx, path) }
@@ -413,6 +423,36 @@ func (r Repo) Diff(ctx context.Context, from, to string) ([]Change, error) {
 func (r Repo) Patch(ctx context.Context, from, to string) (string, error) {
 	return r.git(ctx, "-c", "core.quotePath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color",
 		"--no-ext-diff", "--no-textconv", "--find-renames", from, to, "--")
+}
+
+// PatchToFile writes the changes since base, including untracked files, to
+// file, leaving out exclude, and returns the changed paths. The index entries
+// it adds are only intent-to-add, so no content is staged.
+func (r Repo) PatchToFile(ctx context.Context, base string, exclude []string, file string) ([]string, error) {
+	file, err := filepath.Abs(file)
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := r.Untracked(ctx, exclude)
+	if err != nil {
+		return nil, err
+	}
+	if len(untracked) > 0 {
+		input := strings.Join(untracked, "\x00") + "\x00"
+		if _, err := r.gitInput(ctx, input, "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return nil, err
+		}
+	}
+	args := append([]string{"-c", "core.quotePath=false", "diff", "--binary", "--src-prefix=a/", "--dst-prefix=b/",
+		"--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--output=" + file, base}, pathspec(exclude)...)
+	if _, err := r.git(ctx, args...); err != nil {
+		return nil, err
+	}
+	out, err := r.git(ctx, append([]string{"diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base}, pathspec(exclude)...)...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), nil
 }
 
 // LogEntry is one commit.

@@ -141,7 +141,7 @@ func checkoutOf(root string) (string, error) {
 // offLimits returns the user's checkout, which agents must not touch, or "" if
 // the worktree is inside it and blocking one would block the other.
 func (s *session) offLimits() string {
-	if within(s.wt.Dir, s.root) {
+	if within(s.active().Dir, s.root) {
 		return ""
 	}
 	return s.root

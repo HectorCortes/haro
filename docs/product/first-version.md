@@ -3,6 +3,7 @@
 > Status: approved by the project owner on 2026-12-24.
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
 > Updated on 2026-12-27 for v0.2.0: commands can be approved during a run, or all allowed except the forbidden ones; a refused action that the agent did without does not fail the step; what each execution used can be consulted; each agent step has a scratch folder; and a workflow can repeat steps for each item of a list.
+> Updated on 2026-12-28: a read-only step works in a copy of its own and its changes are saved as a patch, not in the branch.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -30,6 +31,7 @@ A user asks their agent to take a task through design, implementation and verifi
 10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
 12. Repetition of a group of steps, in order, for each item of a list that an earlier step produces and Haro checks. Each item is run, closed, repeated, reopened or skipped on its own, and no commit mixes items.
+13. Read-only agent and command steps, also inside a group, work in a copy of the last closed commit, prepared as a worktree is. Only their artifacts and result leave the copy; Haro commits nothing from it. Other changes are saved as a patch in the evidence and listed when the step ends; the copy is removed when the step is closed or skipped, and kept with a warning if the patch cannot be saved or it holds work of its own.
 
 ## Branches
 
@@ -51,6 +53,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 
 - Haro does not judge the work or choose the path.
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
+- Work in a read-only step's copy never reaches the branch. Haro saves it as a patch in the evidence, or keeps the copy with a warning if it cannot.
 - Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, or a command that is not allowed, the step stops until the user approves it, and then continues. If the user refuses, nothing else runs until they decide how to go on. If it needs any other permission it does not have, the step fails and says so.
 - What an agent was refused never runs. It does not fail a step whose agent went on and did the work without it, and the result of the step always shows it.
 - An approval covers one folder, to read or to write, or the exact text of one command, for one execution, and appears in the report. It never prevails over what the user's own settings forbid for commands, with one exception: with OpenCode, if the project allows any command or forbids that one itself, Haro asks about what OpenCode's configuration denies.

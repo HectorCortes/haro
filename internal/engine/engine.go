@@ -181,6 +181,21 @@ type session struct {
 	steps []store.Step
 	lock  *lock.Lock
 	wt    gitrepo.Repo
+	// stepWT is the copy of a read-only step while it is active. freshCopy
+	// says that this attempt starts in a new copy, and reusedCopy whether an
+	// existing copy was found.
+	stepWT       gitrepo.Repo
+	freshCopy    bool
+	reusedCopy   bool
+	copyOutcomes map[string]copyOutcome
+}
+
+// active returns the folder a step is working in.
+func (s *session) active() gitrepo.Repo {
+	if s.stepWT.Dir != "" {
+		return s.stepWT
+	}
+	return s.wt
 }
 
 // load reads an execution without locking it.
@@ -362,6 +377,7 @@ type StepView struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 	Attempts  int      `json:"attempts"`
 	Commit    string   `json:"commit,omitempty"`
+	ReadOnly  bool     `json:"read_only,omitempty"`
 	// Item is the one that a repeated step works on. Items are the ones of a group.
 	Item  string     `json:"item,omitempty"`
 	Items []ItemView `json:"items,omitempty"`
@@ -407,7 +423,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	var noList []string // groups that only wait for a list that nobody will make
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit}
+		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}
 		if def.Item != nil {
 			step.Item = def.Item.ID
 		}
@@ -550,10 +566,30 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		return nil, s.cancelledError()
 	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
-	if !reported && (st.Status != pending || st.Attempt > 0) {
+	if def.ReadOnly {
+		if st.Status != pending && st.Status != failed {
+			return nil, fail("invalid_state", "only a pending read-only step, or one that failed or was cancelled, can be skipped; %s is %s", step, st.Status)
+		}
+	} else if !reported && (st.Status != pending || st.Attempt > 0) {
 		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
 	}
-	if reported && exists(s.wt.Dir) {
+	if def.ReadOnly {
+		repo, err := s.stepRepo(step)
+		if err != nil {
+			return nil, err
+		}
+		if exists(repo.Dir) {
+			s.stepWT = repo
+			if st.Attempt > 0 {
+				if err := s.clearProduced(def.Produces, filepath.Join(s.evidenceDir(step, st.Attempt), "produced")); err != nil {
+					return nil, err
+				}
+			}
+			discarded, keep := s.saveCopyChanges(ctx, step, st.Attempt, repo)
+			s.rememberCopy(step, discarded, keep)
+			s.stepWT = gitrepo.Repo{}
+		}
+	} else if reported && exists(s.wt.Dir) {
 		changes, err := s.wt.Changes(ctx, s.uncommitted())
 		if err != nil {
 			return nil, err

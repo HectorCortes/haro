@@ -65,6 +65,7 @@ type Step struct {
 	Uses           []string          `yaml:"uses" json:"uses,omitempty"`
 	Produces       []string          `yaml:"produces" json:"produces"`
 	TimeoutSeconds int               `yaml:"timeout_seconds" json:"timeout_seconds,omitempty"`
+	ReadOnly       bool              `yaml:"read_only" json:"read_only,omitempty"`
 	Run            string            `yaml:"run" json:"run,omitempty"`
 	Env            map[string]string `yaml:"env" json:"env,omitempty"`
 	Agents         []Candidate       `yaml:"agents" json:"agents,omitempty"`

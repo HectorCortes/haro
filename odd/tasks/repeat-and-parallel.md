@@ -19,7 +19,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 - [x] T1 Piece 1: repeat (S1-S8). Inline.
 - [ ] T2 Measure piece 1 with the real CLIs; see the list below.
 - [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
-- [ ] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
+- [x] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
 - [ ] T5 Piece 4: read-only steps at the same time.
 - [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, with the reviews one after another; see the end.
 
@@ -100,6 +100,19 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - Haro v0.1.0 rejects a workflow with `uses`, as any unknown field.
 - Evidence: the tests of `e2e/uses_test.go` and the two new invalid definitions failed before the change.
 - Risk: item 3 (workflow format, only an addition).
+
+### Piece 3, done on 2026-12-28
+
+- `read_only: true` is accepted for agent and command steps, also inside a group. It gives the step a detached copy on the last closed commit at `<worktrees>/<project>/<execution>.<step>`. `worktree.copy` and `worktree.setup` run in it, and only the artifacts listed in `requires` or `uses` are restored. The execution's main folder is not required, and read-only steps do not prepare or check it.
+- A copy is ready when `steps/<step>.commit` records its commit. A retry, or a continuation after an approval even if the branch advanced, reuses it and keeps the commit recorded for the patch. A copy without the marker is removed and made again; a copy on an older commit used by a new attempt saves its changes in the attempt that made them and is made again. Reopening starts fresh on the current commit with the previous produced files restored. If a continuation copy is gone, the agent starts a new session.
+- Closing or skipping saves declared artifacts and undeclared artifacts under the attempt's `artifacts/`, saves the discarded changes as `changes.patch`, lists them in `discarded_changes`, and removes the copy. Ignored paths stay out of the patch. The untracked paths are added as intent-to-add through `--pathspec-from-file=-` with NUL separators, not as command arguments, so a large list cannot exhaust `ARG_MAX`. If the patch cannot be saved or a nested repository has local work, the copy is kept with a warning and the step still closes or skips. A later run that has to replace a kept copy fails with `setup_failed` naming the copy folder and telling the user to move or delete it and repeat the step.
+- Failed read-only steps can be skipped; once the execution is cancelled, pending or failed read-only steps cannot be skipped either. Skipping uses the copy, so it works without the main folder and does not touch a same-named artifact of the main folder. Preparation failures are recorded as attempts with no cost and reason `setup_failed`, including output; the step can be repeated or skipped. A signal during copy preparation ends the attempt as `interrupted`, not `setup_failed`. A read-only command closes itself in the copy.
+- `changesSoFar` uses the active copy. Prompts say the folder is a copy, that its changes are discarded, and that a main-folder path means the same path in the copy; the worktree wording is only used when true. Running attempts are left out of previous-attempt text.
+- The state is version 8 with an empty upgrade from 7; v0.2.0 refuses the state and rejects `read_only`. Version 7 projects open and continue.
+- Evidence: the new tests in `e2e/read_only_test.go` cover changes in a copy, patches and discarded lists, command steps, copy and setup, setup failure followed by retry, and skipping a failed step (also without the main worktree and with a main artifact of the same name), a cancelled execution's pending step, approval continuation after a branch advance, old copy changes in the attempt that made them, a kept copy error, signal during setup, pathspec-from-file intent-to-add, reopening with the previous report, a missing main worktree, undeclared and ignored files, nested work kept with a warning, a lost continuation copy, items in groups, isolation between reviews, and a half-made copy made again. `internal/store` covers the version 7 upgrade.
+- The complete example marks `verify`, the four reviews and `check` as `read_only: true`; the instructions say they cannot change the branch and that `check` sees the committed correction.
+- Targeted checks passed: each new `TestReadOnly...` test individually, `go test ./internal/...`, `go vet ./...` and `gofmt -l .`. The full suite, `-race`, golangci-lint and govulncheck were not run because the machine is low on memory.
+- Risk: items 1 (state format, version 8), 3 (workflow format, results and prompts). This is PR 1: steps still run one at a time; locks, `max_parallel`, several names in `step wait` and concurrent scheduling are PR 2.
 
 ### The whole process, tried on 2026-12-27
 

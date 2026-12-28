@@ -122,9 +122,27 @@ The list is JSON, with 1 to 50 items and exactly these fields, all required. Har
 - If the list is made again, Haro compares the items by `id`. New and changed ones are pending, removed ones are skipped, and an identical one keeps its closed steps closed. The commits of a removed item stay in the branch.
 - In a list made again, an item that stays as it was can have only its `id`: `{"id": "t1"}`. Haro takes its title and details from the last closed list, and completes the file when the step is closed. An `id` alone that is not in that list is an error.
 
-[`docs/examples/complete`](docs/examples/complete/workflow.yaml) is a whole process to copy and adapt: explore, specify, implement task by task, verify, review from up to four points of view, correct once and check.
+[`docs/examples/complete`](docs/examples/complete/workflow.yaml) is a whole process to copy and adapt: explore, specify, implement task by task, verify, review from up to four points of view, correct once and check. Its verification, four reviews and check step are `read_only: true`.
 
 Haro v0.1.0 rejects a workflow with a group.
+
+### Steps that work in a copy
+
+An agent or command step can add `read_only: true`, also inside a group, to work in a copy of the last closed commit instead of the execution's folder:
+
+```yaml
+  - id: review
+    type: agent
+    read_only: true
+    depends_on: [test]
+    agents: [{harness: opencode}]
+    instructions: steps/review.md
+    produces: [review.md]
+```
+
+The copy is `<worktrees>/<project>/<execution>.<step>`, on no branch. `worktree.copy` and `worktree.setup` run in it, and it receives only the artifacts listed in `requires` or `uses`. Haro commits nothing from it: its declared artifacts and result leave the copy, and other changes are listed in `discarded_changes` and saved as `changes.patch` in the step's evidence. Closing or skipping removes the copy. A folder declared or approved with `write` outside the project still works.
+
+The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it. Read-only steps still run one at a time in this version. Haro v0.2.0 rejects `read_only`.
 
 ### Cost, tokens and time
 
@@ -164,6 +182,7 @@ The answer to the command that ends a step then has a `usage` field, with that s
 - Git-ignored files, such as `.env`, are not in that folder unless `worktree.copy` lists them. `worktree.setup` runs commands such as `npm ci`.
 - Closing a step commits every new or changed file in that folder. Some tools write their own files wherever an agent starts: if a new file is also uncommitted in your checkout, an agent step is not closed until you list its path in `worktree.ignore` or accept it.
 - The folder is removed when everything is committed. It is kept, with a warning, if it holds unsaved changes, edited copies of your files, or nested repositories with local work. New files that git ignores are removed with it; closing a step lists them.
+- A step with `read_only: true` works in its own copy, `<worktrees>/<project>/<execution>.<step>`. It leaves only its artifacts and result: other changes are listed in `discarded_changes` and saved as `changes.patch` in the attempt, never in the branch. Closing or skipping removes the copy; it is kept, with a warning, if the patch cannot be saved or it holds a nested repository with work.
 - If an agent needs another permission, such as a tool that is not a command, the step fails and says which. Claude Code's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.
 - The report shows, for each attempt, the model you asked for (`model`) and, with Claude Code, the exact ones that answered (`models_used`). OpenCode does not say which model answered.
 - Full output is kept in `.haro/state/`, unredacted and readable only by you.

@@ -19,7 +19,7 @@ import (
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
@@ -29,6 +29,7 @@ var upgrades = [schemaVersion]string{
 	4: `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
 	5: `ALTER TABLE steps ADD COLUMN item TEXT NOT NULL DEFAULT '';`,
 	6: approvedCommands,
+	7: "", // no table changes; read_only is part of the workflow definition
 }
 
 const approvals = `
