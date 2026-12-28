@@ -1,5 +1,5 @@
 version: 1
-description: Design, implement and verify a change.
+description: Design, implement, verify and review a change.
 
 steps:
   - id: design
@@ -24,8 +24,11 @@ steps:
     depends_on: [implement]
     run: go build ./... && go vet ./... && bash scripts/verify-distribution.sh && go test ./...
 
+  # Verify and review only read, each in its own copy, so they can run at the
+  # same time.
   - id: verify
     type: agent
+    read_only: true
     depends_on: [test]
     agents:
       # A different model from the one that implements. The first is free, and
@@ -36,3 +39,17 @@ steps:
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]
+
+  - id: review
+    type: agent
+    read_only: true
+    depends_on: [test]
+    agents:
+      # Another model again. Its free quota renews every week: when it runs out,
+      # the next one is used.
+      - {harness: antigravity, model: gemini-helium-low}
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: high}
+    instructions: steps/review.md
+    requires: [design.md]
+    produces: [review.md]

@@ -20,6 +20,14 @@ harnesses:
   opencode:
     # OpenCode agent to use. Its permissions are set in opencode.json.
     agent: build
+  antigravity:
+    # Rules in Antigravity CLI's --settings format, for example
+    # "command(npm test)" or "read_file(/path)". Haro limits read_file and
+    # write_file to the worktree of each execution, its scratch folder and the
+    # folders of the step. Haro does not read ~/.gemini; the CLI's own settings
+    # may still apply.
+    allow: [read_file, write_file]
+    git: read
 
 # Commands that agents can run without asking you. With "allow: all" they run
 # any command, and you are asked only about the ones in "forbid", the git
@@ -29,6 +37,10 @@ harnesses:
 commands:
   allow: all
   forbid: ["git push *", "gh pr merge *", "gh release *", "gh repo *", "npm publish *"]
+
+# How many read-only steps of one execution can run at the same time. An agent
+# CLI takes from 0.6 to 1.2 GB.
+max_parallel: 2
 
 # How to prepare the folder where each execution works.
 worktree:
