@@ -76,9 +76,15 @@ func TestPrices(t *testing.T) {
 		yaml, want, err string
 	}{
 		"none":          {"", "", ""},
+		"empty prices":  {"prices:\n", "", ""},
+		"empty map":     {"prices: {}\n", "", ""},
 		"new model":     {"prices:\n  my-model:\n    input: 1.5\n    output: 7.5\n    cache_read: 0\n", "my-model 1.5 7.5 0", ""},
 		"override":      {"prices:\n  gemini-helium:\n    input: 2\n    output: 8\n    cache_read: 0.1\n", "gemini-helium 2 8 0.1", ""},
 		"zero is valid": {"prices:\n  m:\n    input: 0\n    output: 0\n    cache_read: 0\n", "m 0 0 0", ""},
+		"empty entry":   {"prices:\n  gemini-helium:\n", "", "gemini-helium"},
+		"null entry":    {"prices:\n  gemini-helium: null\n", "", "gemini-helium"},
+		"empty mapping": {"prices:\n  gemini-helium: {}\n", "", "gemini-helium"},
+		"repeated":      {"prices:\n  m: {input: 1, output: 2, cache_read: 0}\n  m: {input: 3, output: 4, cache_read: 0}\n", "", "already defined"},
 		"missing rate":  {"prices:\n  m:\n    input: 1\n    output: 2\n", "", "cache_read"},
 		"negative":      {"prices:\n  m:\n    input: -1\n    output: 2\n    cache_read: 0\n", "", "at least 0"},
 		"not finite":    {"prices:\n  m:\n    input: .inf\n    output: 2\n    cache_read: 0\n", "", "finite"},

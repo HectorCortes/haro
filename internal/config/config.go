@@ -95,6 +95,29 @@ type Worktree struct {
 	Ignore []string `yaml:"ignore"`
 }
 
+// Prices maps a model id to its list price, in USD per million tokens.
+type Prices map[string]agent.Price
+
+// UnmarshalYAML rejects an entry without rates: yaml would leave it at zero.
+func (p *Prices) UnmarshalYAML(n *yaml.Node) error {
+	var entries map[string]yaml.Node
+	if err := n.Decode(&entries); err != nil {
+		return err
+	}
+	*p = Prices{}
+	for model, entry := range entries {
+		var price *agent.Price
+		if err := entry.Decode(&price); err != nil {
+			return fmt.Errorf("prices.%s: %w", model, err)
+		}
+		if price == nil {
+			return fmt.Errorf("prices.%s: price needs input, output and cache_read", model)
+		}
+		(*p)[model] = *price
+	}
+	return nil
+}
+
 // Config is the project configuration.
 type Config struct {
 	Version   int                `yaml:"version"`
@@ -107,7 +130,7 @@ type Config struct {
 	MaxParallel int `yaml:"max_parallel"`
 	// Prices replaces or adds the list prices of models, in USD per million
 	// tokens, on top of the ones Haro includes.
-	Prices map[string]agent.Price `yaml:"prices"`
+	Prices Prices `yaml:"prices"`
 }
 
 // Load reads and validates the configuration under root.
