@@ -164,3 +164,11 @@ Two reviews of a small shell script with `claude-haiku-5-5`, started with `--det
 - Agents are now told to leave their trials in the scratch folder. In a review by DeepSeek, alternating the two texts, 0 of 4 finished with the old one and 2 of 4 with the new one. It helps, but few runs, and it is not enough.
 - Decided by the user on 2026-12-27: a refused command that the agent did without no longer fails the step. See `odd/tasks/approve-command.md`.
 - The process is in `docs/examples/complete`, with the four reviews. That exact file is only validated, not run.
+
+### The whole process in this repository, on 2026-12-28
+
+- `.haro/workflows/complete` is `docs/examples/complete` with the models and checks of this repository. `feature` is for small changes and `complete` for large ones. Decided by the user: which agents each step lists, and Anthropic models with medium effort at most for now, also in `feature`.
+- Defect found when writing it: `check` has to tell whether a defect was discarded with a good reason, but it never received the reasons, because a step does not see the final message of another one. `fix` now leaves them in `correction.md` and `check` requires it. Corrected in the example too.
+- Tried in a copy of the repository with a small change of the configuration (one task): the 11 kinds of step ended with `pass`, 13 attempts, 14 minutes and 0.59 USD, with v0.3.0. A script drove it and closed the steps without a review by a person. `specify` and `risk` used DeepSeek Flash instead of their first agent, Opus and Antigravity, to spare their quotas: those two were not tried here.
+- `verify` and `check` list a free model first. Its quota had run out, and Haro went on with the next one by itself. In `check` the next one is Sonnet, which cost 0.48 USD of the 0.59.
+- The reviews found one defect, a test whose name did not match its data. It was corrected, and `check` confirmed it.
