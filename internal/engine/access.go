@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -155,8 +156,8 @@ func notApprovable(command string) string {
 
 // denied separates what an agent was refused: the actions the project must
 // allow, and the places and commands the user can approve. If the agent could finish, it
-// did not need what it only tried to read, nor the user's checkout, which it
-// often reaches for by mistake. Asking again for what it already has would not
+// did not need what it only tried to read, nor the system's temporary folder, nor
+// the user's checkout, which it often reaches for by mistake. Asking again for what it already has would not
 // change anything.
 func (s *session) denied(harness string, res agent.Result, access []agent.Access, scratch string) (actions []string, places []agent.Access, stopped bool) {
 	for _, d := range res.Denials {
@@ -206,11 +207,17 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		if !covered(places, place) {
 			places = append(slices.DeleteFunc(places, func(old agent.Access) bool { return covers(place, old) }), place)
 		}
-		if !res.Finished || place.Mode == agent.Write && !res.OnlyRead[d] && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
+		if !res.Finished || place.Mode == agent.Write && !res.OnlyRead[d] && !temporary(place.Path) && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
 			stopped = true
 		}
 	}
 	return actions, places, stopped
+}
+
+// temporary reports whether a folder is the system's temporary one, where an
+// agent leaves trials but never work for the user.
+func temporary(dir string) bool {
+	return dir == agent.Real(os.TempDir()) || runtime.GOOS != "windows" && dir == agent.Real("/tmp")
 }
 
 func describeAccess(list []agent.Access) string {
