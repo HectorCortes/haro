@@ -281,13 +281,15 @@ type trieNode struct {
 // same letters as a longer approved text is taken for it.
 const maxDepth = 150
 
-// notAny returns a regex for a word that is not exactly one of the given words.
+// notAny returns a regex for a word that is not one of the given words. The CLI
+// compares the last word of a rule with a word of the command and also with all
+// that follows it: a given word with more words after it does not match either.
 // It has no lookahead: it diverges letter by letter.
 func notAny(words []string) string {
 	if len(words) == 0 {
-		return ".*"
+		return anyText
 	}
-	return renderNot(newTrie(words), true)
+	return newTrie(words).except("", `[\s\S]`, `\s`, true)
 }
 
 func newTrie(words []string) *trieNode {
@@ -322,29 +324,6 @@ func (n *trieNode) keys() ([]rune, string) {
 	return keys, class.String()
 }
 
-func renderNot(node *trieNode, root bool) string {
-	var alternatives []string
-	keys, class := node.keys()
-	if len(keys) == 0 {
-		alternatives = append(alternatives, ".+")
-	} else {
-		alternatives = append(alternatives, "[^"+class+"]"+".*")
-		for _, r := range keys {
-			if child := node.children[r]; !child.long {
-				alternatives = append(alternatives, litRune(r)+"(?:"+renderNot(child, false)+")")
-			}
-		}
-	}
-	expr := strings.Join(alternatives, "|")
-	if len(alternatives) > 1 {
-		expr = "(?:" + expr + ")"
-	}
-	if !root && !node.terminal {
-		return "(?:" + expr + ")?"
-	}
-	return expr
-}
-
 func notWord(word string) string { return notAny([]string{word}) }
 
 func regexRule(words []string) string {
@@ -362,7 +341,7 @@ func matchForbid(pattern, command string) bool {
 	return ok
 }
 
-// approvedPart is one simple command that the user approved.
+// approvedPart is one form of a simple command that the user approved.
 type approvedPart struct {
 	text   string
 	tokens []string
@@ -377,7 +356,9 @@ func approvedParts(in agent.Invocation) []approvedPart {
 			return
 		}
 		seen[text] = true
-		list = append(list, approvedPart{text, tokenize(text)})
+		for _, tokens := range redirectionForms(tokenize(text)) {
+			list = append(list, approvedPart{text, tokens})
+		}
 	}
 	for _, c := range in.Commands {
 		parts := c.Parts

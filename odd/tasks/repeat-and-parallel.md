@@ -21,7 +21,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 - [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
 - [x] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
 - [x] T5 Piece 4: read-only steps at the same time.
-- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, also with the reviews two at a time; see the end.
+- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Finished on a small project with the three CLIs mixed and the reviews two at a time; see the end.
 
 ## Log
 
@@ -147,6 +147,13 @@ Two reviews of a small shell script with `claude-haiku-5-5`, started with `--det
 - The program was tried by hand and does what was asked.
 - `check` asked for the folder of artifacts of the main worktree: it needed the specification and the example did not list it. It used to find it because all steps shared a folder. Corrected with `requires: [spec.md]`; the corrected example was not run again. An author who marks a step `read_only` has to list everything it reads.
 - With the folder refused, `check` ran again and ended with `fail`: two `notes.sh` at the same time can lose a note, a defect that a review had reported and the correction neither solved nor discarded. Haro stopped there, as the process says: there is one correction and then the user decides.
+
+### Rehearsal of v0.3.0 on 2026-12-28
+
+- `docs/examples/complete` with `requires: [spec.md]` in `check`, `commands: {allow: all}` and the same task. DeepSeek Flash through OpenCode in every step except `risk` (Antigravity, `gemini-helium-low`) and `resilience` (Claude Haiku). A script drove it and closed the steps.
+- It finished with `pass`: 14 attempts and 7.8 minutes of work. OpenCode cost 0.06 USD and the Claude review 0.22 USD; Antigravity reports no cost. The four reviews, two at a time with three different CLIs, took 215 s of work in 126 s. The program was tried by hand and does what was asked.
+- `verify` stopped once to ask for `/tmp`: it had copied a file there in one trial, was refused, did the trial in its scratch folder and ended with `pass`. An attempt to write outside is asked about even if the agent finished, since part of the work could be missing. The system's temporary folder is now an exception.
+- An execution started with v0.2.0 and waiting to be closed was closed, continued and finished with this version. v0.2.0 then rejects the state with a clear message.
 
 ### The whole process, tried on 2026-12-27
 

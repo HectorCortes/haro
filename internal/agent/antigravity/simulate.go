@@ -141,7 +141,9 @@ func matchCommandTarget(target string, tokens []string) bool {
 			compiled = append(compiled, re)
 		}
 		for i, re := range compiled {
-			if !re.MatchString(tokens[i]) {
+			// The last word of a rule is also compared with the rest of the command.
+			last := i == len(compiled)-1 && re.MatchString(strings.Join(tokens[i:], " "))
+			if !last && !re.MatchString(tokens[i]) {
 				return false
 			}
 		}

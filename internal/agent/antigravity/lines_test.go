@@ -123,3 +123,27 @@ func TestManyPatternsAndLongApprovals(t *testing.T) {
 		"ask":   {"a > x && command7 release now", "git commit -m other", "sudo git commit -m other", "a > x; git push"},
 	})
 }
+
+// The real CLI also compares a redirection joined to its file, and could leave
+// it out: no form of an approved command can be asked about.
+func TestApprovedCommandWithRedirection(t *testing.T) {
+	for _, command := range []string{"gh completion -s bash > /w/a.txt", "gh completion -s bash >/w/a.txt 2>&1", "gh completion 2>> a.txt < b.txt"} {
+		in := agent.Invocation{Worktree: "/w", AnyCommand: true, Forbid: []string{"gh completion *"},
+			Commands: []agent.Access{{Command: command, Mode: agent.Run, Parts: []string{command}}}}
+		_, perms := settingsFor(t, in)
+		for _, tokens := range redirectionForms(tokenize(command)) {
+			for _, rule := range perms.Ask {
+				if _, target, ok := ruleTarget(rule); ok && strings.HasPrefix(rule, "command(") && matchCommandTarget(target, tokens) {
+					t.Errorf("%q is asked about by %.200s", tokens, rule)
+				}
+			}
+		}
+		checkCommands(t, in, map[string][]string{"allow": {command}, "ask": {"gh completion -s zsh", "gh completion -s bash > other.txt", "gh completion 2>> other.txt"}})
+	}
+	want := [][]string{{"a", ">", "b", "c"}, {"a", ">b", "c"}, {"a", "> b", "c"}, {"a", "c"}}
+	for _, command := range []string{"a > b c", "a >b c"} {
+		if got := redirectionForms(tokenize(command)); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("%q: got %q", command, got)
+		}
+	}
+}

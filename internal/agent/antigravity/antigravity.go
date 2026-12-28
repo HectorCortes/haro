@@ -161,6 +161,7 @@ type parser struct {
 	text          strings.Builder
 	lastResult    *resultEvent
 	toolDenials   []toolDenial
+	silent        []toolDenial // done without an output, as some denied ones
 	lastToolError string
 
 	responses      map[int]agent.Usage
@@ -178,6 +179,7 @@ type stepUpdate struct {
 	ToolInfo       struct {
 		Name       string         `json:"name"`
 		Parameters map[string]any `json:"parameters"`
+		Output     *string        `json:"output"`
 		Error      *struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
@@ -248,6 +250,10 @@ func (p *parser) update(s stepUpdate) {
 			delete(p.activeResponse, s.StepIndex)
 		}
 	case "tool":
+		if s.State == "DONE" && s.ToolInfo.Error == nil && s.ToolInfo.Output == nil {
+			p.silent = append(p.silent, newDenial(cmp.Or(s.ToolInfo.Name, s.ToolName), s.ToolInfo.Parameters, false))
+			return
+		}
 		if s.State != "ERROR" || s.ToolInfo.Error == nil {
 			return
 		}
@@ -259,14 +265,17 @@ func (p *parser) update(s stepUpdate) {
 		if !byRule && !ask {
 			return
 		}
-		target := toolTarget(tool, s.ToolInfo.Parameters)
-		desc := tool
-		if target != "" {
-			desc = fmt.Sprintf("%s(%s)", tool, target)
-		}
-		access := toolAccess(tool, target)
-		p.toolDenials = append(p.toolDenials, toolDenial{desc: desc, action: toolAction(tool), access: access, rule: byRule})
+		p.toolDenials = append(p.toolDenials, newDenial(tool, s.ToolInfo.Parameters, byRule))
 	}
+}
+
+func newDenial(tool string, params map[string]any, byRule bool) toolDenial {
+	target := toolTarget(tool, params)
+	desc := tool
+	if target != "" {
+		desc = fmt.Sprintf("%s(%s)", tool, target)
+	}
+	return toolDenial{desc: desc, action: toolAction(tool), access: toolAccess(tool, target), rule: byRule}
 }
 
 func (p *parser) result(r resultEvent) {
@@ -400,6 +409,14 @@ func (p *parser) Result() agent.Result {
 					used[i] = true
 					matched = true
 					break
+				}
+			}
+			// The CLI sometimes ends a denied tool as done, without an output. The
+			// run ends there, so it is the last one.
+			if !matched && len(p.silent) > 0 {
+				if d := p.silent[len(p.silent)-1]; d.action == action.Action {
+					add(d.desc, d.access, false)
+					matched = true
 				}
 			}
 			if !matched {

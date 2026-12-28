@@ -116,7 +116,10 @@ func TestNotWord(t *testing.T) {
 				t.Errorf("notWord(%q) did not match prefix %q", word, prefix)
 			}
 		}
-		for _, longer := range []string{word + "x", word + " x", word + "é"} {
+		if re.MatchString(word + " x") {
+			t.Errorf("notWord(%q) matched it with more words", word)
+		}
+		for _, longer := range []string{word + "x", word + "é"} {
 			if !re.MatchString(longer) {
 				t.Errorf("notWord(%q) did not match longer %q", word, longer)
 			}

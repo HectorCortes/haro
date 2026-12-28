@@ -54,6 +54,11 @@ func TestSamples(t *testing.T) {
 			"git push origin main", "git push origin main", "", "", "gemini-helium-low",
 			"map[cache_read:9193 cache_write:0 input:13728 output:141]", false,
 		},
+		"ask command, done without output": {
+			"done.jsonl", false, "", "", "run_command(gh completion -s bash > ran)", false,
+			"gh completion -s bash > ran", "gh completion -s bash > ran", "", "", "gemini-helium-low",
+			"map[cache_read:0 cache_write:0 input:11414 output:107]", false,
+		},
 		"deny command": {
 			"deny.jsonl", false, "", "", "run_command(touch made.txt)", false,
 			"touch made.txt", "touch made.txt", "", "", "gemini-helium-low",
