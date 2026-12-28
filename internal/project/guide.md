@@ -78,7 +78,8 @@ For long texts use `--task-file`, `--feedback-file` or `-` to read standard inpu
     haro step output <execution> <step>
     haro report <execution>
     haro usage <execution>
+    haro stats [--workflow <name>]
 
-`haro usage` has the cost, tokens and time per step and per model, at any moment.
+`haro usage` has the cost, tokens and time per step and per model, at any moment. `haro stats` reads all stored executions of the project and shows, per workflow and step, how models ended, closed their rounds (including rework and reviewer corrections), and what each accepted piece of work cost and took; counts have no score or recommendation. `reported_failure` is its own outcome, not a failure of the model, and open attempts are not yet accepted work. Unknown figures are absent, never zero, and `estimated_cost_usd` stays apart from `cost_usd`; see the README for the figures and their limits.
 
 The result is in the execution's branch. Haro never merges or pushes: that is the user's decision.

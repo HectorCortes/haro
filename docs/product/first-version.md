@@ -5,6 +5,7 @@
 > Updated on 2026-12-27 for v0.2.0: commands can be approved during a run, or all allowed except the forbidden ones; a refused action that the agent did without does not fail the step; what each execution used can be consulted; each agent step has a scratch folder; and a workflow can repeat steps for each item of a list.
 > Updated on 2026-12-28: a read-only step works in a copy of its own and its changes are saved as a patch, not in the branch; up to a configurable number of read-only steps run at the same time.
 > Updated on 2026-12-28: Antigravity CLI (`agy`) is a third agent CLI; Haro estimates its cost at list price, clearly marked, and never reads its private configuration.
+> Updated on 2026-12-28: `haro stats` reports how each model performed in the stored executions, by workflow and step, without changing executions or recommending a model.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -34,6 +35,7 @@ A user asks their agent to take a task through design, implementation and verifi
 12. Repetition of a group of steps, in order, for each item of a list that an earlier step produces and Haro checks. Each item is run, closed, repeated, reopened or skipped on its own, and no commit mixes items.
 13. Read-only agent and command steps, also inside a group, work in a copy of the last closed commit, prepared as a worktree is. Only their artifacts and result leave the copy; Haro commits nothing from it. Other changes are saved as a patch in the evidence and listed when the step ends; the copy is removed when the step is closed or skipped, and kept with a warning if the patch cannot be saved or it holds work of its own.
 14. Several read-only steps of one execution run at the same time, up to `max_parallel` (2 by default). `step wait` accepts several names and returns the first that is not running. Steps that change the project still run alone; a read-only step waits only while one of them runs. Cancelling one step or the whole execution stops the corresponding running steps, and a dead attempt is recorded as interrupted without touching live ones.
+15. A read-only report of how each model performed in the stored executions, by workflow and step: attempts and how they ended, closed rounds and rework, reviewer corrections, and cost, tokens and time for each accepted piece of work, with unknown figures left unknown and open work counted apart. It compares only models in the same step, gives counts and no score, ranking or recommendation, and changes no execution.
 
 ## Branches
 
