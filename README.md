@@ -142,7 +142,17 @@ An agent or command step can add `read_only: true`, also inside a group, to work
 
 The copy is `<worktrees>/<project>/<execution>.<step>`, on no branch. `worktree.copy` and `worktree.setup` run in it, and it receives only the artifacts listed in `requires` or `uses`. Haro commits nothing from it: its declared artifacts and result leave the copy, and other changes are listed in `discarded_changes` and saved as `changes.patch` in the step's evidence. Closing or skipping removes the copy. A folder declared or approved with `write` outside the project still works.
 
-The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it. Read-only steps still run one at a time in this version. Haro v0.2.0 rejects `read_only`.
+The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it.
+
+Several read-only steps can run at the same time: start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. Up to `max_parallel` read-only steps of one execution run at once; the default is 2, and a command over it answers `too_many_running`. Steps that change the project still run alone: starting one while a read-only step runs answers `steps_running`, and reopening a step that a running step depends on answers the same. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places, with `--detach` for read-only steps. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
+
+### How many run at once
+
+```yaml
+max_parallel: 2
+```
+
+This is how many read-only steps of one execution can run at the same time, including command steps and their preparation. It is a whole number from 1, and 2 by default. An agent CLI takes from 0.6 to 1.2 GB, so two take from 1.2 to 2.4 GB. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing; `haro steps next` offers the others when a place is free. It does not count other executions, which already run without a limit.
 
 ### Cost, tokens and time
 
