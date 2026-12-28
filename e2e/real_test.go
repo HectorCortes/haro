@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	"time"
 )
 
-func realAgents() (claude, opencode string) {
+func realAgents() (claude, opencode, antigravity string) {
 	model := func(name, fallback string) string {
 		if v := os.Getenv(name); v != "" {
 			return v
@@ -21,7 +22,8 @@ func realAgents() (claude, opencode string) {
 		return fallback
 	}
 	return "{harness: claude, model: " + model("HARO_REAL_CLAUDE_MODEL", "haiku") + "}",
-		"{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}"
+		"{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}",
+		"{harness: antigravity, model: " + model("HARO_REAL_ANTIGRAVITY_MODEL", "gemini-helium-low") + "}"
 }
 
 // TestReal drives the real agent CLIs with the user's own accounts, so it only
@@ -31,7 +33,7 @@ func TestReal(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode := realAgents()
+	claude, opencode, _ := realAgents()
 	for name, a := range map[string][3]string{
 		"claude":   {claude, claude, claude},
 		"opencode": {opencode, opencode, opencode},
@@ -49,7 +51,7 @@ func TestRealCancellation(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode := realAgents()
+	claude, opencode, antigravity := realAgents()
 	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -69,6 +71,28 @@ steps:
 			}
 		})
 	}
+	// Antigravity reports no cost; the tokens of a cancelled run must be there.
+	for name, agent := range map[string]string{"antigravity": antigravity} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("agy"); err != nil {
+				t.Skip("agy is not installed")
+			}
+			p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
+`)
+			id, wt, _ := p.start("--task", "Create one.txt containing: one. When it exists, wait for more work before creating another file.")
+			p.ok("step", "run", id, "implement", "--detach")
+			waitFor(t, "the first file", func() bool { return isThere(wt + "/one.txt") })
+			time.Sleep(2 * time.Second)
+			p.ok("step", "cancel", id, "implement")
+			v := p.ok("usage", id)
+			t.Logf("used: %s", get(v, "total"))
+			if number(t, v, "total.tokens.output") <= 0 {
+				t.Fatal("the tokens are missing")
+			}
+		})
+	}
 }
 
 // TestRealInterruption kills Haro while a real agent works and continues.
@@ -76,12 +100,42 @@ func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode := realAgents()
+	claude, opencode, antigravity := realAgents()
 	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			realInterruption(t, agent)
 		})
+	}
+	t.Run("antigravity", func(t *testing.T) {
+		if _, err := exec.LookPath("agy"); err != nil {
+			t.Skip("agy is not installed")
+		}
+		realInterruption(t, antigravity)
+	})
+}
+
+// TestRealAntigravity is a short run of the real Antigravity CLI. Its default
+// model keeps the quota use small.
+func TestRealAntigravity(t *testing.T) {
+	if os.Getenv("HARO_REAL") != "1" {
+		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
+	}
+	if _, err := exec.LookPath("agy"); err != nil {
+		t.Skip("agy is not installed")
+	}
+	_, _, antigravity := realAgents()
+	p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+antigravity+`], instructions: steps/implement.md, timeout_seconds: 120}
+`)
+	id, wt, _ := p.start("--task", "Create two.txt containing: two")
+	p.step("awaiting_close", id, "implement")
+	contains(t, "work", p.read(wt+"/two.txt"), "two")
+	p.ok("step", "complete", id, "implement")
+	u := p.ok("usage", id)
+	if number(t, u, "total.tokens.input")+number(t, u, "total.tokens.output") == 0 {
+		t.Fatal("no tokens reported")
 	}
 }
 

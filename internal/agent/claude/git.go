@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/agent/shell"
 )
 
 // Git commands are not controlled with rules: those compare text, so quotes or
@@ -76,8 +76,8 @@ func hookArg(in agent.Invocation) string {
 	p := policy{in.Worktree, in.Checkout, in.Scratch, (Adapter{}).Git(in), in.Access, editsWorktree(in), ask, nil, nil, in.AnyCommand, in.Forbid}
 	for _, c := range in.Commands {
 		p.Approved = append(p.Approved, digest(c.Command))
-		eachCommand(in.Worktree, c.Command, false, func(c simple) {
-			if c.plain {
+		shell.Each(in.Worktree, c.Command, false, func(c shell.Simple) {
+			if c.Plain {
 				p.ApprovedParts = append(p.ApprovedParts, part(c))
 			}
 		})
@@ -140,14 +140,12 @@ func (Adapter) Hook(arg string, input []byte) []byte {
 	return out
 }
 
-var assignment = regexp.MustCompile(`^\w+=`)
-
 func (p policy) decide(cwd, command string) (decision, reason string) {
 	commands, sure := parse(command)
 	cwd = agent.Real(cwd)
 	found := false
 	for i, words := range commands {
-		for len(words) > 0 && assignment.MatchString(words[0]) {
+		for len(words) > 0 && shell.Assignment.MatchString(words[0]) {
 			words, sure = words[1:], false
 		}
 		if len(words) == 0 {
@@ -157,7 +155,7 @@ func (p policy) decide(cwd, command string) (decision, reason string) {
 		case "cd":
 			dir := cwd
 			if len(words) == 2 {
-				dir = resolve(cwd, words[1])
+				dir = shell.Resolve(cwd, words[1])
 			}
 			// Only as the first command is it certain to run.
 			if info, err := os.Stat(dir); i > 0 || len(words) != 2 || strings.HasPrefix(words[1], "-") || err != nil || !info.IsDir() || !inside(dir, p.Worktree) && !p.scratch(dir) ||
@@ -205,27 +203,22 @@ func (p policy) creates(args []string, cwd string) bool {
 			continue
 		}
 		folders++
-		dir, base := resolve(cwd, a), p.Worktree
+		dir, base := shell.Resolve(cwd, a), p.Worktree
 		if p.scratch(dir) {
 			base = p.Scratch
 		} else if !p.Edit || !inside(dir, p.Worktree) {
 			return false
 		}
 		// With -p, the folders before ".." are created too, wherever they are.
-		if slices.Contains(parts(a), "..") {
+		if slices.Contains(shell.Parts(a), "..") {
 			return false
 		}
 		rel, _ := filepath.Rel(agent.Real(base), dir)
-		if slices.ContainsFunc(parts(rel), func(name string) bool { return strings.EqualFold(name, ".git") }) {
+		if slices.ContainsFunc(shell.Parts(rel), func(name string) bool { return strings.EqualFold(name, ".git") }) {
 			return false
 		}
 	}
 	return folders > 0
-}
-
-// parts splits a path into names.
-func parts(path string) []string {
-	return strings.FieldsFunc(filepath.ToSlash(path), func(c rune) bool { return c == '/' })
 }
 
 func (p policy) offLimits(path string) bool {
@@ -233,7 +226,7 @@ func (p policy) offLimits(path string) bool {
 }
 
 func (p policy) readable(path string) bool {
-	return inside(path, p.Worktree) || slices.ContainsFunc(p.Access, func(a agent.Access) bool { return inside(path, resolve(a.Path, ".")) })
+	return inside(path, p.Worktree) || slices.ContainsFunc(p.Access, func(a agent.Access) bool { return inside(path, shell.Resolve(a.Path, ".")) })
 }
 
 // gitCall separates a git command from the options before it.
@@ -244,7 +237,7 @@ func gitCall(words []string, cwd string) (name string, args []string, dir string
 		case w == "--no-pager":
 		case w == "-C" && i+1 < len(words):
 			i++
-			dir = resolve(dir, words[i])
+			dir = shell.Resolve(dir, words[i])
 		case slices.Contains([]string{"-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}, w):
 			i++ // its value
 			ok = false
@@ -283,46 +276,19 @@ func paths(args []string, dir string) []string {
 		if a == "/dev/null" {
 			continue
 		}
-		found = append(found, resolve(dir, a))
+		found = append(found, shell.Resolve(dir, a))
 		if !strings.HasPrefix(a, "-") {
 			continue
 		}
 		if _, value, ok := strings.Cut(a, "="); ok {
-			found = append(found, resolve(dir, value))
+			found = append(found, shell.Resolve(dir, value))
 		}
 		// Short options can be together, and the last one have a value.
 		for i := 2; i < len(a) && a[1] != '-'; i++ {
-			found = append(found, resolve(dir, a[i:]))
+			found = append(found, shell.Resolve(dir, a[i:]))
 		}
 	}
 	return found
-}
-
-var unixDrive = regexp.MustCompile(`^/([A-Za-z])(?:/(.*))?$`)
-
-// resolve returns the real location of a path, which may not exist.
-func resolve(dir, path string) string {
-	if runtime.GOOS == "windows" {
-		// Claude Code uses a Unix shell there: /c/folder is C:\folder.
-		if drive := unixDrive.FindStringSubmatch(path); drive != nil {
-			path = drive[1] + ":/" + drive[2]
-		}
-		if filepath.VolumeName(path) == "" && strings.HasPrefix(path, "/") {
-			path = "//unknown/unknown" + path
-		} else if filepath.VolumeName(path) != "" && !filepath.IsAbs(path) {
-			return path
-		}
-	}
-	// Links are followed before "..", as the system does.
-	at := agent.Real(dir)
-	if filepath.IsAbs(path) {
-		at = filepath.VolumeName(path) + string(filepath.Separator)
-		path = path[len(filepath.VolumeName(path)):]
-	}
-	for _, part := range parts(path) {
-		at = agent.Real(filepath.Join(at, part))
-	}
-	return at
 }
 
 // readCheckout reports whether git, run in dir, uses the user's checkout, and
@@ -332,7 +298,7 @@ func (p policy) readCheckout(dir string) bool {
 		return false
 	}
 	return !slices.ContainsFunc(p.Access, func(a agent.Access) bool {
-		return a.Mode == agent.Write && (inside(resolve(a.Path, "."), p.Checkout) || inside(dir, a.Path))
+		return a.Mode == agent.Write && (inside(shell.Resolve(a.Path, "."), p.Checkout) || inside(dir, a.Path))
 	})
 }
 
@@ -353,7 +319,7 @@ func (p policy) ownRepository(dir string) bool {
 	}
 	link, err := os.ReadFile(filepath.Join(root, ".git"))
 	at, ok := strings.CutPrefix(strings.TrimSpace(string(link)), "gitdir: ")
-	return err == nil && ok && !inside(resolve(root, at), root)
+	return err == nil && ok && !inside(shell.Resolve(root, at), root)
 }
 
 func inside(path, dir string) bool {

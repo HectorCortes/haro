@@ -193,7 +193,7 @@ func TestOpenCodeWithMockModel(t *testing.T) {
 		if os.Getenv("HARO_REAL") != "1" {
 			t.Skip("set also HARO_REAL=1 to mix it with the real Claude Code")
 		}
-		claude, _ := realAgents()
+		claude, _, _ := realAgents()
 		realFlow(t, [3]string{claude, agent, claude}, env(nil)...)
 	})
 	t.Run("interruption", func(t *testing.T) { realInterruption(t, agent, env(nil)...) })

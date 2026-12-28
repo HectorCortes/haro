@@ -20,8 +20,10 @@ steps:
   - {id: verify, type: agent, depends_on: [check], agents: [{harness: claude}], instructions: steps/verify.md, requires: [design.md], produces: [verification.md]}
 `
 
-func newFlow(t *testing.T) *proj {
-	p := newProject(t, flow)
+func newFlow(t *testing.T) *proj { return newFlowWith(t, haroBin) }
+
+func newFlowWith(t *testing.T, initBin string) *proj {
+	p := newProjectWith(t, flow, initBin)
 	p.write(".haro/skills/style.md", "SKILL-CONTENT")
 	p.commit("skill")
 	p.agent("design", `echo DESIGN-CONTENT > .haro/artifacts/design.md`)

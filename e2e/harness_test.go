@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-var haroBin string
+var haroBin, agySim string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "haro-e2e")
@@ -26,6 +26,10 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", haroBin, "..").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
+	agySim = filepath.Join(dir, "agysim")
+	if out, err := exec.Command("go", "build", "-o", agySim, "./agysim").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
@@ -34,6 +38,9 @@ func TestMain(m *testing.M) {
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
 // may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or
 // RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
+// The Antigravity fake calls agysim, which decides tools with the rules of --settings;
+// AGY_TEXT, AGY_FAIL, AGY_DENY, AGY_DENY_READ, AGY_DENY_WRITE, AGY_DENY_RULE, AGY_USAGE,
+// AGY_TOOL and AGY_SLEEP come from the same step script.
 const fakePrelude = `#!/bin/sh
 if [ "$1" = debug ]; then # what OpenCode prints about an agent
   [ -f "$FAKE/rules.json" ] || exit 1
@@ -82,6 +89,10 @@ echo '{"type":"text","sessionID":"o-1","part":{"text":"'"$TEXT"'"}}'
 echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop"'"$LAST"'}}'
 `
 
+const fakeAgy = `
+AGY_TEXT="$TEXT" AGY_FAIL="$FAIL" AGY_DENY="$DENY" AGY_DENY_READ="$DENY_READ" AGY_DENY_WRITE="$DENY_WRITE" AGY_DENY_RULE="$DENY_RULE" AGY_USAGE="${AGY_USAGE:-$USED}" AGY_TOOL="$AGY_TOOL" AGY_SLEEP="$AGY_SLEEP" exec "$AGYSIM" "$@"
+`
+
 type obj = map[string]any
 
 type proj struct {
@@ -91,6 +102,10 @@ type proj struct {
 }
 
 func newProject(t *testing.T, workflow string) *proj {
+	return newProjectWith(t, workflow, haroBin)
+}
+
+func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -102,7 +117,7 @@ func newProject(t *testing.T, workflow string) *proj {
 			t.Fatal(err)
 		}
 	}
-	for name, body := range map[string]string{"claude": fakeClaude, "opencode": fakeOpenCode} {
+	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "opencode": fakeOpenCode} {
 		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
 		script = strings.ReplaceAll(script, "-NAME-", "-"+name+"-") + body
 		if err := os.WriteFile(filepath.Join(p.bins, name), []byte(script), 0o755); err != nil {
@@ -110,15 +125,15 @@ func newProject(t *testing.T, workflow string) *proj {
 		}
 	}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") {
+		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "OPENCODE_") {
 			p.env = append(p.env, kv)
 		}
 	}
-	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
+	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "AGYSIM="+agySim, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.invalid")
 	p.git("init", "-q", "-b", "main")
 	p.write("app.txt", "base\n")
-	p.ok("init")
+	p.initWith(initBin)
 	if workflow != "" {
 		if err := os.RemoveAll(filepath.Join(p.dir, ".haro/workflows/feature")); err != nil {
 			t.Fatal(err)
@@ -187,6 +202,15 @@ func (p *proj) git(args ...string) string {
 }
 
 func (p *proj) commit(msg string) { p.t.Helper(); p.git("add", "-A"); p.git("commit", "-qm", msg) }
+
+func (p *proj) initWith(bin string) {
+	p.t.Helper()
+	cmd := exec.Command(bin, "init")
+	cmd.Dir, cmd.Env = p.dir, p.env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		p.t.Fatalf("%s init: %v\n%s", bin, err, out)
+	}
+}
 
 func (p *proj) cmd(args ...string) *exec.Cmd {
 	cmd := exec.Command(haroBin, args...)
