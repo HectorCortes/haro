@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/agent/antigravity"
 	"github.com/HectorCortes/haro/internal/agent/claude"
 	"github.com/HectorCortes/haro/internal/agent/opencode"
 	"github.com/HectorCortes/haro/internal/engine"
@@ -26,8 +27,9 @@ import (
 
 // agents lists the supported CLIs. Supporting another one means adding it here.
 var agents = map[string]agent.Adapter{
-	"claude":   claude.Adapter{},
-	"opencode": opencode.Adapter{},
+	"antigravity": antigravity.Adapter{},
+	"claude":      claude.Adapter{},
+	"opencode":    opencode.Adapter{},
 }
 
 const usage = `haro runs development workflows with agent CLIs.

@@ -51,7 +51,7 @@ func TestExecutionOfAnotherBuildContinues(t *testing.T) {
 	if *baseBin == "" {
 		t.Skip("set -base")
 	}
-	p := newFlow(t)
+	p := newFlowWith(t, *baseBin)
 	old := func(args ...string) string {
 		cmd := exec.Command(*baseBin, args...)
 		cmd.Dir, cmd.Env = p.dir, p.env
@@ -70,7 +70,7 @@ func TestExecutionOfAnotherBuildContinues(t *testing.T) {
 }
 
 func transcript(t *testing.T, bin string) []string {
-	p := newFlow(t)
+	p := newFlowWith(t, *baseBin)
 	p.showUsage()
 	p.write(".haro/workflows/simple/workflow.yaml", one)
 	p.write(".haro/workflows/bad/workflow.yaml", "version: 1\nsteps:\n  - {id: a, run: x}\n")

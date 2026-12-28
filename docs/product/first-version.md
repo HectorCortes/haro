@@ -4,6 +4,7 @@
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
 > Updated on 2026-12-27 for v0.2.0: commands can be approved during a run, or all allowed except the forbidden ones; a refused action that the agent did without does not fail the step; what each execution used can be consulted; each agent step has a scratch folder; and a workflow can repeat steps for each item of a list.
 > Updated on 2026-12-28: a read-only step works in a copy of its own and its changes are saved as a patch, not in the branch; up to a configurable number of read-only steps run at the same time.
+> Updated on 2026-12-28: Antigravity CLI (`agy`) is a third agent CLI; it reports no cost and Haro never reads its private configuration.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -21,14 +22,14 @@ A user asks their agent to take a task through design, implementation and verifi
 
 1. Prepare a project, and list and describe its workflows.
 2. Command steps and agent steps, with dependencies and artifacts.
-3. OpenCode or Claude Code, and the model, chosen per step. Both can be changed when running a step, and a step can declare ordered alternatives to use if one fails.
+3. OpenCode, Claude Code or Antigravity CLI (`agy`), and the model, chosen per step. They can be changed when running a step, and a step can declare ordered alternatives to use if one fails.
 4. Complete context for the agent: instructions, skills, previous artifacts and feedback. The agent receives the contents, not only file paths.
 5. One worktree and one branch per execution, with a configurable way to prepare the worktree (for example, installing dependencies).
 6. Agent steps are closed by the orchestrator, never automatically. On closing a step, Haro validates its declared artifacts and commits the work.
 7. Repeat with feedback, reopen, skip, cancel and resume.
 8. Access to folders outside the worktree, declared in the step or approved by the user during the run, and commands that the user approves during the run. A project can let agents run any command, except the ones it forbids, which need that approval.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
-10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero.
+10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero. Antigravity reports tokens and time but no cost.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
 12. Repetition of a group of steps, in order, for each item of a list that an earlier step produces and Haro checks. Each item is run, closed, repeated, reopened or skipped on its own, and no commit mixes items.
 13. Read-only agent and command steps, also inside a group, work in a copy of the last closed commit, prepared as a worktree is. Only their artifacts and result leave the copy; Haro commits nothing from it. Other changes are saved as a patch in the evidence and listed when the step ends; the copy is removed when the step is closed or skipped, and kept with a warning if the patch cannot be saved or it holds work of its own.
@@ -56,7 +57,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
 - Only read-only steps run at the same time, and never while a step that changes the project runs. Their copies, artifacts and evidence are separate; they share ports, databases and containers.
 - Work in a read-only step's copy never reaches the branch. Haro saves it as a patch in the evidence, or keeps the copy with a warning if it cannot.
-- Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, or a command that is not allowed, the step stops until the user approves it, and then continues. If the user refuses, nothing else runs until they decide how to go on. If it needs any other permission it does not have, the step fails and says so.
+- Haro never bypasses permissions. If an agent needs a folder outside its worktree, other than its scratch folder, or a command that is not allowed, the step stops until the user approves it, and then continues. If the user refuses, nothing else runs until they decide how to go on. If it needs any other permission it does not have, the step fails and says so. Antigravity always runs with `--mode accept-edits` and never with a flag that skips permissions; Haro never reads its private configuration.
 - What an agent was refused never runs. It does not fail a step whose agent went on and did the work without it, and the result of the step always shows it.
 - An approval covers one folder, to read or to write, or the exact text of one command, for one execution, and appears in the report. It never prevails over what the user's own settings forbid for commands, with one exception: with OpenCode, if the project allows any command or forbids that one itself, Haro asks about what OpenCode's configuration denies.
 - The scratch folder is not an approval and does not appear as one. It is kept while its step can continue or repeat. Haro deletes only the ones it created.
@@ -82,7 +83,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 
 All of the following hold in a real repository, using the real agent CLIs and not only simulated ones:
 
-- The complete flow works with OpenCode, with Claude Code, and with both mixed in one execution.
+- The complete flow works with OpenCode, with Claude Code, with Antigravity CLI, and with them mixed in one execution.
 - An execution interrupted midway resumes without losing or repeating closed steps.
 - When verification fails, implementation is reopened with feedback and the flow then finishes.
 - A list of several items finishes after one of them fails and is corrected.

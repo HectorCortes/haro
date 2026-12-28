@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 )
 
@@ -14,10 +15,15 @@ func TestRealCommandApproval(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode := realAgents()
-	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
+	claude, opencode, antigravity := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name == "antigravity" {
+				if _, err := exec.LookPath("agy"); err != nil {
+					t.Skip("agy is not installed")
+				}
+			}
 			p := realProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 240}
@@ -46,10 +52,15 @@ func TestRealAnyCommand(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode := realAgents()
-	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
+	claude, opencode, antigravity := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name == "antigravity" {
+				if _, err := exec.LookPath("agy"); err != nil {
+					t.Skip("agy is not installed")
+				}
+			}
 			p := realProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 240}

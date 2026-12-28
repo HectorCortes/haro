@@ -20,6 +20,19 @@ harnesses:
   opencode:
     # OpenCode agent to use. Its permissions are set in opencode.json.
     agent: build
+  antigravity:
+    # Rules in Antigravity CLI's --settings format, for example
+    # "command(npm test)" or "read_file(/path)". Haro limits read_file and
+    # write_file to the worktree of each execution, its scratch folder and the
+    # folders of the step. It always passes --mode accept-edits. Haro does not
+    # read ~/.gemini; the CLI's own settings may still apply.
+    allow: [read_file, write_file]
+    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # a list such as [log, diff], none, or all. With all, an agent can push with
+    # your credentials and change the branches and settings of your repository.
+    git: read
+    # Tools whose denial is only recorded: you are not asked about them.
+    optional: []
 
 # Commands that agents can run without asking you. With "allow: all" they run
 # any command, and you are asked only about the ones in "forbid", the git
