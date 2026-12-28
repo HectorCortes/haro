@@ -316,6 +316,32 @@ func TestStatsRestoredItemStepKeepsItsRound(t *testing.T) {
 	want(t, "its round can still be redone", get(row, "attempts")+" "+get(row, "rounds"), "2 map[first_try:1 redone:1]")
 }
 
+func TestStatsItemStepRestoredWhenListStepIsSkippedCanBeRedone(t *testing.T) {
+	t.Parallel()
+	p := newItems(t, "t1", "t2")
+	flow := strings.Replace(itemsFlow, "steps:\n  - {id: specify,",
+		"steps:\n  - {id: explore, type: command, run: \"true\"}\n  - {id: specify, depends_on: [explore],", 1)
+	flow = strings.Replace(flow, "steps/verify.md, requires: [spec.md]", "steps/verify.md", 1)
+	p.write(".haro/workflows/flow/workflow.yaml", flow)
+	p.commit("workflow")
+	id, _, _ := p.start()
+	p.step("completed", id, "explore")
+	p.closed(id, "specify")
+	p.item(id, "t1")
+	p.item(id, "t2")
+	p.ok("step", "reopen", id, "explore", "--feedback", "AGAIN", "--cascade")
+	p.step("completed", id, "explore")
+	p.agent("specify", `RESULT='`+reported+`'`)
+	p.step("failed", id, "specify")
+	p.ok("step", "skip", id, "specify", "--reason", "no list")
+	p.agent("verify", `RESULT='`+reported+`'`)
+	p.step("failed", id, "verify")
+	p.ok("step", "reopen", id, "implement@t1", "--feedback", "FIX", "--cascade")
+
+	row := statsRow(t, p.ok("stats"), "implement", "claude", "claude-exact-1")
+	want(t, "restored item step can be redone", get(row, "attempts")+" "+get(row, "rounds"), "2 map[first_try:1 redone:1]")
+}
+
 func TestStatsWorkflowFilterAndEmpty(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)

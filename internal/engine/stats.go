@@ -281,15 +281,8 @@ func (e *Engine) collectStatsExecution(ctx context.Context, exec store.Execution
 	replayed := newReplay(flow, attempts)
 	replayed.run(events)
 	for _, st := range steps {
-		def := flow.Step(st.ID)
-		if def == nil {
-			continue
-		}
 		state := replayed.states[st.ID]
-		included := st.Status == completed || st.Status == skipped
-		if state != nil {
-			included = included || state.wasClosed || state.wasSkipped || state.madeCorrection
-		}
+		included := st.Status == completed || st.Status == skipped || state.wasClosed || state.wasSkipped || state.madeCorrection
 		byNumber := attempts[st.ID]
 		numbers := make([]int, 0, len(byNumber))
 		for n := range byNumber {
@@ -400,8 +393,7 @@ type correctionRecord struct {
 }
 
 type statsRound struct {
-	attempts  []int
-	corrected bool
+	attempts []int
 }
 
 type stepState struct {
@@ -570,8 +562,6 @@ func (r *replay) attemptEnded(step, status string, d statsEvent) {
 	switch status {
 	case succeeded:
 		st.status = awaitingClose
-	case running:
-		st.status = running
 	default:
 		st.status = failed
 	}
@@ -587,14 +577,14 @@ func (r *replay) stepCompleted(step string, d statsEvent) {
 		number = st.lastAttempt
 	}
 	round := st.round()
-	if number != 0 && !slices.Contains(round.attempts, number) {
-		round.attempts = append(round.attempts, number)
-	}
 	st.wasClosed = true
 	st.status = completed
 	st.current = nil
 	if number == 0 {
 		return
+	}
+	if !slices.Contains(round.attempts, number) {
+		round.attempts = append(round.attempts, number)
 	}
 	ident, ok := r.identity(step, number)
 	if !ok || ident.harness == "" {
@@ -609,7 +599,7 @@ func (r *replay) stepCompleted(step string, d statsEvent) {
 		}
 	}
 	class := classAfterRepeats
-	if first == number || first == 0 {
+	if first == number {
 		class = classFirstTry
 	}
 	closed := &closedRound{base: baseStep(step), ident: ident, class: class}
@@ -621,7 +611,7 @@ func (r *replay) stepReopened(step string) {
 	st := r.state(step)
 	verdict := false
 	for id, dependent := range r.states {
-		if id == step || !r.ancestors[id][step] {
+		if !r.ancestors[id][step] {
 			continue
 		}
 		if dependent.status != failed || dependent.lastStatus != failed {
@@ -648,18 +638,10 @@ func (r *replay) stepReopened(step string) {
 }
 
 func (r *replay) addCorrection(st *stepState) {
-	if st.lastAttempt == 0 {
+	ident, _ := r.identity(st.id, st.lastAttempt)
+	if ident.harness == "" {
 		return
 	}
-	ident, ok := r.identity(st.id, st.lastAttempt)
-	if !ok || ident.harness == "" {
-		return
-	}
-	round := st.round()
-	if round.corrected {
-		return
-	}
-	round.corrected = true
 	st.madeCorrection = true
 	r.corrections = append(r.corrections, correctionRecord{base: baseStep(st.id), ident: ident})
 }
@@ -675,6 +657,20 @@ func (r *replay) stepSkipped(step string) {
 	st.status = skipped
 	st.wasSkipped = true
 	st.current = nil
+	for _, group := range r.groupsByProducer[step] {
+		for _, def := range r.itemSteps[group] {
+			r.restoreClosed(r.state(def.ID))
+		}
+	}
+}
+
+func (r *replay) restoreClosed(st *stepState) {
+	if st.status != pending || st.standing == nil || (st.current != nil && len(st.current.attempts) > 0) {
+		return
+	}
+	st.status = completed
+	st.current = nil
+	st.wasClosed = true
 }
 
 func (r *replay) stepFailed(step string) {
@@ -691,11 +687,7 @@ func (r *replay) itemsUpdated(producer string, changes *ItemChanges) {
 			st := r.state(def.ID)
 			switch {
 			case slices.Contains(changes.Kept, item):
-				if st.status == pending && st.standing != nil && (st.current == nil || len(st.current.attempts) == 0) {
-					st.status = completed
-					st.current = nil
-					st.wasClosed = true
-				}
+				r.restoreClosed(st)
 			case slices.Contains(changes.Removed, item):
 				st.status = skipped
 				st.wasSkipped = true
