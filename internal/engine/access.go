@@ -207,17 +207,21 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		if !covered(places, place) {
 			places = append(slices.DeleteFunc(places, func(old agent.Access) bool { return covers(place, old) }), place)
 		}
-		if !res.Finished || place.Mode == agent.Write && !res.OnlyRead[d] && !temporary(place.Path) && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
+		if !res.Finished || place.Mode == agent.Write && !res.OnlyRead[d] && !temporary(place.Path, agent.Real(file.Path)) && (s.offLimits() == "" || !within(place.Path, agent.Real(s.root))) {
 			stopped = true
 		}
 	}
 	return actions, places, stopped
 }
 
-// temporary reports whether a folder is the system's temporary one, where an
-// agent leaves trials but never work for the user.
-func temporary(dir string) bool {
-	return dir == agent.Real(os.TempDir()) || runtime.GOOS != "windows" && dir == agent.Real("/tmp")
+// temporary reports whether what is asked for is the system's temporary folder,
+// or only the denied file in it, which is asked for alone when the user's home
+// is inside. An agent leaves trials there but never work for the user.
+func temporary(asked, denied string) bool {
+	if info, err := os.Stat(asked); asked == denied && (err != nil || !info.IsDir()) {
+		asked = filepath.Dir(asked)
+	}
+	return asked == agent.Real(os.TempDir()) || runtime.GOOS != "windows" && asked == agent.Real("/tmp")
 }
 
 func describeAccess(list []agent.Access) string {
