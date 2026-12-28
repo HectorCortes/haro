@@ -75,12 +75,13 @@ steps:
     instructions: steps/fix.md
     requires: [spec.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]
+    produces: [correction.md]
   - id: check
     type: agent
     read_only: true
     depends_on: [fix]
     agents: [{harness: opencode}]
     instructions: steps/check.md
-    requires: [spec.md]
+    requires: [spec.md, correction.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]
     produces: [check.md]

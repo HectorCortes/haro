@@ -1,0 +1,1 @@
+Review the changes for wrong behavior and missing tests. Correct nothing. Report only defects that these changes introduce, with file, line and a way to reproduce them. Finding defects is the purpose of this step: it ends with pass also when there are some; use fail only if you could not review. Another step corrects them. Leave them in reliability.md.
