@@ -165,14 +165,18 @@ func (e *Engine) worktreeError(branch string, err error) *Error {
 	return fail("worktree_failed", "%v", err)
 }
 
-// ensureWorktree leaves the worktree on its branch and prepared.
-func (s *session) ensureWorktree(ctx context.Context) error {
+// ensureWorktree leaves the worktree on its branch and prepared. step and
+// attempt tag its setup processes, so cancelling one step cannot kill another.
+func (s *session) ensureWorktree(ctx context.Context, step string, attempt int) error {
 	if err := s.claim(s.wt.Dir); err != nil {
 		return fail("worktree_failed", "%v", err)
 	}
 	if !exists(s.wt.Dir) {
 		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
-		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool { return st.Attempt > 0 })
+		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool {
+			def := s.flow.Step(st.ID)
+			return st.Attempt > 0 && (def == nil || !def.ReadOnly)
+		})
 		if missing && ran {
 			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)
 		}
@@ -203,7 +207,7 @@ func (s *session) ensureWorktree(ctx context.Context) error {
 		}
 	}
 	for _, line := range s.cfg.Worktree.Setup {
-		out, err := s.shell(ctx, line, setupTimeout)
+		out, err := s.shellTagged(ctx, s.tag(step, attempt), line, setupTimeout)
 		if err != nil {
 			if context.Cause(ctx) != nil {
 				return s.stopped(ctx, err)
@@ -232,7 +236,7 @@ func (s *session) ensureWorktree(ctx context.Context) error {
 // stopped replaces err when the cause was a cancellation.
 func (s *session) stopped(ctx context.Context, err error) error {
 	if errors.Is(context.Cause(ctx), errCancelled) {
-		return fail("cancelled", "cancelled while preparing the worktree")
+		return fail("cancelled", "cancelled while preparing")
 	}
 	return err
 }
@@ -240,8 +244,9 @@ func (s *session) stopped(ctx context.Context, err error) error {
 // copiedFiles returns the digest of every file under worktree.copy.
 func (s *session) copiedFiles() (map[string]string, error) {
 	files := map[string]string{}
+	dir := s.active().Dir
 	for _, name := range s.cfg.Worktree.Copy {
-		err := filepath.WalkDir(filepath.Join(s.wt.Dir, filepath.FromSlash(name)), func(p string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(filepath.Join(dir, filepath.FromSlash(name)), func(p string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
@@ -257,7 +262,7 @@ func (s *session) copiedFiles() (map[string]string, error) {
 			if _, err := io.Copy(sum, f); err != nil {
 				return err
 			}
-			rel, err := filepath.Rel(s.wt.Dir, p)
+			rel, err := filepath.Rel(dir, p)
 			files[filepath.ToSlash(rel)] = hex.EncodeToString(sum.Sum(nil))
 			return err
 		})
@@ -268,13 +273,13 @@ func (s *session) copiedFiles() (map[string]string, error) {
 	return files, nil
 }
 
-func (s *session) shell(ctx context.Context, line string, timeout time.Duration) (string, error) {
+func (s *session) shellTagged(ctx context.Context, tag, line string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out := newCapture()
 	cmd := process.Shell(line)
-	tag := s.tag("setup", 0)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(gitrepo.CleanEnv(), "PWD="+s.wt.Dir, tag), out, out
+	dir := s.active().Dir
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, append(gitrepo.CleanEnv(), "PWD="+dir, tag), out, out
 	err := process.Run(ctx, cmd, tag, false)
 	if ctx.Err() != nil {
 		err = ctx.Err()
@@ -290,12 +295,13 @@ func (s *session) copyIn(ctx context.Context, name string) error {
 	if err != nil {
 		return fail("setup_failed", "worktree.copy: %s does not exist in your checkout", name)
 	}
+	dir := s.active().Dir
 	if info.IsDir() { // rules such as "dir/" only match folders that exist
-		if err := os.MkdirAll(filepath.Join(s.wt.Dir, filepath.FromSlash(name)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(name)), 0o755); err != nil {
 			return err
 		}
 	}
-	if !s.wt.IsIgnored(ctx, name) {
+	if !s.active().IsIgnored(ctx, name) {
 		return fail("setup_failed", "worktree.copy: %s is not ignored by git, so it would end up in the branch", name)
 	}
 	from, err := os.OpenRoot(s.root)
@@ -303,7 +309,7 @@ func (s *session) copyIn(ctx context.Context, name string) error {
 		return err
 	}
 	defer func() { _ = from.Close() }()
-	to, err := os.OpenRoot(s.wt.Dir)
+	to, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}

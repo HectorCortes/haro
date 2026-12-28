@@ -110,7 +110,7 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 		return a, false
 	}
 	if !filepath.IsAbs(a.Path) {
-		a.Path = filepath.Join(s.wt.Dir, a.Path)
+		a.Path = filepath.Join(s.active().Dir, a.Path)
 	}
 	a = place(filepath.Clean(a.Path), a.Mode)
 	if s.ownPlace(a.Path, scratch) || a.Path == filepath.Dir(a.Path) {

@@ -43,7 +43,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro steps next <execution>
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
                 [--feedback T | --feedback-file F] [--accept-changes] [--detach]
-  haro step wait <execution> <step> [--timeout SECONDS|5m]
+  haro step wait <execution> <step>... [--timeout SECONDS|5m]
   haro step complete <execution> <step> [--message T] [--accept-changes]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
@@ -196,7 +196,11 @@ func parse(c command, args []string) ([]string, error) {
 			optional++
 		}
 	}
-	if len(positional) > len(c.args) || len(positional) < len(c.args)-optional {
+	maxArgs := len(c.args)
+	if len(c.args) > 0 && strings.HasSuffix(c.args[len(c.args)-1], "...") {
+		maxArgs = -1 // the last argument takes the rest, one or more
+	}
+	if maxArgs >= 0 && len(positional) > maxArgs || len(positional) < len(c.args)-optional {
 		return nil, usageError("usage: haro %s %s", c.name, strings.Join(c.args, " "))
 	}
 	return positional, nil
@@ -285,10 +289,10 @@ func (a *App) commands(all []string) []command {
 			}
 			return e.RunStep(ctx, p[0], p[1], opts)
 		}},
-		{name: "step wait", args: stepArgs, reads: true, flags: func(fs *flag.FlagSet) {
+		{name: "step wait", args: []string{"<execution>", "<step>..."}, reads: true, flags: func(fs *flag.FlagSet) {
 			fs.Var(&timeout, "timeout", "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.WaitStep(ctx, p[0], p[1], time.Duration(timeout))
+			return e.WaitStep(ctx, p[0], p[1:], time.Duration(timeout))
 		}},
 		{name: "step complete", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&message, "message", "", "")

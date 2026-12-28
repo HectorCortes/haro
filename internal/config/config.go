@@ -102,6 +102,8 @@ type Config struct {
 	Worktree  Worktree           `yaml:"worktree"`
 	// ShowUsage adds what a step used to the answer of the command that ends it.
 	ShowUsage bool `yaml:"show_usage"`
+	// MaxParallel is how many read-only steps of one execution can run at once.
+	MaxParallel int `yaml:"max_parallel"`
 }
 
 // Load reads and validates the configuration under root.
@@ -110,7 +112,7 @@ func Load(root string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	var c Config
+	c := Config{MaxParallel: 2}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
@@ -133,6 +135,9 @@ func Load(root string) (*Config, error) {
 		if strings.HasPrefix(h.Agent, "-") {
 			return nil, fmt.Errorf(".haro/config.yaml: harnesses.%s.agent: invalid value %q", name, h.Agent)
 		}
+	}
+	if c.MaxParallel < 1 {
+		return nil, fmt.Errorf(".haro/config.yaml: max_parallel must be at least 1, found %d", c.MaxParallel)
 	}
 	if c.Commands.Allow != "" && c.Commands.Allow != "all" {
 		return nil, fmt.Errorf(".haro/config.yaml: commands.allow must be all, or not be there, found %q", c.Commands.Allow)

@@ -1,0 +1,280 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/lock"
+	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+// copyOutcome is what was kept from a copy when its step ended.
+type copyOutcome struct {
+	changes []string
+	keep    string
+}
+
+func (s *session) rememberCopy(step string, changes []string, keep string) {
+	if s.copyOutcomes == nil {
+		s.copyOutcomes = map[string]copyOutcome{}
+	}
+	s.copyOutcomes[step] = copyOutcome{changes: changes, keep: keep}
+}
+
+func (s *session) stepRepo(step string) (gitrepo.Repo, error) {
+	project := filepath.Dir(s.wt.Dir)
+	if within(s.wt.Dir, s.state()) {
+		var err error
+		if project, err = s.projectHome(); err != nil {
+			return gitrepo.Repo{}, err
+		}
+	}
+	return gitrepo.Repo{Dir: filepath.Join(project, s.exec.ID+"."+step)}, nil
+}
+
+func (s *session) copyMarker(step string) string {
+	return s.runDir(s.exec.ID, "steps", step+".commit")
+}
+
+func (s *session) copyCommit(step string) (string, bool) {
+	data, err := os.ReadFile(s.copyMarker(step))
+	if err != nil {
+		return "", false
+	}
+	commit := strings.TrimSpace(string(data))
+	return commit, commit != ""
+}
+
+// ensureCopy leaves the read-only step with a usable copy on the last commit.
+// It records in freshCopy whether this attempt starts in a new copy and in
+// reusedCopy whether an existing copy was found. continuing says that the
+// session goes on after an approval, which keeps its copy even if the branch
+// advanced.
+func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.Step, forceNewFeedback, continuing bool) error {
+	repo, err := s.stepRepo(def.ID)
+	if err != nil {
+		return fail("setup_failed", "preparing the copy of %s: %v", def.ID, err)
+	}
+	s.stepWT = repo
+	s.freshCopy, s.reusedCopy = false, false
+	if err := s.claim(repo.Dir); err != nil {
+		return fail("setup_failed", "preparing the copy of %s: %v", def.ID, err)
+	}
+	ready, marked := s.copyCommit(def.ID)
+	forceNew := forceNewFeedback || st.Feedback != ""
+	if exists(repo.Dir) {
+		if !marked {
+			if err := s.removeCopy(ctx, repo.Dir); err != nil {
+				return fail("setup_failed", "the unfinished copy of %s could not be removed: %v", def.ID, err)
+			}
+		} else if forceNew || ready != s.exec.HeadCommit && !continuing {
+			older := st.Attempt - 1
+			if older < 1 {
+				older = 1
+			}
+			_, keep := s.saveCopyChanges(ctx, st.ID, older, repo)
+			if keep != "" {
+				return fail("setup_failed", "the previous copy of %s at %s was kept because %s; move or delete that folder and repeat the step", def.ID, repo.Dir, keep)
+			}
+			if err := s.removeCopy(ctx, repo.Dir); err != nil {
+				return fail("setup_failed", "the previous copy of %s could not be removed: %v", def.ID, err)
+			}
+		} else {
+			s.reusedCopy = true
+			return nil
+		}
+	}
+	_ = os.Remove(s.copyMarker(def.ID))
+	starting, err := lock.Wait(ctx, s.state("worktrees.lock"))
+	if err != nil {
+		return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s: %v", def.ID, err))
+	}
+	err = s.repo.AddDetachedWorktree(ctx, repo.Dir, s.exec.HeadCommit)
+	starting.Release()
+	if err != nil {
+		return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s failed: %v", def.ID, err))
+	}
+	s.freshCopy = true
+	if err := s.prepareCopy(ctx, st, def); err != nil {
+		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
+		return err
+	}
+	marker := s.copyMarker(def.ID)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
+		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
+	}
+	if err := writeOnce(marker, s.exec.HeadCommit); err != nil {
+		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
+		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
+	}
+	return nil
+}
+
+func (s *session) prepareCopy(ctx context.Context, st *store.Step, def *workflow.Step) error {
+	for _, p := range s.cfg.Worktree.Copy {
+		if err := s.copyIn(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, line := range s.cfg.Worktree.Setup {
+		out, err := s.shellTagged(ctx, s.tag(def.ID, st.Attempt), line, setupTimeout)
+		if err != nil {
+			return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s failed at %q: %v", def.ID, line, err).with("output", redact.Visible(out)))
+		}
+	}
+	return nil
+}
+
+func (s *session) removeCopy(ctx context.Context, dir string) error {
+	if !exists(dir) {
+		return nil
+	}
+	return s.repo.RemoveWorktree(ctx, dir)
+}
+
+// saveCopyChanges keeps the undeclared artifacts and a patch of everything the
+// copy changed in the evidence of the attempt that made them. It returns the
+// changed paths and why the copy must be kept, or "" when it can be removed.
+func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int, repo gitrepo.Repo) ([]string, string) {
+	evidence := s.evidenceDir(step, attempt)
+	_ = os.MkdirAll(evidence, 0o700)
+	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"))
+	nested, err := repo.NestedWithLocalWork(ctx)
+	if err != nil {
+		return nil, "its changes could not be saved as a patch: " + err.Error()
+	}
+	if len(nested) > 0 {
+		return nil, "these repositories inside it have work that exists nowhere else: " + brief(nested)
+	}
+	base, marked := s.copyCommit(step)
+	if !marked {
+		base = s.exec.HeadCommit
+	}
+	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(evidence, "changes.patch"))
+	if err != nil {
+		return nil, "its changes could not be saved as a patch: " + err.Error()
+	}
+	return changes, ""
+}
+
+func (s *session) saveUndeclaredArtifacts(dir, evidence string) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	base := filepath.Join(dir, filepath.FromSlash(artifactsDir))
+	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			return nil
+		}
+		name := filepath.ToSlash(rel)
+		if name == workflow.ChangesFile || s.flow.Producer(name) != nil {
+			return nil
+		}
+		data, err := root.ReadFile(path.Join(artifactsDir, name))
+		if err != nil {
+			return nil
+		}
+		_ = writeFile(filepath.Join(evidence, filepath.FromSlash(name)), data)
+		return nil
+	})
+}
+
+// restorePreviousProduced puts back the produced files that were saved when
+// this step last closed, so a new copy starts with its previous report.
+func (s *session) restorePreviousProduced(ctx context.Context, st *store.Step, def *workflow.Step) error {
+	if len(def.Produces) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(s.active().Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := checkArtifactsDir(root); err != nil {
+		return err
+	}
+	if err := root.MkdirAll(artifactsDir, 0o755); err != nil {
+		return fail("worktree_failed", "%v", err)
+	}
+	restored := map[string]bool{}
+	for n := st.Attempt; n > 0; n-- {
+		records, err := s.st.Artifacts(ctx, s.exec.ID, st.ID, n)
+		if err != nil {
+			return err
+		}
+		for _, rec := range records {
+			if !slices.Contains(def.Produces, rec.Name) || restored[rec.Name] {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(s.artifactStore(st.ID, n), filepath.FromSlash(rec.Name)))
+			if err != nil {
+				continue
+			}
+			file := path.Join(artifactsDir, rec.Name)
+			_ = root.Remove(file)
+			if err := root.MkdirAll(path.Dir(file), 0o755); err != nil {
+				return fail("worktree_failed", "%v", err)
+			}
+			if err := root.WriteFile(file, data, 0o644); err != nil {
+				return fail("worktree_failed", "%v", err)
+			}
+			restored[rec.Name] = true
+		}
+		if len(restored) == len(def.Produces) {
+			break
+		}
+	}
+	return nil
+}
+
+// cleanCopies finishes discarding the copies of completed or skipped
+// read-only steps, and returns warnings about the ones that had to be kept.
+func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
+	for _, st := range s.steps {
+		def := s.flow.Step(st.ID)
+		if def == nil || !def.ReadOnly || !done(st.Status) {
+			continue
+		}
+		repo, err := s.stepRepo(st.ID)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("the copy of %s could not be found: %v", st.ID, err))
+			continue
+		}
+		if !exists(repo.Dir) {
+			_ = os.Remove(s.copyMarker(st.ID))
+			continue
+		}
+		outcome, ok := s.copyOutcomes[st.ID]
+		if !ok {
+			changes, keep := s.saveCopyChanges(ctx, st.ID, st.Attempt, repo)
+			outcome = copyOutcome{changes: changes, keep: keep}
+			s.rememberCopy(st.ID, changes, keep)
+		}
+		if outcome.keep != "" {
+			warnings = append(warnings, fmt.Sprintf("the copy of %s was kept because %s", st.ID, outcome.keep))
+			continue
+		}
+		if err := s.removeCopy(ctx, repo.Dir); err != nil {
+			warnings = append(warnings, fmt.Sprintf("the copy of %s could not be removed: %v", st.ID, err))
+			continue
+		}
+		_ = os.Remove(s.copyMarker(st.ID))
+	}
+	return warnings
+}

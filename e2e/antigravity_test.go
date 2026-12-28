@@ -82,6 +82,46 @@ steps:
 	want(t, "calls", p.calls(), "agy-design claude-implement")
 }
 
+func TestAntigravityReviewsRunAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	p, _ := newParallel(t, `version: 1
+steps:
+  - {id: a, type: agent, read_only: true, agents: [{harness: antigravity}], instructions: steps/review.md, produces: [a.md]}
+  - {id: b, type: agent, read_only: true, agents: [{harness: antigravity}], instructions: steps/review.md, produces: [b.md]}
+`, "")
+	for s, other := range map[string]string{"a": "b", "b": "a"} {
+		p.agent(s, `touch "$SYNC/`+s+`"
+i=0; while [ ! -f "$SYNC/`+other+`" ] && [ $i -lt 200 ]; do i=$((i+1)); sleep 0.05; done
+test -f "$SYNC/`+other+`" || exit 3
+echo change > only-in-the-copy.txt
+echo `+s+` > .haro/artifacts/`+s+`.md`)
+	}
+	id, wt, _ := p.start()
+	p.begin(id, "a")
+	p.begin(id, "b")
+	for _, s := range []string{"a", "b"} {
+		p.ok("step", "wait", id, s, "--timeout", "30")
+		want(t, s, p.status(id, s), "awaiting_close")
+		p.ok("step", "complete", id, s)
+	}
+	if isThere(wt + "/only-in-the-copy.txt") {
+		t.Fatal("a read-only step changed the execution's worktree")
+	}
+	settings := func(step string) string {
+		for _, call := range []string{"00-agy-", "01-agy-"} {
+			if isThere(p.fake + "/calls/" + call + step + ".args") {
+				return p.args(call + step)
+			}
+		}
+		t.Fatalf("no call for %s", step)
+		return ""
+	}
+	contains(t, "rules of a", settings("a"), `"write_file(`+wt+`.a)"`)
+	lacks(t, "rules of a", settings("a"), wt+".b")
+	contains(t, "rules of b", settings("b"), `"write_file(`+wt+`.b)"`)
+	lacks(t, "rules of b", settings("b"), wt+".a")
+}
+
 func TestInitTemplateIncludesAntigravity(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, "")

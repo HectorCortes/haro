@@ -1,7 +1,7 @@
 # Copy this folder to .haro/workflows/complete and adapt the agents, the models
 # and the commands to your project.
 version: 1
-description: Explore, specify, implement task by task, verify, review, correct and check
+description: Explore, specify, implement task by task, verify, review, correct and check, with verify, reviews and check in read-only copies
 steps:
   - id: explore
     type: agent
@@ -30,6 +30,7 @@ steps:
         run: npm test
   - id: verify
     type: agent
+    read_only: true
     depends_on: [task]
     agents: [{harness: opencode}]
     instructions: steps/verify.md
@@ -37,6 +38,7 @@ steps:
     produces: [verification.md]
   - id: risk
     type: agent
+    read_only: true
     depends_on: [verify]
     agents: [{harness: opencode}]
     instructions: steps/risk.md
@@ -44,6 +46,7 @@ steps:
     produces: [risk.md]
   - id: reliability
     type: agent
+    read_only: true
     depends_on: [verify]
     agents: [{harness: opencode}]
     instructions: steps/reliability.md
@@ -51,6 +54,7 @@ steps:
     produces: [reliability.md]
   - id: resilience
     type: agent
+    read_only: true
     depends_on: [verify]
     agents: [{harness: opencode}]
     instructions: steps/resilience.md
@@ -58,6 +62,7 @@ steps:
     produces: [resilience.md]
   - id: readability
     type: agent
+    read_only: true
     depends_on: [verify]
     agents: [{harness: opencode}]
     instructions: steps/readability.md
@@ -72,8 +77,10 @@ steps:
     uses: [risk.md, reliability.md, resilience.md, readability.md]
   - id: check
     type: agent
+    read_only: true
     depends_on: [fix]
     agents: [{harness: opencode}]
     instructions: steps/check.md
+    requires: [spec.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]
     produces: [check.md]

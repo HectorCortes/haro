@@ -24,7 +24,17 @@ func TestSameAnswersAsAnotherBuild(t *testing.T) {
 	if *baseBin == "" {
 		t.Skip("set -base")
 	}
-	now, before := transcript(t, haroBin), transcript(t, *baseBin)
+	// haro help changed with parallel steps; every other answer must be the same.
+	withoutHelp := func(list []string) []string {
+		var out []string
+		for _, text := range list {
+			if !strings.HasPrefix(text, "help\n") {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+	now, before := withoutHelp(transcript(t, haroBin)), withoutHelp(transcript(t, *baseBin))
 	if len(now) != len(before) {
 		t.Fatalf("%d answers, and %d before", len(now), len(before))
 	}
