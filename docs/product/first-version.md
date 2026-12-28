@@ -4,7 +4,7 @@
 > Updated on 2026-12-26 for v0.1.0: folder access can be approved during a run.
 > Updated on 2026-12-27 for v0.2.0: commands can be approved during a run, or all allowed except the forbidden ones; a refused action that the agent did without does not fail the step; what each execution used can be consulted; each agent step has a scratch folder; and a workflow can repeat steps for each item of a list.
 > Updated on 2026-12-28: a read-only step works in a copy of its own and its changes are saved as a patch, not in the branch; up to a configurable number of read-only steps run at the same time.
-> Updated on 2026-12-28: Antigravity CLI (`agy`) is a third agent CLI; it reports no cost and Haro never reads its private configuration.
+> Updated on 2026-12-28: Antigravity CLI (`agy`) is a third agent CLI; Haro estimates its cost at list price, clearly marked, and never reads its private configuration.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -29,7 +29,7 @@ A user asks their agent to take a task through design, implementation and verifi
 7. Repeat with feedback, reopen, skip, cancel and resume.
 8. Access to folders outside the worktree, declared in the step or approved by the user during the run, and commands that the user approves during the run. A project can let agents run any command, except the ones it forbids, which need that approval.
 9. Status, evidence and a change report, with structured responses for the orchestrator.
-10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them: on demand, or as each step ends if the project asks for it. What was not reported is shown as unknown, not as zero. Antigravity reports tokens and time but no cost.
+10. Cost, tokens and time of an execution, per step and per model, as the agent CLIs report them and, for Antigravity, with a cost estimated at list price: on demand, or as each step ends if the project asks for it. What no CLI reported or what cannot be estimated is shown as unknown, not as zero. An estimate is marked as such, also inside totals that add reported and estimated costs, and is fixed when each attempt ends. Haro includes a price table with the date it was checked, and a project can add or change prices in its configuration. Antigravity reports tokens and time but no cost; the calculation was compared with real use only for `gemini-helium`, models without a known price stay unknown, and Antigravity does not report cache writes.
 11. A scratch folder for each agent step, outside the worktree and the user's checkout, where the agent can try things without asking. Nothing in it reaches the branch.
 12. Repetition of a group of steps, in order, for each item of a list that an earlier step produces and Haro checks. Each item is run, closed, repeated, reopened or skipped on its own, and no commit mixes items.
 13. Read-only agent and command steps, also inside a group, work in a copy of the last closed commit, prepared as a worktree is. Only their artifacts and result leave the copy; Haro commits nothing from it. Other changes are saved as a patch in the evidence and listed when the step ends; the copy is removed when the step is closed or skipped, and kept with a warning if the patch cannot be saved or it holds work of its own.

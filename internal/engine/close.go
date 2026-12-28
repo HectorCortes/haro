@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
@@ -545,10 +546,12 @@ type ReportView struct {
 	Commits     []gitrepo.LogEntry `json:"commits"`
 	Uncommitted []string           `json:"uncommitted_changes,omitempty"`
 	Steps       []ReportStep       `json:"steps"`
-	CostUSD     float64            `json:"cost_usd"`
-	Access      []store.Approval   `json:"approved_access,omitempty"`
-	Events      []store.Event      `json:"events"`
-	Warnings    []string           `json:"warnings,omitempty"`
+	// CostUSD is the known total cost, with the estimated part beside it.
+	CostUSD          *float64         `json:"cost_usd,omitempty"`
+	EstimatedCostUSD *float64         `json:"estimated_cost_usd,omitempty"`
+	Access           []store.Approval `json:"approved_access,omitempty"`
+	Events           []store.Event    `json:"events"`
+	Warnings         []string         `json:"warnings,omitempty"`
 }
 
 // Report describes the result of an execution, from its first commit to the
@@ -573,14 +576,21 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 			r.Warnings = append(r.Warnings, "the branch has moved since the last closed step; this report covers up to head_commit")
 		}
 	}
+	var total, estimated *float64
+	usedPricer := false
 	for _, v := range state.Steps {
 		step := ReportStep{StepView: v}
 		if step.History, err = e.StepOutput(ctx, id, v.ID); err != nil {
 			return nil, err
 		}
 		for i := range step.History {
-			r.CostUSD += step.History[i].CostUSD
-			step.History[i].Output = "" // available with 'haro step output'
+			h := &step.History[i]
+			if _, ok := e.agents[h.Harness].(agent.Pricer); ok {
+				usedPricer = true
+			}
+			total = plus(total, h.CostUSD)
+			estimated = plus(estimated, h.EstimatedCostUSD)
+			h.Output = "" // available with 'haro step output'
 		}
 		if v.Status == completed {
 			if step.Artifacts, err = e.st.Artifacts(ctx, id, v.ID, v.Attempts); err != nil {
@@ -589,6 +599,11 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		}
 		r.Steps = append(r.Steps, step)
 	}
+	if !usedPricer && total == nil {
+		zero := 0.0
+		total = &zero
+	}
+	r.CostUSD, r.EstimatedCostUSD = total, estimated
 	if r.Access, err = e.st.Approvals(ctx, id); err != nil {
 		return nil, err
 	}

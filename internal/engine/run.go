@@ -49,10 +49,29 @@ type RunOptions struct {
 	AcceptChanges bool
 }
 
-// AttemptView is an attempt with the location of its full evidence.
+// AttemptView is an attempt with the location of its full evidence. Its cost
+// is the known total, with the estimated part beside it.
 type AttemptView struct {
 	store.Attempt
-	Evidence string `json:"evidence"`
+	CostUSD          *float64 `json:"cost_usd,omitempty"`
+	EstimatedCostUSD *float64 `json:"estimated_cost_usd,omitempty"`
+	Evidence         string   `json:"evidence"`
+}
+
+// newAttemptView builds the view of an attempt with the costs it knows.
+func newAttemptView(a store.Attempt, evidence string) AttemptView {
+	v := AttemptView{Attempt: a, Evidence: evidence}
+	if a.Harness == "" {
+		return v
+	}
+	reported, estimated := attemptCosts(a, storedUsage(a))
+	if estimated != nil {
+		v.CostUSD = plus(reported, estimated)
+		v.EstimatedCostUSD = estimated
+	} else if reported != nil && *reported != 0 {
+		v.CostUSD = reported
+	}
+	return v
 }
 
 // StepResult is the outcome of running or closing a step.
@@ -149,7 +168,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		if err != nil {
 			return nil, err
 		}
-		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
+		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
 		rest = following(a, before != nil, rest[1:])
 	}
 	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
@@ -250,7 +269,7 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 		if err != nil {
 			return nil, err
 		}
-		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
+		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
 		rest = following(a, before != nil, rest[1:])
 	}
 	if err := s.lockState(ctx); err != nil {
@@ -374,7 +393,7 @@ func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Atte
 	if err != nil {
 		return nil, err
 	}
-	res.Attempts = append(res.Attempts, AttemptView{*a, dir})
+	res.Attempts = append(res.Attempts, newAttemptView(*a, dir))
 	return s.result(record, st, res)
 }
 
@@ -788,7 +807,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	cause := context.Cause(ctx)
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
-		used(a, res, cause != nil && !res.Finished)
+		s.used(a, res, cause != nil && !res.Finished)
 	}
 	actions, places, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
@@ -884,7 +903,7 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 	attempts, err := e.st.Attempts(ctx, id, step)
 	list := []AttemptView{}
 	for _, a := range attempts {
-		list = append(list, AttemptView{a, s.evidenceDir(step, a.Number)})
+		list = append(list, newAttemptView(a, s.evidenceDir(step, a.Number)))
 	}
 	return list, err
 }

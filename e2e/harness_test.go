@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 // RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
 // The Antigravity fake calls agysim, which decides tools with the rules of --settings;
 // AGY_TEXT, AGY_FAIL, AGY_DENY, AGY_DENY_READ, AGY_DENY_WRITE, AGY_DENY_RULE, AGY_USAGE,
-// AGY_TOOL and AGY_SLEEP come from the same step script.
+// AGY_TOOL, AGY_SLEEP and AGY_NO_MODEL come from the same step script.
 const fakePrelude = `#!/bin/sh
 if [ "$1" = debug ]; then # what OpenCode prints about an agent
   [ -f "$FAKE/rules.json" ] || exit 1
@@ -90,7 +90,7 @@ echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"stop"'"$LAST"'}}
 `
 
 const fakeAgy = `
-AGY_TEXT="$TEXT" AGY_FAIL="$FAIL" AGY_DENY="$DENY" AGY_DENY_READ="$DENY_READ" AGY_DENY_WRITE="$DENY_WRITE" AGY_DENY_RULE="$DENY_RULE" AGY_USAGE="${AGY_USAGE:-$USED}" AGY_TOOL="$AGY_TOOL" AGY_SLEEP="$AGY_SLEEP" exec "$AGYSIM" "$@"
+AGY_TEXT="$TEXT" AGY_FAIL="$FAIL" AGY_DENY="$DENY" AGY_DENY_READ="$DENY_READ" AGY_DENY_WRITE="$DENY_WRITE" AGY_DENY_RULE="$DENY_RULE" AGY_USAGE="${AGY_USAGE:-$USED}" AGY_TOOL="$AGY_TOOL" AGY_SLEEP="$AGY_SLEEP" AGY_NO_MODEL="$AGY_NO_MODEL" exec "$AGYSIM" "$@"
 `
 
 type obj = map[string]any

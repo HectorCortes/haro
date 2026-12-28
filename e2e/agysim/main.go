@@ -73,7 +73,11 @@ func main() {
 		model = "gemini-helium-low"
 	}
 	cwd, _ := os.Getwd()
-	emit(map[string]any{"event": "init", "conversation_id": conv, "init": map[string]any{"model": model, "cwd": cwd, "tools": []string{}}})
+	init := map[string]any{"cwd": cwd, "tools": []string{}}
+	if os.Getenv("AGY_NO_MODEL") == "" {
+		init["model"] = model
+	}
+	emit(map[string]any{"event": "init", "conversation_id": conv, "init": init})
 	text := os.Getenv("AGY_TEXT")
 	if text == "" {
 		text = "done"

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -104,6 +105,9 @@ type Config struct {
 	ShowUsage bool `yaml:"show_usage"`
 	// MaxParallel is how many read-only steps of one execution can run at once.
 	MaxParallel int `yaml:"max_parallel"`
+	// Prices replaces or adds the list prices of models, in USD per million
+	// tokens, on top of the ones Haro includes.
+	Prices map[string]agent.Price `yaml:"prices"`
 }
 
 // Load reads and validates the configuration under root.
@@ -138,6 +142,16 @@ func Load(root string) (*Config, error) {
 	}
 	if c.MaxParallel < 1 {
 		return nil, fmt.Errorf(".haro/config.yaml: max_parallel must be at least 1, found %d", c.MaxParallel)
+	}
+	for model, price := range c.Prices {
+		for _, rate := range []struct {
+			name  string
+			value float64
+		}{{"input", price.Input}, {"output", price.Output}, {"cache_read", price.CacheRead}} {
+			if rate.value < 0 || math.IsNaN(rate.value) || math.IsInf(rate.value, 0) {
+				return nil, fmt.Errorf(".haro/config.yaml: prices.%s.%s must be a finite number of at least 0", model, rate.name)
+			}
+		}
 	}
 	if c.Commands.Allow != "" && c.Commands.Allow != "all" {
 		return nil, fmt.Errorf(".haro/config.yaml: commands.allow must be all, or not be there, found %q", c.Commands.Allow)

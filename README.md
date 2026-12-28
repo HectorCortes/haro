@@ -164,13 +164,44 @@ show_usage: true
 
 The answer to the command that ends a step then has a `usage` field, with that step (`step`, or `steps` when a whole execution is cancelled) and the total so far. Haro v0.1.0 does not know this setting and rejects the configuration, so everyone who uses the project needs a later version.
 
-- The cost is the one the agent CLI reports. With a subscription it may not be what you pay.
-- A figure that is absent was not reported, which is not the same as `0`. `incomplete` counts the attempts whose figure is unknown or may be larger, for example because they were stopped halfway: the figure shown is then a minimum. Executions from v0.1.0 have no tokens.
-- When a step is cancelled, reaches its time limit or you interrupt Haro, Claude Code and Antigravity CLI have up to 3 seconds to say what they used, and then they are stopped; on Windows they are stopped at once. The answer that was under way may not be in the figure. If Haro itself is killed, or the computer goes off, Haro counts what the agent CLI had printed: with OpenCode, the cost and tokens of each finished turn; with Claude Code, only the tokens it read, because it says the cost at the end; with Antigravity, the tokens of each response it printed.
-- Antigravity CLI reports no cost, so its cost is absent (`unknown`). It reports the input, output and cache-read tokens of each run and no cache-write tokens: when its total is input plus output, Haro records cache write as 0, so a finished step's tokens are complete; a stopped attempt may still be incomplete.
+- `cost_usd` is the known total: the cost the agent CLI reports plus, with Antigravity, an estimate at list price. Whenever an estimate contributes, `estimated_cost_usd` sits beside it with the estimated part, also in totals that mix both kinds; the rest of `cost_usd` was reported by the CLIs. With a subscription or the free quota, the reported or list cost may not be what you pay.
+- A figure that is absent was not reported or could not be estimated, which is not the same as `0`. `incomplete` counts the attempts whose figure is unknown or may be larger, for example because they were stopped halfway: the figure shown is then a minimum. Executions from v0.1.0 have no tokens.
+- When a step is cancelled, reaches its time limit or you interrupt Haro, Claude Code and Antigravity CLI have up to 3 seconds to say what they used, and then they are stopped; on Windows they are stopped at once. The answer that was under way may not be in the figure. If Haro itself is killed, or the computer goes off, Haro counts what the agent CLI had printed: with OpenCode, the cost and tokens of each finished turn; with Claude Code, only the tokens it read, because it says the cost at the end; with Antigravity, the tokens of each response it printed. With Antigravity, the estimate is calculated with the prices in effect when the attempt ends or when its usage is recovered; if the project changes a price after Haro dies and before the next command recovers it, that recovered attempt uses the later price.
+- Antigravity CLI reports tokens but no cost, so Haro estimates its cost from its tokens and the list prices below. It reports the input, output and cache-read tokens of each run and no cache-write tokens: when its total is input plus output, Haro records cache write as 0, so a finished step's tokens are complete; a stopped attempt may still be incomplete. An estimate is stored with its attempt and never recalculated: changing a price later or upgrading Haro does not alter past executions, and attempts recorded before Haro estimated this cost stay unknown.
 - `duration_seconds` adds the time that each attempt ran. It is not the time elapsed: it leaves out waiting for you, and steps that run at the same time would each count. Models that take part in the same attempt each have its whole time, so do not add them.
 - `input` does not include the tokens read from or written to the cache. `reasoning` appears only when the CLI reports it apart from `output`.
 - OpenCode does not say which model answered, so its entries have the one you asked for (`requested_model`). What its subagents use may not be in the figures, so attempts that start one are marked as incomplete.
+
+#### Antigravity list prices
+
+Haro includes this table, in USD per million tokens, standard tier, global, checked on 2026-12-28. Sources: [AI Studio](https://aistudio.google.com/docs/pricing) and [Gemini Enterprise Agent Platform](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing), and [Claude](https://platform.claude.com/docs/en/about-claude/pricing) for the Claude models. Effort endings (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) do not change the price. The three flash models use their prices from 2027-01-01; until then their price is half of the table. `input_tokens` does not include cached input, and `output_tokens` includes thinking.
+
+| Model | Input | Output | Cached input |
+|---|---|---|---|
+| `gemini-helium`, `gemini-4-hydrogen` | 1.50 | 7.50 | 0.075 |
+| `gemini-4-neon` | 3.00 | 15.00 | 0.15 |
+| `gemini-4-carbon`, `gemini-4-argon` | 4.00 | 20.00 | 0.20 |
+| `claude-opus-5-5` | 4.00 | 20.00 | 0.20 |
+| `claude-sonnet-5-5` | 2.00 | 10.00 | 0.10 |
+| `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash` | 1.50 | 7.50 | 0.15 |
+
+`gemini-3.1-pro-preview` and `gemini-pro-orchestrator` have no price, so their cost stays unknown: a request over 200,000 tokens to the first costs more and Haro only has the total of the attempt, and the second mixes models. The calculation was compared with real use only for `gemini-helium` (two runs). How Antigravity reports tokens and model ids for models that need a paid plan was not tried. With the free quota you pay nothing: the figure is what the work would cost at list price. From 2027-01-12, Google charges cache writes for Gemini models, including `gemini-helium`, at 1.25 times the input price; Claude models charge them already. Antigravity CLI does not report those tokens, so the estimate can then be lower than the real cost.
+
+A project can add a model or change a price in `.haro/config.yaml`, without waiting for a new version of Haro:
+
+```yaml
+prices:
+  gemini-helium:
+    input: 1.50
+    output: 7.50
+    cache_read: 0.075
+  my-new-model:
+    input: 2.00
+    output: 8.00
+    cache_read: 0.20
+```
+
+Each entry needs all three rates; they cannot be negative. An exact model id wins over its base id (the id without the effort ending), and the project's entries win over Haro's table. A model without a known price has no cost: it stays unknown, never `0`. Haro v0.3.0 does not know this setting and rejects the configuration, so everyone who uses the project needs a later version; a project without `prices` keeps the same configuration.
 
 ### What to expect
 

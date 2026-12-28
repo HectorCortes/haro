@@ -133,11 +133,13 @@ type Attempt struct {
 
 // Usage is what the CLI said that an attempt used. The cost of the whole
 // attempt is in CostUSD, where 0 can also mean that it was not reported.
+// EstimatedCostUSD is not in it: Haro calculates it at list price, or it is nil.
 type Usage struct {
 	CostReported bool `json:"cost_reported"`
 	// Partial is true when the attempt may have used more than it was reported.
-	Partial bool          `json:"partial"`
-	Models  []agent.Usage `json:"models"` // null: the CLI did not say
+	Partial          bool          `json:"partial"`
+	EstimatedCostUSD *float64      `json:"estimated_cost_usd,omitempty"`
+	Models           []agent.Usage `json:"models"` // null: the CLI did not say
 }
 
 // Outcomes an agent can report.
