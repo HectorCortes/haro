@@ -111,13 +111,21 @@ type Workflow struct {
 
 // Comparison describes how a stored agent step was compared with other models.
 type Comparison struct {
-	Execution   string         `json:"execution"`
-	Step        string         `json:"step"`
-	StartCommit string         `json:"start_commit"`
-	Checks      []string       `json:"checks"`
-	NotChecked  []string       `json:"not_checked"`
-	Inputs      []CompareInput `json:"inputs,omitempty"`
-	Feedback    string         `json:"feedback,omitempty"`
+	Execution     string            `json:"execution"`
+	Step          string            `json:"step"`
+	StartCommit   string            `json:"start_commit"`
+	Checks        []string          `json:"checks"`
+	NotChecked    []string          `json:"not_checked"`
+	Inputs        []CompareInput    `json:"inputs,omitempty"`
+	Feedback      string            `json:"feedback,omitempty"`
+	FeedbackGiven []CompareFeedback `json:"feedback_given,omitempty"`
+}
+
+// CompareFeedback is the feedback an ancestor step had received before the
+// compared step's first attempt, by step.
+type CompareFeedback struct {
+	Step  string   `json:"step"`
+	Given []string `json:"given"`
 }
 
 // CompareInput is an artifact that the compared step received at its first

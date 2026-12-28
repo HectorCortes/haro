@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -452,6 +453,123 @@ func TestCompareCut(t *testing.T) {
 	p.ok("step", "complete", cmp, "implement@a")
 	lacks(t, "only a repeated", p.calls(), "implement@b")
 	p.ok("step", "skip", cmp, "implement@b", "--reason", "enough")
+}
+
+func promptAfterHowToWork(t *testing.T, prompt string) string {
+	t.Helper()
+	const marker = "# How to work\n\n"
+	start := strings.Index(prompt, marker)
+	if start < 0 {
+		t.Fatalf("the prompt has no How to work section:\n%s", prompt)
+	}
+	rest := prompt[start+len(marker):]
+	next := strings.Index(rest, "\n# ")
+	if next < 0 {
+		return ""
+	}
+	return rest[next+1:]
+}
+
+func normalizedPrompt(t *testing.T, prompt string, dirs ...string) string {
+	t.Helper()
+	text := promptAfterHowToWork(t, prompt)
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+	for _, d := range dirs {
+		if d != "" {
+			text = strings.ReplaceAll(text, d, "<dir>")
+		}
+	}
+	return text
+}
+
+func TestComparePromptMatchesFirstAttempt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, flow, step, first, later, candidate string
+	}{
+		{
+			name: "writes",
+			flow: `version: 1
+steps:
+  - {id: prep, type: command, run: "echo prep > prep.txt"}
+  - {id: design, type: agent, read_only: true, depends_on: [prep], agents: [{harness: claude}], instructions: steps/design.md, produces: [design.md]}
+  - {id: implement, type: agent, depends_on: [design], agents: [{harness: claude}], instructions: steps/implement.md, requires: [design.md]}
+  - {id: test, type: command, depends_on: [implement], run: "test -f feature.txt"}
+`,
+			step:  "implement",
+			first: `echo first > feature.txt`,
+			later: `echo second > feature.txt`,
+			candidate: `test -f prep.txt || exit 1
+test ! -f feature.txt || exit 1
+grep -q DESIGN-1 .haro/artifacts/design.md || exit 1
+echo candidate > feature.txt`,
+		},
+		{
+			name: "review",
+			flow: `version: 1
+steps:
+  - {id: prep, type: command, run: "echo prep > prep.txt"}
+  - {id: design, type: agent, read_only: true, depends_on: [prep], agents: [{harness: claude}], instructions: steps/design.md, produces: [design.md]}
+  - {id: review, type: agent, read_only: true, depends_on: [design], agents: [{harness: claude}], instructions: steps/verify.md, requires: [design.md], produces: [review.md]}
+`,
+			step:  "review",
+			first: `echo REVIEW-1 > .haro/artifacts/review.md`,
+			later: `echo REVIEW-2 > .haro/artifacts/review.md`,
+			candidate: `test -f prep.txt || exit 1
+grep -q DESIGN-1 .haro/artifacts/design.md || exit 1
+echo REVIEW > .haro/artifacts/review.md`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProject(t, tc.flow)
+			id, wt, _ := p.start()
+			prep := p.step("completed", id, "prep")
+			start := get(prep, "commit")
+			p.agent("design", `echo DESIGN-1 > .haro/artifacts/design.md`)
+			p.step("awaiting_close", id, "design", "--feedback", "DESIGN-FIRST")
+			p.ok("step", "complete", id, "design")
+
+			p.agent(tc.step, tc.first)
+			p.step("awaiting_close", id, tc.step, "--feedback", "TARGET-FIRST")
+			origPrompt := p.read(filepath.Join(p.run(id), "attempts", tc.step, "1", "prompt.md"))
+			active := wt
+			if tc.name == "review" {
+				active = readOnlyCopy(wt, id, tc.step)
+			}
+			origDiff := p.read(filepath.Join(active, ".haro/artifacts/changes.diff"))
+			contains(t, "original changes.diff", origDiff, "prep.txt")
+			p.ok("step", "complete", id, tc.step)
+
+			p.ok("step", "reopen", id, "design", "--feedback", "DESIGN-LATE", "--cascade")
+			p.agent("design", `echo DESIGN-2 > .haro/artifacts/design.md`)
+			p.step("awaiting_close", id, "design")
+			p.ok("step", "complete", id, "design")
+			p.agent(tc.step, tc.later)
+			p.step("awaiting_close", id, tc.step)
+			p.ok("step", "complete", id, tc.step)
+
+			v := p.ok("compare", id, tc.step, "--agent", "claude m1", "--agent", "opencode p/m2")
+			want(t, "start", get(v, "comparison.start_commit"), start)
+			cmp := v["execution_id"].(string)
+			p.agent(tc.step+"@a", tc.candidate)
+			p.agent(tc.step+"@b", tc.candidate)
+			p.step("awaiting_close", cmp, tc.step+"@a")
+			p.step("awaiting_close", cmp, tc.step+"@b")
+
+			orig := normalizedPrompt(t, origPrompt, wt, active)
+			candDir := compareCopy(wt, cmp, tc.step+"@a")
+			candPrompt := p.read(filepath.Join(p.run(cmp), "attempts", tc.step+"@a", "1", "prompt.md"))
+			cand := normalizedPrompt(t, candPrompt, wt, active, candDir)
+			contains(t, "original prompt", orig, "Feedback given to design", "DESIGN-FIRST",
+				"Artifact: design.md", "DESIGN-1", "Changes so far",
+				"Step: "+tc.step, "Feedback to address now", "TARGET-FIRST")
+			want(t, "candidate prompt after How to work", cand, orig)
+			lacks(t, "later work", candPrompt, "DESIGN-LATE", "DESIGN-2", "Previous attempt")
+
+			candDiff := p.read(filepath.Join(candDir, ".haro/artifacts/changes.diff"))
+			want(t, "candidate changes.diff", candDiff, origDiff)
+		})
+	}
 }
 
 func TestCompareNothingMixed(t *testing.T) {

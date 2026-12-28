@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -17,9 +18,18 @@ const maxUncommitted = 200
 // returns how to use it, or "" when nothing has changed. Agents can therefore
 // review the work with any CLI and without permission to run git.
 func (s *session) changesSoFar(ctx context.Context) (string, error) {
-	diff, err := s.active().Patch(ctx, s.exec.BaseCommit, s.exec.HeadCommit)
-	if err != nil {
-		return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
+	var diff string
+	if s.flow != nil && s.flow.Compare != nil {
+		data, err := os.ReadFile(s.runDir(s.exec.ID, "changes.diff"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
+		}
+		diff = string(data)
+	} else {
+		var err error
+		if diff, err = s.active().Patch(ctx, s.exec.BaseCommit, s.exec.HeadCommit); err != nil {
+			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
+		}
 	}
 	pending, err := s.active().Changes(ctx, s.uncommitted())
 	if err != nil {

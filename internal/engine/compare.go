@@ -110,8 +110,16 @@ func (e *Engine) Compare(ctx context.Context, originalID, stepID string, agentTe
 	if err != nil {
 		return nil, err
 	}
+	feedbackGiven, err := s.compareAncestorFeedback(ctx, originalID, stepID, events)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := e.repo.Patch(ctx, s.exec.BaseCommit, startCommit)
+	if err != nil {
+		return nil, fail("worktree_failed", "the diff from the base commit to the start commit could not be prepared: %v", err)
+	}
 	checks, notChecked := compareChecks(s.flow, stepID)
-	flow := buildComparisonFlow(s, def, stepID, candidates, checks, notChecked, startCommit, inputs, attempts[0].Feedback)
+	flow := buildComparisonFlow(s, def, stepID, candidates, checks, notChecked, startCommit, inputs, attempts[0].Feedback, feedbackGiven)
 	definition, err := json.Marshal(flow)
 	if err != nil {
 		return nil, err
@@ -129,6 +137,12 @@ func (e *Engine) Compare(ctx context.Context, originalID, stepID string, agentTe
 			return nil, err
 		}
 		if err := os.WriteFile(file, data, 0o600); err != nil {
+			cleanup()
+			return nil, err
+		}
+	}
+	if diff != "" {
+		if err := os.WriteFile(filepath.Join(runDir, "changes.diff"), []byte(diff), 0o600); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -289,11 +303,49 @@ func compareChecks(flow *workflow.Workflow, step string) (checks, notChecked []s
 	return checks, notChecked
 }
 
-func buildComparisonFlow(original *session, def *workflow.Step, stepID string, candidates []workflow.Candidate, checks, notChecked []string, startCommit string, inputs []workflow.CompareInput, feedback string) *workflow.Workflow {
+func (s *session) compareAncestorFeedback(ctx context.Context, originalID, step string, events []store.Event) ([]workflow.CompareFeedback, error) {
+	started := map[string]map[int]bool{}
+	for _, ev := range events {
+		var d compareEvent
+		_ = json.Unmarshal(ev.Detail, &d)
+		if ev.Type == "attempt_started" && ev.Step == step {
+			break
+		}
+		if ev.Type == "attempt_started" {
+			if started[ev.Step] == nil {
+				started[ev.Step] = map[int]bool{}
+			}
+			started[ev.Step][d.Attempt] = true
+		}
+	}
+	ancestors := s.flow.Ancestors(step)
+	var list []workflow.CompareFeedback
+	for _, st := range s.steps {
+		if !ancestors[st.ID] || len(started[st.ID]) == 0 {
+			continue
+		}
+		attempts, err := s.st.Attempts(ctx, originalID, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		var given []string
+		for _, a := range attempts {
+			if started[st.ID][a.Number] && a.Feedback != "" && !slices.Contains(given, a.Feedback) {
+				given = append(given, a.Feedback)
+			}
+		}
+		if len(given) > 0 {
+			list = append(list, workflow.CompareFeedback{Step: st.ID, Given: given})
+		}
+	}
+	return list, nil
+}
+
+func buildComparisonFlow(original *session, def *workflow.Step, stepID string, candidates []workflow.Candidate, checks, notChecked []string, startCommit string, inputs []workflow.CompareInput, feedback string, feedbackGiven []workflow.CompareFeedback) *workflow.Workflow {
 	flow := &workflow.Workflow{Version: workflow.Version, Name: comparePrefix + original.exec.Workflow,
 		Description: "Compare " + stepID + " of " + original.exec.Workflow,
 		Compare: &workflow.Comparison{Execution: original.exec.ID, Step: stepID, StartCommit: startCommit,
-			Checks: checks, NotChecked: notChecked, Inputs: inputs, Feedback: feedback}}
+			Checks: checks, NotChecked: notChecked, Inputs: inputs, Feedback: feedback, FeedbackGiven: feedbackGiven}}
 	candidateIDs := make([]string, len(candidates))
 	for i, c := range candidates {
 		ref := string(compareRefs[i])

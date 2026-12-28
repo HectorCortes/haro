@@ -9,6 +9,9 @@ import (
 )
 
 func TestStateOfPreviousVersionsIsKept(t *testing.T) {
+	if schemaVersion <= 8 {
+		t.Fatalf("schemaVersion is %d; this test needs one above 8", schemaVersion)
+	}
 	for name, downgrade := range map[string]string{
 		"1": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
 		"2": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
@@ -49,6 +52,13 @@ func testUpgrade(t *testing.T, downgrade string) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("state version after opening is %d, want the current version %d", version, schemaVersion)
+	}
 	if steps, err := s.Steps(ctx, "e"); err != nil || len(steps) != 1 || steps[0].Item != nil {
 		t.Fatalf("%+v %v", steps, err)
 	}

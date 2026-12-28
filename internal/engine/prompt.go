@@ -196,24 +196,12 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		section("Task", s.exec.Task)
 	}
 	// Without it, a later step would judge the work by requirements that changed.
-	ancestors := s.flow.Ancestors(def.ID)
-	for _, st := range s.steps {
-		if !ancestors[st.ID] {
-			continue
-		}
-		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
-		if err != nil {
-			return "", err
-		}
-		var given []string
-		for _, a := range attempts {
-			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
-				given = append(given, a.Feedback)
-			}
-		}
-		if len(given) > 0 {
-			section("Feedback given to "+st.ID, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(given, "\n\n"))
-		}
+	given, err := s.ancestorFeedback(ctx, def)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range given {
+		section("Feedback given to "+f.Step, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(f.Given, "\n\n"))
 	}
 	stepName := def.ID
 	if def.Compare != nil && def.Compare.Original != "" {
@@ -302,6 +290,35 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		return "", fail("context_too_large", "the context of %s is %d bytes; the limit is %d", def.ID, b.Len(), maxPrompt)
 	}
 	return b.String(), nil
+}
+
+// ancestorFeedback returns the feedback each ancestor step had received when
+// this step prepares its prompt.
+func (s *session) ancestorFeedback(ctx context.Context, def *workflow.Step) ([]workflow.CompareFeedback, error) {
+	if isCompareCandidate(def) && s.flow.Compare != nil {
+		return s.flow.Compare.FeedbackGiven, nil
+	}
+	ancestors := s.flow.Ancestors(def.ID)
+	var list []workflow.CompareFeedback
+	for _, st := range s.steps {
+		if !ancestors[st.ID] {
+			continue
+		}
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		var given []string
+		for _, a := range attempts {
+			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
+				given = append(given, a.Feedback)
+			}
+		}
+		if len(given) > 0 {
+			list = append(list, workflow.CompareFeedback{Step: st.ID, Given: given})
+		}
+	}
+	return list, nil
 }
 
 func (s *session) resultPath() string {
