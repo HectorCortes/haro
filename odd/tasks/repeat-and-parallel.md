@@ -126,6 +126,20 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - Docs updated: `README.md`, `internal/project/guide.md`, `docs/product/first-version.md`, `internal/project/template/config.yaml`, `docs/releases/v0.3.0.md` and this logbook. The state stays at version 8 (no new columns); v0.2.0 rejects `read_only` and `max_parallel`.
 - Risk: items 1 (locks and recovery), 3 (answers, `next`, `step wait` with several names) and concurrency under real processes. Checks run for this piece: `gofmt -l .`, `go vet ./...`, `GOOS=windows go vet ./...`, `go test ./internal/...`, focused e2e groups and `go test ./e2e -run 'TestParallel|ReadOnly'`; the comparison with the PR 1 build passes with `haro help` left out, as designed. The full suite and `-race` were not run because the machine is low on memory.
 
+### Measured with the real CLI on 2026-12-28
+
+Two reviews of a small shell script with `claude-haiku-5-5`, started with `--detach`, one run of each kind:
+
+| | At the same time | One after another |
+|---|---|---|
+| Time | 30 s | 62 s |
+| Peak memory of both and Haro | 1.2 GB | 0.5 GB |
+| Cost | 0.047 USD | 0.040 USD |
+
+- Both reviewers edited the same file on purpose. Neither saw the change of the other, and it was listed in `discarded_changes` and never reached the branch.
+- One of the four reviews ended with `fail` because it had found defects: the instructions of the trial did not say that finding them is a `pass`. The ones of `docs/examples/complete` do.
+- Not measured: four at once, OpenCode with several processes, and an approval while another real agent runs.
+
 ### The whole process, tried on 2026-12-27
 
 - On a shell notes tool of about ten lines: add `remove <number>` and number the list. Eleven kinds of step: explore, specify, implement and test two tasks, verify, two reviews of three (the third was skipped), correct, check and keep the specification outside the repository with a command. Sonnet 5.6 specified, Haiku 5.5 checked and DeepSeek Flash did the rest. A script drove it, not an agent, and closed every step without a review by a person.
