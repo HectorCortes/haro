@@ -21,7 +21,7 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 - [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
 - [x] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
 - [x] T5 Piece 4: read-only steps at the same time.
-- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, with the reviews one after another; see the end.
+- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, also with the reviews two at a time; see the end.
 
 ## Log
 
@@ -139,6 +139,14 @@ Two reviews of a small shell script with `claude-haiku-5-5`, started with `--det
 - Both reviewers edited the same file on purpose. Neither saw the change of the other, and it was listed in `discarded_changes` and never reached the branch.
 - One of the four reviews ended with `fail` because it had found defects: the instructions of the trial did not say that finding them is a `pass`. The ones of `docs/examples/complete` do.
 - Not measured: four at once, OpenCode with several processes, and an approval while another real agent runs.
+
+### The whole process with parallel reviews, tried on 2026-12-28
+
+- `docs/examples/complete` with only two changes, the agent (DeepSeek Flash through OpenCode in every step) and the test command, on the same kind of notes tool. A script drove it and closed the steps without a review by a person.
+- Explore, specify, two tasks with their tests, verify, four reviews two at a time, correct and check: 14 attempts, 0.08 USD and 1.7 GB of peak memory with two OpenCode at once. It reached the last step in 4 minutes. The four reviews took 212 s of work in 124 s.
+- The program was tried by hand and does what was asked.
+- `check` asked for the folder of artifacts of the main worktree: it needed the specification and the example did not list it. It used to find it because all steps shared a folder. Corrected with `requires: [spec.md]`; the corrected example was not run again. An author who marks a step `read_only` has to list everything it reads.
+- With the folder refused, `check` ran again and ended with `fail`: two `notes.sh` at the same time can lose a note, a defect that a review had reported and the correction neither solved nor discarded. Haro stopped there, as the process says: there is one correction and then the user decides.
 
 ### The whole process, tried on 2026-12-27
 
