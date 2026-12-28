@@ -660,9 +660,13 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		for _, r := range ready {
 			switch {
 			case shown(r.st) == awaitingApproval:
-				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID),
-					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
-			case r.st.Reason == reportedFailure:
+				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID))
+				if s.flow.Compare == nil {
+					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+				} else {
+					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
+				}
+			case r.st.Reason == reportedFailure && s.flow.Compare == nil:
 				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
 					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
 			case r.def.ReadOnly:
@@ -671,12 +675,19 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
 				free--
+				if s.flow.Compare != nil && r.st.Status == failed {
+					v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, r.st.ID))
+				}
 			default:
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
 			}
 		}
 		for _, name := range closing {
-			v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, name))
+			if s.flow.Compare == nil {
+				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, name))
+			} else {
+				v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, name))
+			}
 		}
 		for _, g := range noList {
 			v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, g))
@@ -781,11 +792,28 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
 	if def.ReadOnly {
-		if st.Status != pending && st.Status != failed {
+		if s.flow.Compare != nil {
+			if st.Status == running || st.Status == skipped {
+				return nil, fail("invalid_state", "%s is %s; only a pending or finished step can be skipped", step, st.Status)
+			}
+		} else if st.Status != pending && st.Status != failed {
 			return nil, fail("invalid_state", "only a pending read-only step, or one that failed or was cancelled, can be skipped; %s is %s", step, st.Status)
 		}
 	} else if !reported && (st.Status != pending || st.Attempt > 0) {
 		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
+	}
+	var checkSteps []*store.Step
+	if s.flow.Compare != nil {
+		for i := range s.steps {
+			chk := &s.steps[i]
+			chkDef := s.flow.Step(chk.ID)
+			if chkDef != nil && isCompareCheck(chkDef) && chkDef.Compare.Candidate == step {
+				if chk.Status == running {
+					return nil, fail("steps_running", "cannot skip %s while its check %s is running", step, chk.ID).with("steps", []string{chk.ID})
+				}
+				checkSteps = append(checkSteps, chk)
+			}
+		}
 	}
 	if def.ReadOnly {
 		repo, err := s.stepRepo(step)
@@ -817,10 +845,28 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			return nil, err
 		}
 	}
+	wasStatus, wasReason := st.Status, st.Reason
 	st.Status, st.Reason = skipped, reason
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
-		tx.Event(id, step, "step_skipped", map[string]any{"reason": reason})
+		detail := map[string]any{"reason": reason}
+		if s.flow.Compare != nil {
+			detail["was_status"], detail["was_reason"] = wasStatus, wasReason
+		}
+		tx.Event(id, step, "step_skipped", detail)
+		for _, chk := range checkSteps {
+			if chk.Status == skipped {
+				continue
+			}
+			prevStatus, prevReason := chk.Status, chk.Reason
+			chk.Status, chk.Reason = skipped, "the candidate "+step+" was skipped"
+			tx.SaveStep(id, chk)
+			detail := map[string]any{"reason": chk.Reason, "candidate": step}
+			if s.flow.Compare != nil {
+				detail["was_status"], detail["was_reason"] = prevStatus, prevReason
+			}
+			tx.Event(id, chk.ID, "step_skipped", detail)
+		}
 		for i := range s.steps { // the last list it made is still the good one
 			if d := &s.steps[i]; d.Status == pending && d.Reason == wasClosed && s.listMaker(d.ID) == step {
 				d.Status, d.Reason = completed, ""
@@ -851,6 +897,9 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		return nil, err
 	}
 	defer s.close()
+	if s.flow.Compare != nil {
+		return nil, fail("invalid_state", "a comparison cannot be reopened; repeat a failed step or skip it")
+	}
 	st, _, err := s.work(step)
 	if err != nil {
 		return nil, err
@@ -1145,6 +1194,9 @@ func (e *Engine) Resume(ctx context.Context, id string) (*StatusView, error) {
 	}
 	if len(s.runningSteps()) > 0 {
 		return s.view(ctx) // prepare nothing while steps are running
+	}
+	if s.flow.Compare != nil {
+		return s.view(ctx)
 	}
 	watched, stop := s.watchCancel(ctx)
 	defer stop()

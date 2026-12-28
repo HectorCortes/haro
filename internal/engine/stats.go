@@ -125,6 +125,9 @@ func (e *Engine) Stats(ctx context.Context, workflowName string) (*StatsView, er
 	view := &StatsView{Workflows: []WorkflowStats{}}
 	workflows := map[string]*workflowAccum{}
 	for _, exec := range executions {
+		if isComparisonWorkflow(exec.Workflow) {
+			continue
+		}
 		if workflowName != "" && exec.Workflow != workflowName {
 			continue
 		}

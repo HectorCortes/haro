@@ -39,6 +39,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro workflows list
   haro workflows describe <workflow>
   haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF]
+  haro compare <execution> <step> --agent "<cli> [model] [effort]"...   compare models on that step
   haro status [<execution>]
   haro steps next <execution>
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
@@ -154,8 +155,8 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil, err
 		}
-		if step := os.Getenv("HARO_STEP"); step != "" && !c.reads {
-			return nil, &engine.Error{Code: "inside_step", Message: "an agent running step " + step + " cannot change executions"}
+		if step := os.Getenv("HARO_STEP"); step != "" && (!c.reads || os.Getenv("HARO_COMPARE") != "") {
+			return nil, &engine.Error{Code: "inside_step", Message: "an agent running step " + step + " cannot run haro commands here"}
 		}
 		if err != nil {
 			return nil, err
@@ -222,6 +223,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow string
+	var compareAgents stringList
 	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
@@ -257,6 +259,11 @@ func (a *App) commands(all []string) []command {
 				return nil, err
 			}
 			return e.Start(ctx, engine.StartOptions{Workflow: p[0], Task: text, Branch: branch, Base: base})
+		}},
+		{name: "compare", args: []string{"<execution>", "<step>"}, flags: func(fs *flag.FlagSet) {
+			fs.Var(&compareAgents, "agent", "")
+		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.Compare(ctx, p[0], p[1], compareAgents)
 		}},
 		{name: "status", args: []string{"[<execution>]"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			if len(p) == 0 {
@@ -349,6 +356,12 @@ func (a *App) commands(all []string) []command {
 		}},
 	}
 }
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ", ") }
+
+func (s *stringList) Set(value string) error { *s = append(*s, value); return nil }
 
 // seconds is a time given as a number of seconds or with units, such as 5m.
 type seconds time.Duration

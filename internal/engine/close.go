@@ -145,6 +145,9 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	discarded, keep := s.saveCopyChanges(ctx, st.ID, st.Attempt, repo)
+	if isCompareCandidate(def) && keep != "" {
+		return fail("patch_failed", "the changes of %s could not be saved as a patch: %s", st.ID, keep)
+	}
 	s.rememberCopy(st.ID, discarded, keep)
 	st.Status, st.Reason, st.Commit = completed, "", ""
 	res.Artifacts, res.DiscardedChanges = artifacts, discarded
@@ -381,6 +384,9 @@ type input struct {
 
 // inputs returns the artifacts of requires and uses, as they were closed.
 func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, error) {
+	if isCompareCandidate(def) && s.flow.Compare != nil {
+		return s.compareInputs()
+	}
 	var list []input
 	for _, name := range slices.Concat(def.Requires, def.Uses) {
 		in := input{name: name}
@@ -392,6 +398,24 @@ func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, erro
 			in.skipped = st
 		} else if in.data, err = s.closedArtifact(ctx, name); err != nil {
 			return nil, err
+		}
+		list = append(list, in)
+	}
+	return list, nil
+}
+
+func (s *session) compareInputs() ([]input, error) {
+	var list []input
+	for _, ci := range s.flow.Compare.Inputs {
+		in := input{name: ci.Name}
+		if ci.Skipped != "" {
+			in.skipped = &store.Step{ID: ci.Producer, Reason: ci.Skipped}
+		} else {
+			data, err := os.ReadFile(filepath.Join(s.runDir(s.exec.ID, "inputs"), filepath.FromSlash(ci.Name)))
+			if err != nil {
+				return nil, fail("missing_artifact", "the saved input %s cannot be read: %v", ci.Name, err)
+			}
+			in.data = data
 		}
 		list = append(list, in)
 	}
@@ -547,11 +571,12 @@ type ReportView struct {
 	Uncommitted []string           `json:"uncommitted_changes,omitempty"`
 	Steps       []ReportStep       `json:"steps"`
 	// CostUSD is the known total cost, with the estimated part beside it.
-	CostUSD          *float64         `json:"cost_usd,omitempty"`
-	EstimatedCostUSD *float64         `json:"estimated_cost_usd,omitempty"`
-	Access           []store.Approval `json:"approved_access,omitempty"`
-	Events           []store.Event    `json:"events"`
-	Warnings         []string         `json:"warnings,omitempty"`
+	CostUSD          *float64          `json:"cost_usd,omitempty"`
+	EstimatedCostUSD *float64          `json:"estimated_cost_usd,omitempty"`
+	Access           []store.Approval  `json:"approved_access,omitempty"`
+	Events           []store.Event     `json:"events"`
+	Comparison       *ComparisonReport `json:"comparison,omitempty"`
+	Warnings         []string          `json:"warnings,omitempty"`
 }
 
 // Report describes the result of an execution, from its first commit to the
@@ -563,17 +588,22 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	}
 	r := &ReportView{ID: id, Workflow: state.Workflow, Status: state.Status, Branch: state.Branch, BaseCommit: state.BaseCommit,
 		HeadCommit: state.HeadCommit, Uncommitted: state.Uncommitted, Steps: []ReportStep{}, Warnings: state.Warnings}
-	if r.Changes, err = e.repo.Diff(ctx, r.BaseCommit, r.HeadCommit); err != nil {
-		return nil, fail("report_failed", "%v", err)
-	}
-	if r.Commits, err = e.repo.Log(ctx, r.BaseCommit, r.HeadCommit); err != nil {
-		return nil, fail("report_failed", "%v", err)
-	}
-	if tip := e.repo.BranchCommit(ctx, r.Branch); tip != r.HeadCommit {
-		if tip == "" {
-			r.Warnings = append(r.Warnings, "the branch no longer exists")
-		} else {
-			r.Warnings = append(r.Warnings, "the branch has moved since the last closed step; this report covers up to head_commit")
+	comparison := isComparisonWorkflow(state.Workflow)
+	if comparison {
+		r.Changes, r.Commits = []gitrepo.Change{}, []gitrepo.LogEntry{}
+	} else {
+		if r.Changes, err = e.repo.Diff(ctx, r.BaseCommit, r.HeadCommit); err != nil {
+			return nil, fail("report_failed", "%v", err)
+		}
+		if r.Commits, err = e.repo.Log(ctx, r.BaseCommit, r.HeadCommit); err != nil {
+			return nil, fail("report_failed", "%v", err)
+		}
+		if tip := e.repo.BranchCommit(ctx, r.Branch); tip != r.HeadCommit {
+			if tip == "" {
+				r.Warnings = append(r.Warnings, "the branch no longer exists")
+			} else {
+				r.Warnings = append(r.Warnings, "the branch has moved since the last closed step; this report covers up to head_commit")
+			}
 		}
 	}
 	var total, estimated *float64
@@ -608,5 +638,17 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		return nil, err
 	}
 	r.Events, err = e.st.Events(ctx, id)
-	return r, err
+	if err != nil {
+		return nil, err
+	}
+	if comparison {
+		sess, err := e.load(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if r.Comparison, err = sess.comparisonReport(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }

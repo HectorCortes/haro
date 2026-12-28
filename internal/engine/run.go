@@ -107,8 +107,19 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
+	if s.flow.Compare != nil {
+		if o.Feedback != "" {
+			return nil, fail("invalid_argument", "feedback is not accepted in a comparison")
+		}
+		if isCompareCandidate(def) && (o.Harness != "" || o.Model != "" || o.Effort != "") {
+			return nil, fail("invalid_argument", "a candidate runs only with the model chosen for the comparison")
+		}
+	}
 	if done(st.Status) {
 		return nil, fail("invalid_state", "%s is %s; reopen it to run it again", step, st.Status)
+	}
+	if isCompareCandidate(def) && st.Status == awaitingClose {
+		return nil, fail("invalid_state", "%s is finished; close it with step complete or skip it", step)
 	}
 	if blockers := s.blockers(def); len(blockers) > 0 {
 		return nil, fail("dependencies_pending", "%s depends on unfinished steps: %s", step, strings.Join(blockers, ", ")).with("steps", blockers)
@@ -226,6 +237,13 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	before, candidates, err := s.resumeFromPause(ctx, st, candidates, o)
 	if err != nil {
 		return nil, err
+	}
+	if isCompareCandidate(def) && s.flow.Compare != nil {
+		if before != nil {
+			feedback = ""
+		} else {
+			feedback = s.flow.Compare.Feedback
+		}
 	}
 	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback)
 	if err != nil {
@@ -745,6 +763,9 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var parser agent.Parser
 	var reader, diagnostics *lines
 	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID, s.tag(def.ID, a.Number))
+	if s.flow.Compare != nil {
+		env = append(env, "HARO_COMPARE=1")
+	}
 	if def.Item != nil {
 		env = append(env, "HARO_ITEM="+def.Item.ID)
 	}

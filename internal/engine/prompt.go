@@ -38,6 +38,16 @@ const (
 - If you lack a permission, do not work around it.
 ` + turnText + `
 - Finish with a short summary of what you did and anything left unresolved.`
+	compareOperatingText = `You are running one step of a workflow managed by Haro. Work only on this step.
+
+- Work only inside %s. It is a temporary copy of the project, on no branch. Your changes will be saved when the step is closed and do not reach the branch.
+- If the task or an artifact names a path in the project, use the same path in this copy.
+- Write your work there, using absolute paths. Never leave results in a temporary or scratch folder: they would be lost.
+- Do not switch branches, commit, push, or rewrite history. Haro saves your changes when the step is closed.
+- Do not run the haro command.
+- If you lack a permission, do not work around it.
+` + turnText + `
+- Finish with a short summary of what you did and anything left unresolved.`
 	turnText = `- Ending your turn ends the step: nobody calls you again, and what is still running is stopped. Run commands in the foreground, with a long enough time limit, and wait for them. Write the result only when you have finished.`
 	// scratchText has the scratch folder of the step.
 	scratchText = `- You can create files, folders and sample projects in %s without asking, to try things out. It is outside your worktree and only for this step; it may have files of an earlier attempt. Use it instead of any other temporary folder, even one that your tools suggest. Use a new folder in it for each trial and leave it there: Haro deletes everything later, and commands such as rm -rf can be refused. Nothing in it reaches the branch: results do not go there.`
@@ -104,10 +114,14 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
 
+	compareCandidate := isCompareCandidate(def) && s.flow.Compare != nil
 	dir := s.active().Dir
 	place := "your worktree"
 	operating := fmt.Sprintf(operatingText, dir, s.exec.Branch)
-	if def.ReadOnly {
+	if compareCandidate {
+		place = "this copy"
+		operating = fmt.Sprintf(compareOperatingText, dir)
+	} else if def.ReadOnly {
 		place = "this copy"
 		operating = fmt.Sprintf(copyOperatingText, dir, s.wt.Dir)
 	}
@@ -182,26 +196,18 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		section("Task", s.exec.Task)
 	}
 	// Without it, a later step would judge the work by requirements that changed.
-	ancestors := s.flow.Ancestors(def.ID)
-	for _, st := range s.steps {
-		if !ancestors[st.ID] {
-			continue
-		}
-		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
-		if err != nil {
-			return "", err
-		}
-		var given []string
-		for _, a := range attempts {
-			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
-				given = append(given, a.Feedback)
-			}
-		}
-		if len(given) > 0 {
-			section("Feedback given to "+st.ID, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(given, "\n\n"))
-		}
+	given, err := s.ancestorFeedback(ctx, def)
+	if err != nil {
+		return "", err
 	}
-	section("Step: "+def.ID, def.InstructionsText)
+	for _, f := range given {
+		section("Feedback given to "+f.Step, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(f.Given, "\n\n"))
+	}
+	stepName := def.ID
+	if def.Compare != nil && def.Compare.Original != "" {
+		stepName = def.Compare.Original
+	}
+	section("Step: "+stepName, def.InstructionsText)
 	if def.Item != nil {
 		section(s.itemContext(def))
 	}
@@ -232,6 +238,9 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		return "", err
 	}
 	attempts = slices.DeleteFunc(attempts, func(a store.Attempt) bool { return a.Status == "running" })
+	if compareCandidate {
+		attempts = nil
+	}
 	if len(attempts) > 0 {
 		last := attempts[len(attempts)-1]
 		changes := "Its changes are still in the worktree: review them and continue from there."
@@ -281,6 +290,35 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		return "", fail("context_too_large", "the context of %s is %d bytes; the limit is %d", def.ID, b.Len(), maxPrompt)
 	}
 	return b.String(), nil
+}
+
+// ancestorFeedback returns the feedback each ancestor step had received when
+// this step prepares its prompt.
+func (s *session) ancestorFeedback(ctx context.Context, def *workflow.Step) ([]workflow.CompareFeedback, error) {
+	if isCompareCandidate(def) && s.flow.Compare != nil {
+		return s.flow.Compare.FeedbackGiven, nil
+	}
+	ancestors := s.flow.Ancestors(def.ID)
+	var list []workflow.CompareFeedback
+	for _, st := range s.steps {
+		if !ancestors[st.ID] {
+			continue
+		}
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		var given []string
+		for _, a := range attempts {
+			if a.Feedback != "" && !slices.Contains(given, a.Feedback) {
+				given = append(given, a.Feedback)
+			}
+		}
+		if len(given) > 0 {
+			list = append(list, workflow.CompareFeedback{Step: st.ID, Given: given})
+		}
+	}
+	return list, nil
 }
 
 func (s *session) resultPath() string {

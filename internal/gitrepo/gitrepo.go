@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,6 +146,43 @@ func (r Repo) AddWorktreeNewBranch(ctx context.Context, path, branch, commit str
 	if err != nil {
 		r.forget(ctx, path)
 	}
+	return err
+}
+
+// InitFromCommit creates an independent repository at r.Dir with no remote and
+// only commit in its history, fetched from the local repository at source.
+func (r Repo) InitFromCommit(ctx context.Context, source, commit string) error {
+	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
+		return err
+	}
+	if _, err := r.git(ctx, "init", "--quiet"); err != nil {
+		return err
+	}
+	if _, err := r.git(ctx, "fetch", "--quiet", "--depth", "1", localURL(source), commit); err != nil {
+		return err
+	}
+	_, err := r.git(ctx, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+	return err
+}
+
+func localURL(dir string) string {
+	p := filepath.ToSlash(filepath.Clean(dir))
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+// ApplyPatchFile applies a patch to the working tree, including binary files.
+func (r Repo) ApplyPatchFile(ctx context.Context, file string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	_, err = r.gitInput(ctx, string(data), "apply", "--binary", "--whitespace=nowarn")
 	return err
 }
 

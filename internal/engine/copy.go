@@ -71,6 +71,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	}
 	ready, marked := s.copyCommit(def.ID)
 	forceNew := forceNewFeedback || st.Feedback != ""
+	if s.flow.Compare != nil && !continuing {
+		forceNew = true // a repeated comparison step starts again in a clean copy
+	}
 	if exists(repo.Dir) {
 		if !marked {
 			if err := s.removeCopy(ctx, repo.Dir); err != nil {
@@ -98,12 +101,22 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	if err != nil {
 		return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s: %v", def.ID, err))
 	}
-	err = s.repo.AddDetachedWorktree(ctx, repo.Dir, s.exec.HeadCommit)
+	if s.flow.Compare != nil {
+		err = repo.InitFromCommit(ctx, s.root, s.exec.HeadCommit)
+	} else {
+		err = s.repo.AddDetachedWorktree(ctx, repo.Dir, s.exec.HeadCommit)
+	}
 	starting.Release()
 	if err != nil {
 		return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s failed: %v", def.ID, err))
 	}
 	s.freshCopy = true
+	if isCompareCheck(def) {
+		if err := s.applyCandidatePatch(ctx, def); err != nil {
+			_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
+			return err
+		}
+	}
 	if err := s.prepareCopy(ctx, st, def); err != nil {
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return err
@@ -138,6 +151,9 @@ func (s *session) prepareCopy(ctx context.Context, st *store.Step, def *workflow
 func (s *session) removeCopy(ctx context.Context, dir string) error {
 	if !exists(dir) {
 		return nil
+	}
+	if s.flow != nil && s.flow.Compare != nil {
+		return os.RemoveAll(dir)
 	}
 	return s.repo.RemoveWorktree(ctx, dir)
 }
