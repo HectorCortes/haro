@@ -176,11 +176,12 @@ func (e *Engine) Workflows() ([]WorkflowSummary, error) {
 // session is an execution loaded for work, with its lock held.
 type session struct {
 	*Engine
-	exec  *store.Execution
-	flow  *workflow.Workflow
-	steps []store.Step
-	lock  *lock.Lock
-	wt    gitrepo.Repo
+	exec     *store.Execution
+	flow     *workflow.Workflow
+	steps    []store.Step
+	lock     *lock.Lock
+	stepLock *lock.Lock
+	wt       gitrepo.Repo
 	// stepWT is the copy of a read-only step while it is active. freshCopy
 	// says that this attempt starts in a new copy, and reusedCopy whether an
 	// existing copy was found.
@@ -216,13 +217,25 @@ func (e *Engine) load(ctx context.Context, id string) (*session, error) {
 }
 
 // openWait covers another command that holds the lock only for a moment.
-const openWait = 2 * time.Second
+// With read-only steps the holder may be closing or cleaning a copy, which
+// takes longer, unless a writing step is running.
+const (
+	openWait     = 2 * time.Second
+	openManyWait = 30 * time.Second
+)
 
 // open is tryOpen with some patience.
 func (e *Engine) open(ctx context.Context, id string) (*session, error) {
-	for deadline := time.Now().Add(openWait); ; {
+	var deadline time.Time
+	for {
 		s, err := e.tryOpen(ctx, id)
-		if !isCode(err, "execution_busy") || time.Now().After(deadline) {
+		if !isCode(err, "execution_busy") {
+			return s, err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(e.busyWait(ctx, id))
+		}
+		if time.Now().After(deadline) {
 			return s, err
 		}
 		select {
@@ -231,6 +244,21 @@ func (e *Engine) open(ctx context.Context, id string) (*session, error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// busyWait says how long a command may wait for a busy execution.
+func (e *Engine) busyWait(ctx context.Context, id string) time.Duration {
+	s, err := e.load(ctx, id)
+	if err != nil || !slices.ContainsFunc(s.flow.All(), func(def *workflow.Step) bool { return def.ReadOnly }) {
+		return openWait
+	}
+	if slices.ContainsFunc(s.steps, func(st store.Step) bool {
+		def := s.flow.Step(st.ID)
+		return st.Status == running && def != nil && !def.ReadOnly
+	}) {
+		return openWait
+	}
+	return openManyWait
 }
 
 // tryOpen loads an execution for changing it. It takes the execution's lock
@@ -259,47 +287,151 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 	return s, nil
 }
 
-func (s *session) close() { s.lock.Release() }
+func (s *session) close() {
+	if s.lock != nil {
+		s.lock.Release()
+		s.lock = nil
+	}
+}
+
+func (s *session) releaseStepLock() {
+	if s.stepLock != nil {
+		s.stepLock.Release()
+		s.stepLock = nil
+	}
+}
+
+// lockState takes the execution's lock, waiting as long as needed even when
+// ctx was cancelled, and reads the execution and its steps again.
+func (s *session) lockState(ctx context.Context) error {
+	if s.lock != nil {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	l, err := lock.Wait(ctx, s.runDir(s.exec.ID, "lock"))
+	if err != nil {
+		return err
+	}
+	s.lock = l
+	exec, err := s.st.Execution(ctx, s.exec.ID)
+	if err != nil {
+		s.close()
+		return err
+	}
+	s.exec = exec
+	if err := s.read(ctx); err != nil {
+		s.close()
+		return err
+	}
+	if err := s.settleInterrupted(ctx); err != nil {
+		s.close()
+		return err
+	}
+	return nil
+}
 
 // processDied is the message of an attempt whose end nobody recorded.
 const processDied = "the process running this attempt ended unexpectedly"
 
-// settleInterrupted records as interrupted the attempts left running. The
-// lock is held, so their process no longer exists.
+// settleInterrupted records as interrupted the attempts left running whose
+// process no longer exists. The execution's lock is held. A read-only step is
+// alive while its step's lock is held, so it is left alone.
 func (s *session) settleInterrupted(ctx context.Context) error {
 	for i := range s.steps {
 		st := &s.steps[i]
 		if st.Status != running {
 			continue
 		}
-		process.KillTagged(s.tag(st.ID, st.Attempt)) // what the agent left behind
-		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
-		if err != nil {
-			return err
-		}
-		for i := range attempts {
-			if attempts[i].Status == running {
-				s.recoverUsage(&attempts[i])
+		var held *lock.Lock
+		if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+			if err := os.MkdirAll(filepath.Dir(s.stepLockPath(st.ID)), 0o700); err != nil {
+				return err
 			}
-		}
-		err = s.st.Update(ctx, func(tx *store.Tx) {
-			for _, a := range attempts {
-				if a.Status == running {
-					a.Status, a.Reason = interrupted, interrupted
-					a.Message = processDied
-					tx.FinishAttempt(s.exec.ID, &a)
-				}
+			l, ok, err := lock.Try(s.stepLockPath(st.ID))
+			if err != nil {
+				return err
 			}
-			st.Status, st.Reason = failed, interrupted
-			tx.SaveStep(s.exec.ID, st)
-			tx.Event(s.exec.ID, st.ID, "attempt_interrupted", map[string]any{"attempt": st.Attempt})
-		})
+			if !ok {
+				continue
+			}
+			held = l
+		}
+		err := s.settleStep(ctx, st)
+		if held != nil {
+			held.Release()
+		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+func (s *session) settleStep(ctx context.Context, st *store.Step) error {
+	process.KillTagged(s.tag(st.ID, st.Attempt)) // what the agent left behind
+	attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
+	if err != nil {
+		return err
+	}
+	for i := range attempts {
+		if attempts[i].Status == running {
+			s.recoverUsage(&attempts[i])
+		}
+	}
+	err = s.st.Update(ctx, func(tx *store.Tx) {
+		for _, a := range attempts {
+			if a.Status == running {
+				a.Status, a.Reason = interrupted, interrupted
+				a.Message = processDied
+				tx.FinishAttempt(s.exec.ID, &a)
+			}
+		}
+		st.Status, st.Reason = failed, interrupted
+		tx.SaveStep(s.exec.ID, st)
+		tx.Event(s.exec.ID, st.ID, "attempt_interrupted", map[string]any{"attempt": st.Attempt})
+	})
+	return err
+}
+
+func (s *session) stepLockPath(step string) string {
+	return s.runDir(s.exec.ID, "steps", step+".lock")
+}
+
+func (s *session) stepCancelPath(step string) string {
+	return s.runDir(s.exec.ID, "steps", step+".cancel")
+}
+
+// runningSteps lists the steps that have a running process.
+func (s *session) runningSteps() []string {
+	var list []string
+	for _, st := range s.steps {
+		if st.Status == running {
+			list = append(list, st.ID)
+		}
+	}
+	return list
+}
+
+// runningOf lists the running steps that change the project, or the read-only ones.
+func (s *session) runningOf(readOnly bool) []string {
+	var list []string
+	for _, st := range s.steps {
+		if st.Status != running {
+			continue
+		}
+		def := s.flow.Step(st.ID)
+		if (def != nil && def.ReadOnly) == readOnly {
+			list = append(list, st.ID)
+		}
+	}
+	return list
+}
+
+// runningReadOnly lists the read-only steps that are running.
+func (s *session) runningReadOnly() []string { return s.runningOf(true) }
+
+// runningWriting lists the steps that change the project and are running.
+func (s *session) runningWriting() []string { return s.runningOf(false) }
 
 // tag marks the processes of one attempt through their environment.
 func (s *session) tag(step string, attempt int) string {
@@ -329,10 +461,15 @@ func (s *session) blockers(def *workflow.Step) []string {
 	return list
 }
 
-// openStep returns the step whose work is not closed yet, if any. Only one
-// can be open because all steps share the worktree.
-func (s *session) openStep() *store.Step {
-	i := slices.IndexFunc(s.steps, func(st store.Step) bool { return st.Status == running || st.Status == awaitingClose })
+// openWriting returns the unfinished step that changes the project, if any.
+func (s *session) openWriting() *store.Step {
+	i := slices.IndexFunc(s.steps, func(st store.Step) bool {
+		if st.Status != running && st.Status != awaitingClose {
+			return false
+		}
+		def := s.flow.Step(st.ID)
+		return def != nil && !def.ReadOnly
+	})
 	if i < 0 {
 		return nil
 	}
@@ -416,11 +553,52 @@ func (s *session) strays(ctx context.Context) []string {
 	return slices.DeleteFunc(theirs, func(p string) bool { return !slices.Contains(mine, p) })
 }
 
+// readyEntry is a step that could start now.
+type readyEntry struct {
+	st  store.Step
+	def *workflow.Step
+}
+
+// readyEntries returns the steps that could start, and the groups that wait
+// for a list that nobody will make. A writing step waits while anything runs or
+// while another writing step waits to be closed. A read-only step waits only
+// while a writing step runs.
+func (s *session) readyEntries() (ready []readyEntry, noList []string) {
+	running := len(s.runningSteps()) > 0
+	writingRunning := len(s.runningWriting()) > 0
+	writingWaiting := slices.ContainsFunc(s.steps, func(st store.Step) bool {
+		if st.Status != awaitingClose {
+			return false
+		}
+		def := s.flow.Step(st.ID)
+		return def != nil && !def.ReadOnly
+	})
+	for _, st := range s.steps {
+		def := s.flow.Step(st.ID)
+		if s.exec.Cancelled || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
+			continue
+		}
+		if def.ReadOnly {
+			if writingRunning {
+				continue
+			}
+		} else if running || writingWaiting {
+			continue
+		}
+		if def.Type == workflow.Group {
+			if len(def.Repeated) == 0 {
+				noList = append(noList, st.ID)
+			}
+			continue
+		}
+		ready = append(ready, readyEntry{st, def})
+	}
+	return ready, noList
+}
+
 func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
-	open := s.openStep()
-	var noList []string // groups that only wait for a list that nobody will make
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
 		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}
@@ -436,13 +614,6 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			step.Result = attempts[len(attempts)-1].Result
 		}
 		v.Steps = append(v.Steps, step)
-		if open == nil && !s.exec.Cancelled && (st.Status == pending || st.Status == failed) && len(s.blockers(def)) == 0 {
-			if def.Type != workflow.Group {
-				v.Ready = append(v.Ready, st.ID)
-			} else if len(def.Repeated) == 0 {
-				noList = append(noList, st.ID)
-			}
-		}
 	}
 	if exists(s.wt.Dir) {
 		v.Worktree = s.wt.Dir
@@ -451,39 +622,71 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			v.Warnings = append(v.Warnings, err.Error())
 		}
 		v.Uncommitted = changes
-		if open != nil && open.Status == awaitingClose && len(changes) > 0 {
-			if strays := s.strays(ctx); len(strays) > 0 {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml before closing", open.ID, brief(strays)))
+		if len(changes) > 0 {
+			for _, st := range s.steps {
+				if st.Status != awaitingClose {
+					continue
+				}
+				if def := s.flow.Step(st.ID); def != nil && !def.ReadOnly {
+					if strays := s.strays(ctx); len(strays) > 0 {
+						v.Warnings = append(v.Warnings, fmt.Sprintf("%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml before closing", st.ID, brief(strays)))
+					}
+				}
 			}
 		}
 	}
+	ready, noList := s.readyEntries()
+	for _, r := range ready {
+		v.Ready = append(v.Ready, r.st.ID)
+	}
 	id := s.exec.ID
-	switch {
-	case v.Status == cancelled:
+	switch v.Status {
+	case cancelled:
 		v.Next = append(v.Next, "haro resume "+id)
-	case v.Status == completed:
+	case completed:
 		v.Next = append(v.Next, "haro report "+id)
-	case open != nil && open.Status == running:
-		v.Next = append(v.Next, fmt.Sprintf("haro step wait %s %s", id, open.ID), fmt.Sprintf("haro step cancel %s %s", id, open.ID))
-	case open != nil:
-		v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, open.ID),
-			fmt.Sprintf("haro step run %s %s --feedback <text>", id, open.ID))
 	default:
-		for _, r := range v.Ready {
-			st, _, err := s.step(r)
-			if err == nil && shown(*st) == awaitingApproval {
-				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r), fmt.Sprintf("haro step run %s %s --feedback <text>", id, r))
-				continue
+		var closing []string
+		for _, st := range s.steps {
+			if st.Status == awaitingClose {
+				closing = append(closing, st.ID)
+				v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, st.ID))
 			}
-			if err == nil && st.Reason == reportedFailure {
+		}
+		free := s.cfg.MaxParallel - len(s.runningReadOnly())
+		if free < 0 {
+			free = 0
+		}
+		for _, r := range ready {
+			switch {
+			case shown(r.st) == awaitingApproval:
+				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID),
+					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+			case r.st.Reason == reportedFailure:
 				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
-					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r))
-				continue
+					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+			case r.def.ReadOnly:
+				if free == 0 {
+					continue
+				}
+				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
+				free--
+			default:
+				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
 			}
-			v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r))
+		}
+		for _, name := range closing {
+			v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, name))
 		}
 		for _, g := range noList {
 			v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, g))
+		}
+		running := s.runningSteps()
+		if len(running) > 0 {
+			v.Next = append(v.Next, fmt.Sprintf("haro step wait %s %s", id, strings.Join(running, " ")))
+			for _, r := range running {
+				v.Next = append(v.Next, fmt.Sprintf("haro step cancel %s %s", id, r))
+			}
 		}
 	}
 	return v, nil
@@ -495,15 +698,26 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if open := s.openStep(); open != nil && (open.Status == running || s.closesItself(open)) {
-		// If the lock is free the process died: settle it before reporting.
+	needsSettle := slices.ContainsFunc(s.steps, func(st store.Step) bool {
+		if st.Status == running {
+			return true
+		}
+		return st.Status == awaitingClose && s.closesItself(&st)
+	})
+	if needsSettle {
+		// If the lock is free a process died: settle it before reporting. The
+		// lock is not held while composing the answer.
 		if locked, err := e.tryOpen(ctx, id); err == nil {
-			defer locked.close()
+			locked.close()
 			s = locked
 		} else if !isCode(err, "execution_busy") {
 			return nil, err
 		} else {
-			open.Status = running // a command is being closed: nobody has to do it
+			for i := range s.steps {
+				if s.steps[i].Status == awaitingClose && s.closesItself(&s.steps[i]) {
+					s.steps[i].Status = running // a command is being closed
+				}
+			}
 		}
 	}
 	return s.view(ctx)
@@ -644,6 +858,15 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
+	var blocked []string
+	for _, r := range s.steps {
+		if r.Status == running && (r.ID == step || s.flow.Ancestors(r.ID)[step]) {
+			blocked = append(blocked, r.ID)
+		}
+	}
+	if len(blocked) > 0 {
+		return nil, fail("steps_running", "cannot reopen %s while these steps are running: %s", step, strings.Join(blocked, ", ")).with("steps", blocked)
+	}
 	if st.Status != completed && st.Status != failed && st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only finished steps can be reopened", step, st.Status)
 	}
@@ -696,18 +919,114 @@ func (s *session) cancelledError() *Error {
 // cancelWait bounds how long a cancellation waits for the process to stop.
 const cancelWait = 20 * time.Second
 
-// stop asks the process running a step to stop and waits until it has.
-func (e *Engine) stop(ctx context.Context, id string) (*session, error) {
+// askCancel writes the request to stop that the named step reads: its own file
+// for a read-only step, the execution's file for a writing step.
+func (e *Engine) askCancel(id, step string, readOnly bool) error {
+	if readOnly {
+		dir := e.runDir(id, "steps")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, step+".cancel"), nil, 0o600)
+	}
+	return os.WriteFile(e.runDir(id, "cancel"), nil, 0o600)
+}
+
+func (e *Engine) askCancelSteps(flow *workflow.Workflow, id string, steps []string) error {
+	asked := false
+	for _, step := range steps {
+		def := flow.Step(step)
+		readOnly := def != nil && def.ReadOnly
+		if !readOnly && asked {
+			continue
+		}
+		if err := e.askCancel(id, step, readOnly); err != nil {
+			return err
+		}
+		if !readOnly {
+			asked = true
+		}
+	}
+	return nil
+}
+
+// stopStep asks one step to stop and returns the session with the lock held
+// once it is no longer running. A read-only step holds no execution lock while
+// it works, so its own cancel file reaches only it.
+func (e *Engine) stopStep(ctx context.Context, id, step string, readOnly bool) (*session, error) {
 	for deadline := time.Now().Add(cancelWait); ; {
 		s, err := e.tryOpen(ctx, id)
-		if !isCode(err, "execution_busy") {
-			return s, err
+		if err == nil {
+			fresh, _, stepErr := s.work(step)
+			if stepErr != nil {
+				s.close()
+				return nil, stepErr
+			}
+			if fresh.Status != running {
+				return s, nil
+			}
+			s.close()
+			if err := e.askCancel(id, step, readOnly); err != nil {
+				return nil, err
+			}
+		} else if isCode(err, "execution_busy") {
+			if err := e.askCancel(id, step, readOnly); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, err
 		}
 		if time.Now().After(deadline) {
-			return nil, fail("still_running", "the running step did not stop in %s", cancelWait)
+			return nil, fail("still_running", "the running step %s did not stop in %s", step, cancelWait).with("steps", []string{step})
 		}
-		if err := os.WriteFile(e.runDir(id, "cancel"), nil, 0o600); err != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// stopAll asks every running step to stop. It returns the session with the lock
+// held only when none is running, so an execution cannot start a step between
+// this check and being marked cancelled.
+func (e *Engine) stopAll(ctx context.Context, id string) (*session, error) {
+	var running []string
+	for deadline := time.Now().Add(cancelWait); ; {
+		s, err := e.tryOpen(ctx, id)
+		if err == nil {
+			steps := s.runningSteps()
+			if len(steps) == 0 {
+				return s, nil
+			}
+			running = steps
+			flow := s.flow
+			s.close()
+			if err := e.askCancelSteps(flow, id, steps); err != nil {
+				return nil, err
+			}
+		} else if isCode(err, "execution_busy") {
+			if loaded, loadErr := e.load(ctx, id); loadErr == nil {
+				steps := loaded.runningSteps()
+				if len(steps) > 0 {
+					running = steps
+					if err := e.askCancelSteps(loaded.flow, id, steps); err != nil {
+						return nil, err
+					}
+				} else if err := e.askCancel(id, "setup", false); err != nil {
+					return nil, err
+				}
+			} else if err := e.askCancel(id, "setup", false); err != nil {
+				return nil, err
+			}
+		} else {
 			return nil, err
+		}
+		if time.Now().After(deadline) {
+			if len(running) == 0 {
+				running = []string{"?"}
+			}
+			return nil, fail("still_running", "the running steps did not stop in %s: %s", cancelWait, strings.Join(running, ", ")).with("steps", running)
 		}
 		select {
 		case <-ctx.Done():
@@ -743,14 +1062,14 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, 
 		return nil, err
 	}
 	before := s.steps
-	st, _, err := s.work(step)
+	st, def, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}
 	if st.Status != running {
 		// A step being prepared is not running yet, but holds the lock.
 		notRunning := fail("invalid_state", "%s is %s, not running", step, st.Status)
-		if s.openStep() != nil {
+		if slices.ContainsFunc(s.steps, func(st store.Step) bool { return st.Status == running || st.Status == awaitingClose }) {
 			return nil, notRunning
 		}
 		idle, err := e.tryOpen(ctx, id)
@@ -765,7 +1084,7 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, 
 			return nil, notRunning
 		}
 	}
-	if s, err = e.stop(ctx, id); err != nil {
+	if s, err = e.stopStep(ctx, id, step, def.ReadOnly); err != nil {
 		return nil, err
 	}
 	defer s.close()
@@ -783,7 +1102,7 @@ func (e *Engine) Cancel(ctx context.Context, id string) (*CancelView, error) {
 		return nil, err
 	}
 	before := s.steps
-	if s, err = e.stop(ctx, id); err != nil {
+	if s, err = e.stopAll(ctx, id); err != nil {
 		return nil, err
 	}
 	defer s.close()
@@ -824,9 +1143,12 @@ func (e *Engine) Resume(ctx context.Context, id string) (*StatusView, error) {
 	if s.status() == completed {
 		return s.finish(ctx) // retries a cleanup that was cut short
 	}
+	if len(s.runningSteps()) > 0 {
+		return s.view(ctx) // prepare nothing while steps are running
+	}
 	watched, stop := s.watchCancel(ctx)
 	defer stop()
-	if err := s.ensureWorktree(watched); err != nil {
+	if err := s.ensureWorktree(watched, "setup", 0); err != nil {
 		return nil, err
 	}
 	return s.view(ctx)

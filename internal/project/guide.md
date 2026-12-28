@@ -15,9 +15,9 @@ When the instructions ask for the user's approval, only the user can give it, ev
 ## Each step
 
     haro step run <execution> <step> --detach
-    haro step wait <execution> <step> --timeout 5m
+    haro step wait <execution> <step>... --timeout 5m
 
-Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` returns `finished: false` at the timeout; call it again.
+Agents can take long. Without `--detach`, `step run` waits until the step ends. `step wait` accepts one or more steps and returns as soon as one of them is not running, with `step` saying which; it returns `finished: false` at the timeout; call it again.
 
 - `awaiting_close`: the agent reported success in its `result` (`outcome`, `summary`, `findings`). That is its own account: read it, and check the work when it matters. `denied_permissions`, in the attempt, has what it was refused and did without: tell the user if the work may lack something for it, such as tests that did not run. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
   Closing commits everything in `uncommitted_changes`. If it holds files that are not part of the task, such as those another tool creates, add their path to `ignore`, under `worktree` in `.haro/config.yaml`, tell the user, and then close. For files that look like that, closing answers `unexpected_files`; use `--accept-changes` only if they belong in the result. If you cannot edit the configuration, ask the user.
@@ -48,6 +48,9 @@ A step marked `read_only: true` works in its own copy of the last closed commit,
 - An approval continues in the same copy. Reopening starts a new copy on the current commit and restores its previous produced files for the prompt.
 - If the patch cannot be saved, or the copy holds a nested git repository with work of its own, closing or skipping succeeds with a warning and keeps the copy: tell the user what it still holds.
 - `uncommitted_changes` and branch checks describe the execution's main folder and do not apply to the copy.
+- Several read-only steps can run at the same time. Start each with `--detach`, up to `max_parallel` of the execution (2 by default; over it, `step run` answers `too_many_running` with the running steps and starts nothing). `haro step wait <execution> <step> <step>...` returns when the first one stops, and `haro steps next` offers the starts that fit and waits for all running steps together. Close, skip or reopen each as it ends while others keep running; its copy is its own.
+- A step that changes the project runs alone: starting one while a read-only step runs answers `steps_running`, and so does reopening a step that a running step depends on. Wait for the running steps or cancel them first. `haro step cancel <execution> <step>` stops one; `haro cancel <execution>` stops all running steps before cancelling the execution.
+- If a read-only step is cancelled or fails, its copy is kept so you can repeat it; `step run` reuses it or makes a new one on the last closed commit. A refused or cancelled step can be skipped with a reason.
 
 ## Steps repeated for each item
 

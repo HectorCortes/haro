@@ -20,8 +20,8 @@ Branch: `feat/repeat-and-parallel` for piece 1; each of the others has its own. 
 - [ ] T2 Measure piece 1 with the real CLIs; see the list below.
 - [x] T3 Piece 2: `uses`. Inline, in its own branch, `feat/uses`.
 - [x] T4 Piece 3: `read_only`, in a copy of its own, still one at a time.
-- [ ] T5 Piece 4: read-only steps at the same time.
-- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, with the reviews one after another; see the end.
+- [x] T5 Piece 4: read-only steps at the same time.
+- [ ] T6 Piece 5: the whole process with the real CLIs, on a real task. Tried on a small project, also with the reviews two at a time; see the end.
 
 ## Log
 
@@ -82,7 +82,7 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - An approval to write in another folder still works: `read_only` is about the project.
 - Open to the user: whether a copy for each step is acceptable even if `setup` runs in each, whether to list and keep the changes instead of failing, and the name `read_only`. The design recommends yes to the three.
 
-**Piece 4, at the same time.** Only read-only steps. One that changes the project runs alone; otherwise `steps_running`, with the names. `reopen` answers the same if the step, or one it would reset, is running.
+**Piece 4, at the same time.** Done; see the end. Only read-only steps. One that changes the project runs alone; otherwise `steps_running`, with the names. `reopen` answers the same if the step, or one it would reset, is running.
 
 - A read-only step takes the execution's lock to start and to close, and holds its own, `steps/<step>.lock`, while it runs. Its row is written by whoever holds its lock. Any other command must hold the execution's lock and find the step's lock free, which is also how it knows that a process died.
 - One `cancel` file for each read-only step. The tag of `worktree.setup` needs the name of the step: today it is `setup/0`, and cancelling one preparation would kill the others.
@@ -113,6 +113,40 @@ The order is the one of the tasks. With pieces 1 and 2 the whole process can alr
 - The complete example marks `verify`, the four reviews and `check` as `read_only: true`; the instructions say they cannot change the branch and that `check` sees the committed correction.
 - Targeted checks passed: each new `TestReadOnly...` test individually, `go test ./internal/...`, `go vet ./...` and `gofmt -l .`. The full suite, `-race`, golangci-lint and govulncheck were not run because the machine is low on memory.
 - Risk: items 1 (state format, version 8), 3 (workflow format, results and prompts). This is PR 1: steps still run one at a time; locks, `max_parallel`, several names in `step wait` and concurrent scheduling are PR 2.
+
+### Piece 4, done on 2026-12-28
+
+- Read-only steps run at the same time, up to `max_parallel` in `.haro/config.yaml` (a whole number from 1; 2 by default, also when the setting is absent). It counts running read-only steps of the execution, commands and their preparation included. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing; `steps next` offers only the starts that fit and lists the running steps together in one `step wait`, with one `step cancel` each.
+- A read-only step takes the execution's lock only to start and to record an attempt, and holds `steps/<step>.lock` from its start until its outcome is recorded. A running row is changed only by the holder of that lock or, under the execution's lock, by a process that finds it free and records the attempt as interrupted. Recovery leaves a live read-only step alone by testing its lock while holding the execution's lock. Every write reloads the execution and steps after taking the lock, so `PlaceSteps` cannot overwrite a fresh outcome.
+- `settleInterrupted` checks each running read-only step's own lock; `Status` takes the execution's lock only to look for dead steps and composes the answer after releasing it. Writes wait 2 s for the execution's lock, or up to 30 s when the workflow has read-only steps and no writing step is running.
+- Cancelling one read-only step writes only `steps/<step>.cancel`; cancelling the execution writes each running step's file, retries until none runs, and only marks the execution cancelled while holding the lock. A writing step keeps the execution's lock during its whole run and answers `execution_busy` to a read-only start; a read-only start while a writing step waits to be closed is allowed. A writing start while a read-only step runs, or reopening a step that a running step depends on (or the running step itself), answers `steps_running`. `resume` prepares nothing while steps run.
+- `step wait` accepts several names and returns the first in the order given that is not running, also if it ended before the call; with one name its behavior is unchanged. `ready` leaves a writing step out while anything runs or a writing step waits to be closed, and a read-only step out only while a writing step runs; the limit does not affect it. `next` joins closings, decisions, starts that fit (with `--detach` for read-only steps) and the wait/cancel block. Workflows without `read_only` keep their previous `ready`, `next`, `wait`, error and lock answers.
+- `worktree.setup` processes of a writing step now carry their step and attempt in `HARO_ATTEMPT`, like copies, so cancelling one preparation cannot kill another. "The branch is missing" counts only writing steps.
+- Evidence: `e2e/parallel_test.go` covers overlapping reviews synchronized with files, one failing and one asking approval while a third runs, cancelling one (also during setup) while the other goes on, cancelling the execution with usage and resuming, a signal and a SIGKILL affecting only one step with its usage, writing start and reopen blocked while a read-only step runs, `max_parallel` default/1/invalid/over-limit and `next` when a place frees, six starts of one step making one attempt, several reviews ending while a list is closed, and `step wait` with several names. `e2e/cli_test.go` updates the `step wait` help line; `e2e/base_test.go` ignores `haro help` in the comparison because that line changes by design.
+- Docs updated: `README.md`, `internal/project/guide.md`, `docs/product/first-version.md`, `internal/project/template/config.yaml`, `docs/releases/v0.3.0.md` and this logbook. The state stays at version 8 (no new columns); v0.2.0 rejects `read_only` and `max_parallel`.
+- Risk: items 1 (locks and recovery), 3 (answers, `next`, `step wait` with several names) and concurrency under real processes. Checks run for this piece: `gofmt -l .`, `go vet ./...`, `GOOS=windows go vet ./...`, `go test ./internal/...`, focused e2e groups and `go test ./e2e -run 'TestParallel|ReadOnly'`; the comparison with the PR 1 build passes with `haro help` left out, as designed. The full suite and `-race` were not run because the machine is low on memory.
+
+### Measured with the real CLI on 2026-12-28
+
+Two reviews of a small shell script with `claude-haiku-5-5`, started with `--detach`, one run of each kind:
+
+| | At the same time | One after another |
+|---|---|---|
+| Time | 30 s | 62 s |
+| Peak memory of both and Haro | 1.2 GB | 0.5 GB |
+| Cost | 0.047 USD | 0.040 USD |
+
+- Both reviewers edited the same file on purpose. Neither saw the change of the other, and it was listed in `discarded_changes` and never reached the branch.
+- One of the four reviews ended with `fail` because it had found defects: the instructions of the trial did not say that finding them is a `pass`. The ones of `docs/examples/complete` do.
+- Not measured: four at once, OpenCode with several processes, and an approval while another real agent runs.
+
+### The whole process with parallel reviews, tried on 2026-12-28
+
+- `docs/examples/complete` with only two changes, the agent (DeepSeek Flash through OpenCode in every step) and the test command, on the same kind of notes tool. A script drove it and closed the steps without a review by a person.
+- Explore, specify, two tasks with their tests, verify, four reviews two at a time, correct and check: 14 attempts, 0.08 USD and 1.7 GB of peak memory with two OpenCode at once. It reached the last step in 4 minutes. The four reviews took 212 s of work in 124 s.
+- The program was tried by hand and does what was asked.
+- `check` asked for the folder of artifacts of the main worktree: it needed the specification and the example did not list it. It used to find it because all steps shared a folder. Corrected with `requires: [spec.md]`; the corrected example was not run again. An author who marks a step `read_only` has to list everything it reads.
+- With the folder refused, `check` ran again and ended with `fail`: two `notes.sh` at the same time can lose a note, a defect that a review had reported and the correction neither solved nor discarded. Haro stopped there, as the process says: there is one correction and then the user decides.
 
 ### The whole process, tried on 2026-12-27
 

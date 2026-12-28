@@ -18,7 +18,7 @@ func TestHelpOfACommand(t *testing.T) {
 		}
 		return string(out)
 	}
-	const wait = "  haro step wait <execution> <step> [--timeout SECONDS|5m]\n"
+	const wait = "  haro step wait <execution> <step>... [--timeout SECONDS|5m]\n"
 	for _, args := range [][]string{{"step", "wait", "--help"}, {"step", "wait", "x", "design", "-h"}} {
 		want(t, strings.Join(args, " "), help(args...), wait)
 	}

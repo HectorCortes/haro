@@ -18,6 +18,7 @@ import (
 
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/lock"
 	"github.com/HectorCortes/haro/internal/process"
 	"github.com/HectorCortes/haro/internal/redact"
 	"github.com/HectorCortes/haro/internal/store"
@@ -93,7 +94,13 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if blockers := s.blockers(def); len(blockers) > 0 {
 		return nil, fail("dependencies_pending", "%s depends on unfinished steps: %s", step, strings.Join(blockers, ", ")).with("steps", blockers)
 	}
-	if open := s.openStep(); open != nil && open.ID != step {
+	if def.ReadOnly {
+		return s.runReadOnlyStep(ctx, st, def, o)
+	}
+	if running := s.runningReadOnly(); len(running) > 0 {
+		return nil, fail("steps_running", "%s cannot run while other steps are running: %s", step, strings.Join(running, ", ")).with("steps", running)
+	}
+	if open := s.openWriting(); open != nil && open.ID != step {
 		return nil, fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
 	}
 	candidates, unavailable, err := s.candidates(def, o)
@@ -102,15 +109,12 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	ctx, stop := s.watchCancel(ctx)
 	defer stop()
-	if def.ReadOnly {
-		return s.runReadOnly(ctx, st, def, candidates, unavailable, o)
-	}
 	// Lets 'step cancel' know which step a preparation is for.
 	preparing := s.runDir(id, "preparing")
 	if err := os.WriteFile(preparing, []byte(step), 0o600); err != nil {
 		return nil, err
 	}
-	err = s.ensureWorktree(ctx)
+	err = s.ensureWorktree(ctx, step, st.Attempt+1)
 	var scratch string
 	if err == nil && def.Type == workflow.Agent {
 		// One attempt more, for a session that continues.
@@ -159,8 +163,46 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	return res, err
 }
 
+// runReadOnlyStep checks a read-only step, takes its own lock and starts it.
+// While it runs, the execution's lock is free so several can overlap.
+func (s *session) runReadOnlyStep(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions) (*StepResult, error) {
+	step := def.ID
+	if st.Status == running {
+		names := s.runningSteps()
+		return nil, fail("steps_running", "%s is already running: %s", step, strings.Join(names, ", ")).with("steps", names)
+	}
+	if names := s.runningWriting(); len(names) > 0 {
+		return nil, fail("steps_running", "%s cannot run while another step is running: %s", step, strings.Join(names, ", ")).with("steps", names)
+	}
+	if running := s.runningReadOnly(); len(running) >= s.cfg.MaxParallel {
+		return nil, fail("too_many_running", "%d read-only steps are already running (limit %d): %s", len(running), s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
+	}
+	candidates, unavailable, err := s.candidates(def, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.stepLockPath(step)), 0o700); err != nil {
+		return nil, err
+	}
+	l, ok, err := lock.Try(s.stepLockPath(step))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		names := s.runningSteps()
+		return nil, fail("steps_running", "%s is already running: %s", step, strings.Join(names, ", ")).with("steps", names)
+	}
+	s.stepLock = l
+	defer s.releaseStepLock()
+	_ = os.Remove(s.stepCancelPath(step))
+	ctx, stop := s.watchStepCancel(ctx, step)
+	defer stop()
+	return s.runReadOnly(ctx, st, def, candidates, unavailable, o)
+}
+
 func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions) (*StepResult, error) {
-	res := &StepResult{Step: def.ID, Unavailable: unavailable, Attempts: []AttemptView{}}
+	step := def.ID
+	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}}
 	feedback := joinFeedback(st, o.Feedback)
 	forceNew := st.Feedback != ""
 	before, candidates, err := s.resumeFromPause(ctx, st, candidates, o)
@@ -171,6 +213,7 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	if err != nil {
 		return nil, err
 	}
+	s.close() // the execution's lock is free while a read-only step works
 	abort := func(err error) (*StepResult, error) {
 		return s.failAttempt(ctx, st, started, dir, err, res)
 	}
@@ -207,10 +250,17 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 		if err != nil {
 			return nil, err
 		}
-		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(def.ID, a.Number)})
+		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
 		if !giveWay(a) {
 			break
 		}
+	}
+	if err := s.lockState(ctx); err != nil {
+		return nil, err
+	}
+	st, def, err = s.work(step)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
 		return nil, err
@@ -218,7 +268,7 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	if res, err = s.result(ctx, st, res); err != nil {
 		return nil, err
 	}
-	res.Usage, err = s.stepUsage(context.WithoutCancel(ctx), res.State, def.ID)
+	res.Usage, err = s.stepUsage(context.WithoutCancel(ctx), res.State, step)
 	return res, err
 }
 
@@ -302,6 +352,20 @@ func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Atte
 		status, reason, message = interrupted, interrupted, "interrupted while preparing "+st.ID
 	}
 	a.Status, a.Reason, a.Message, a.Output = status, reason, redact.Visible(message), redact.Visible(output)
+	// A read-only step prepares without the execution's lock; take it again
+	// and read the state before recording the failure.
+	if s.lock == nil {
+		if err := s.lockState(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+		fresh, _, err := s.step(st.ID)
+		if err != nil {
+			return nil, err
+		}
+		st = fresh
+	}
 	st.Status, st.Reason = failed, reason
 	id := s.exec.ID
 	err := s.st.Update(record, func(tx *store.Tx) {
@@ -373,10 +437,21 @@ func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (
 	return res, err
 }
 
-// watchCancel ends the context when another process asks to cancel.
+// watchCancel ends the context when another process asks to cancel. A
+// writing step reads the execution's cancel file.
 func (s *session) watchCancel(parent context.Context) (context.Context, func()) {
-	path := s.runDir(s.exec.ID, "cancel")
-	_ = os.Remove(path) // a request left by an earlier attempt
+	return s.watchCancelFile(parent, s.runDir(s.exec.ID, "cancel"), true)
+}
+
+// watchStepCancel ends a read-only step only when its own cancel file appears.
+func (s *session) watchStepCancel(parent context.Context, step string) (context.Context, func()) {
+	return s.watchCancelFile(parent, s.stepCancelPath(step), false)
+}
+
+func (s *session) watchCancelFile(parent context.Context, path string, clear bool) (context.Context, func()) {
+	if clear {
+		_ = os.Remove(path) // a request left by an earlier attempt
+	}
 	ctx, cancel := context.WithCancelCause(parent)
 	finished := make(chan struct{})
 	go func() {
@@ -510,6 +585,11 @@ func timeLimit(def *workflow.Step) time.Duration {
 func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, hasNext bool, started *store.Attempt) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
+	// A read-only step does not hold the execution's lock while it builds its
+	// context or runs the agent.
+	if def.ReadOnly && s.lock != nil {
+		s.close()
+	}
 	previous, err := s.readProduced(def)
 	if err != nil {
 		return nil, err
@@ -531,6 +611,16 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	}
 	a := started
 	if a == nil {
+		if def.ReadOnly {
+			if err := s.lockState(ctx); err != nil {
+				return nil, err
+			}
+			fresh, freshDef, err := s.step(st.ID)
+			if err != nil {
+				return nil, err
+			}
+			st, def = fresh, freshDef
+		}
 		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
 	}
 	dir := s.evidenceDir(st.ID, a.Number)
@@ -560,6 +650,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			return nil, err
 		}
 	}
+	if def.ReadOnly && started == nil {
+		s.close()
+	}
 
 	refused := s.execute(ctx, def, c, in, prompt, dir, a)
 	if def.Type == workflow.Agent {
@@ -569,6 +662,16 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
 	for i := range a.Denials {
 		a.Denials[i] = redact.Text(a.Denials[i])
+	}
+	if def.ReadOnly {
+		if err := s.lockState(ctx); err != nil {
+			return nil, err
+		}
+		fresh, _, err := s.step(st.ID)
+		if err != nil {
+			return nil, err
+		}
+		st = fresh
 	}
 	switch {
 	case a.Status == succeeded:
@@ -785,25 +888,42 @@ type WaitView struct {
 	Usage    *UsageSummary `json:"usage,omitempty"`
 }
 
-// WaitStep waits until a step stops running, or until the timeout.
-func (e *Engine) WaitStep(ctx context.Context, id, step string, timeout time.Duration) (*WaitView, error) {
+// WaitStep waits until one of the steps stops running, or until the timeout.
+// It returns the first one, in the order given, that is not running.
+func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeout time.Duration) (*WaitView, error) {
+	if len(steps) == 0 {
+		return nil, fail("invalid_argument", "step wait needs at least one step")
+	}
 	for deadline := time.Now().Add(timeout); ; {
 		state, err := e.Status(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		i := slices.IndexFunc(state.Steps, func(v StepView) bool { return v.ID == step })
-		if i < 0 {
-			return nil, fail("step_not_found", "execution %s has no step %q", id, step)
+		var chosen *StepView
+		for _, name := range steps {
+			i := slices.IndexFunc(state.Steps, func(v StepView) bool { return v.ID == name })
+			if i < 0 {
+				return nil, fail("step_not_found", "execution %s has no step %q", id, name)
+			}
+			if chosen == nil && state.Steps[i].Status != running {
+				v := state.Steps[i]
+				chosen = &v
+			}
 		}
-		if finished := state.Steps[i].Status != running; finished || time.Now().After(deadline) {
-			v := &WaitView{Step: step, Status: state.Steps[i].Status, Finished: finished, State: state}
-			attempts, err := e.StepOutput(ctx, id, step)
+		if chosen != nil || time.Now().After(deadline) {
+			if chosen == nil {
+				i := slices.IndexFunc(state.Steps, func(v StepView) bool { return v.ID == steps[0] })
+				v := state.Steps[i]
+				chosen = &v
+			}
+			finished := chosen.Status != running
+			v := &WaitView{Step: chosen.ID, Status: chosen.Status, Finished: finished, State: state}
+			attempts, err := e.StepOutput(ctx, id, chosen.ID)
 			if len(attempts) > 0 {
 				v.Attempt = &attempts[len(attempts)-1]
 			}
 			if err == nil && finished {
-				v.Usage, err = e.stepUsage(ctx, state, step)
+				v.Usage, err = e.stepUsage(ctx, state, chosen.ID)
 			}
 			return v, err
 		}
