@@ -498,3 +498,84 @@ echo EXTRA > made.txt`)
 	}
 	contains(t, "patch", p.read(p.run(id)+"/attempts/review/1/changes.patch"), "made.txt")
 }
+
+func TestReadOnlyReportReachesLaterWritingStepThroughUses(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+  - {id: fix, type: agent, depends_on: [review], agents: [{harness: claude}], instructions: steps/fix.md, uses: [review.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.write(".haro/workflows/flow/steps/fix.md", "FIX")
+	p.commit("instructions")
+	p.agent("review", `echo READONLY-REPORT > .haro/artifacts/review.md`)
+	id, wt, branch := p.start()
+	p.step("awaiting_close", id, "review")
+	p.ok("step", "complete", id, "review")
+	p.agent("fix", `test "$(cat .haro/artifacts/review.md)" = READONLY-REPORT || exit 1
+echo FIX > fix.txt`)
+	p.step("awaiting_close", id, "fix")
+	contains(t, "report in the folder", p.read(filepath.Join(wt, ".haro/artifacts/review.md")), "READONLY-REPORT")
+	contains(t, "prompt", p.prompt("fix"), "# Artifact: review.md", "READONLY-REPORT")
+	p.ok("step", "complete", id, "fix")
+	want(t, "commit", p.git("show", branch+":fix.txt"), "FIX")
+}
+
+func TestReadOnlyReopenCascadeAfterBranchAdvancedUsesNewCommit(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+  - {id: fix, type: agent, depends_on: [review], agents: [{harness: claude}], instructions: steps/fix.md, uses: [review.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.write(".haro/workflows/flow/steps/fix.md", "FIX")
+	p.commit("instructions")
+	p.agent("review", `echo FIRST > .haro/artifacts/review.md`)
+	id, wt, branch := p.start()
+	p.step("awaiting_close", id, "review")
+	p.ok("step", "complete", id, "review")
+	p.agent("fix", `echo BRANCH > newfile.txt`)
+	p.step("awaiting_close", id, "fix")
+	p.ok("step", "complete", id, "fix")
+	want(t, "branch", p.git("show", branch+":newfile.txt"), "BRANCH")
+	r := p.ok("step", "reopen", id, "review", "--feedback", "again", "--cascade")
+	want(t, "reset", get(r, "reset"), "[fix]")
+	p.agent("review", `test "$(cat newfile.txt)" = BRANCH || exit 1
+echo SECOND > .haro/artifacts/review.md`)
+	p.step("awaiting_close", id, "review")
+	contains(t, "new commit in copy", p.read(filepath.Join(readOnlyCopy(wt, id, "review"), "newfile.txt")), "BRANCH")
+	p.ok("step", "complete", id, "review")
+}
+
+func TestReadOnlyRefusedApprovalSkipRemovesCopyAndUnblocksNextStep(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+  - {id: later, type: agent, depends_on: [review], agents: [{harness: claude}], instructions: steps/later.md, uses: [review.md], produces: [later.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.write(".haro/workflows/flow/steps/later.md", "LATER")
+	p.commit("instructions")
+	ext := p.folder("ext")
+	p.agent("review", `echo draft > draft.txt
+DENY_READ="`+ext+`/note.txt"; RESULT='{"outcome":"needs_access","summary":"stopped","findings":[]}'`)
+	id, wt, branch := p.start()
+	p.step("awaiting_approval", id, "review")
+	s := p.ok("step", "skip", id, "review", "--reason", "not approved")
+	want(t, "skipped", get(s, "steps.0.status"), "skipped")
+	if isThere(readOnlyCopy(wt, id, "review")) {
+		t.Fatal("the copy must be removed after skipping")
+	}
+	contains(t, "patch kept", p.read(p.run(id)+"/attempts/review/1/changes.patch"), "draft.txt")
+	if strings.Contains(p.git("ls-tree", "-r", "--name-only", branch), "draft.txt") {
+		t.Fatal("the skipped copy changed the branch")
+	}
+	p.agent("later", `echo LATER-REPORT > .haro/artifacts/later.md`)
+	p.step("awaiting_close", id, "later")
+	contains(t, "next step prompt", p.prompt("later"), "not approved")
+	p.ok("step", "complete", id, "later")
+	contains(t, "next step artifact", strings.TrimSpace(p.read(p.run(id)+"/artifacts/later/1/later.md")), "LATER-REPORT")
+}
