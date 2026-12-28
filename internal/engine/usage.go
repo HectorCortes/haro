@@ -19,9 +19,12 @@ import (
 type UsageView struct {
 	Attempts int `json:"attempts"`
 	// Duration adds the time each attempt ran. It is not the time elapsed.
-	Duration *float64     `json:"duration_seconds,omitempty"`
-	CostUSD  *float64     `json:"cost_usd,omitempty"`
-	Tokens   agent.Tokens `json:"tokens,omitempty"`
+	Duration *float64 `json:"duration_seconds,omitempty"`
+	// CostUSD is the known total cost: reported by the CLI plus estimated.
+	CostUSD *float64 `json:"cost_usd,omitempty"`
+	// EstimatedCostUSD is the part of CostUSD that Haro estimated at list price.
+	EstimatedCostUSD *float64     `json:"estimated_cost_usd,omitempty"`
+	Tokens           agent.Tokens `json:"tokens,omitempty"`
 	// Incomplete is absent when every figure is whole.
 	Incomplete Incomplete `json:"incomplete,omitzero"`
 }
@@ -85,6 +88,7 @@ func (u *UsageView) add(v UsageView) {
 		*u.Duration = math.Round(*u.Duration*1000) / 1000
 	}
 	u.CostUSD = plus(u.CostUSD, v.CostUSD)
+	u.EstimatedCostUSD = plus(u.EstimatedCostUSD, v.EstimatedCostUSD)
 	u.Tokens = u.Tokens.Plus(v.Tokens)
 	u.Incomplete.Duration += v.Incomplete.Duration
 	u.Incomplete.Cost += v.Incomplete.Cost
@@ -117,6 +121,26 @@ func addModel(list []ModelUsage, m ModelUsage) []ModelUsage {
 	return list
 }
 
+// storedUsage returns what was recorded for an attempt. Earlier versions
+// stored 0 for a cost that was not reported, and nothing else about an
+// attempt that was stopped.
+func storedUsage(a store.Attempt) *store.Usage {
+	if a.Usage != nil {
+		return a.Usage
+	}
+	stopped := a.Status == running || a.Status == cancelled || a.Status == interrupted || a.Reason == "timeout"
+	return &store.Usage{CostReported: a.CostUSD > 0, Partial: stopped}
+}
+
+// attemptCosts returns the cost the CLI reported and the part that Haro
+// estimated at list price, for an attempt and its stored usage.
+func attemptCosts(a store.Attempt, known *store.Usage) (reported, estimated *float64) {
+	if known.CostReported {
+		reported = &a.CostUSD
+	}
+	return reported, known.EstimatedCostUSD
+}
+
 // attemptUsage returns what an attempt used, in total and by model.
 func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	v := UsageView{Attempts: 1}
@@ -134,18 +158,12 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	if a.Harness == "" { // commands use nothing else
 		return v, nil
 	}
-	known := a.Usage
-	if known == nil {
-		// Earlier versions stored 0 for a cost that was not reported, and
-		// nothing else about an attempt that was stopped.
-		stopped := a.Status == running || a.Status == cancelled || a.Status == interrupted || a.Reason == "timeout"
-		known = &store.Usage{CostReported: a.CostUSD > 0, Partial: stopped}
-	}
+	known := storedUsage(a)
 	whole := v // to share the attempt and its duration
-	if known.CostReported {
-		v.CostUSD = &a.CostUSD
-	}
-	if !known.CostReported || known.Partial {
+	reported, estimated := attemptCosts(a, known)
+	v.CostUSD = plus(reported, estimated)
+	v.EstimatedCostUSD = estimated
+	if v.CostUSD == nil || known.Partial {
 		v.Incomplete.Cost = 1
 	}
 	if known.Models == nil || known.Partial {
@@ -162,8 +180,10 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 		if m.Model == "" {
 			one.RequestedModel = a.Model
 		}
-		one.CostUSD, one.Tokens = m.CostUSD, m.Tokens
-		if m.CostUSD == nil || known.Partial {
+		one.CostUSD = plus(m.CostUSD, m.EstimatedCostUSD)
+		one.EstimatedCostUSD = m.EstimatedCostUSD
+		one.Tokens = m.Tokens
+		if one.CostUSD == nil || known.Partial {
 			one.Incomplete.Cost = 1
 		}
 		if known.Partial || slices.ContainsFunc(requiredTokens, func(kind string) bool { _, ok := m.Tokens[kind]; return !ok }) {
@@ -178,12 +198,39 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	return v, models
 }
 
-// used records what a CLI said that an attempt used.
-func used(a *store.Attempt, res agent.Result, stopped bool) {
-	a.Usage = &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || stopped, Models: res.Usage}
+// used records what a CLI said that an attempt used, and estimates its cost at
+// list price when the adapter knows the prices.
+func (s *session) used(a *store.Attempt, res agent.Result, stopped bool) {
+	u := &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || stopped, Models: res.Usage}
 	if res.CostUSD != nil {
 		a.CostUSD = *res.CostUSD
 	}
+	if pricer, ok := s.agents[a.Harness].(agent.Pricer); ok {
+		known, total := true, 0.0
+		for i := range u.Models {
+			m := &u.Models[i]
+			model := m.Model
+			if model == "" {
+				model = a.Model
+			}
+			price, ok := pricer.Price(model, s.cfg.Prices)
+			if !ok {
+				known = false
+				continue
+			}
+			cost, ok := price.Cost(m.Tokens)
+			if !ok {
+				known = false
+				continue
+			}
+			m.EstimatedCostUSD = &cost
+			total += cost
+		}
+		if known && len(u.Models) > 0 {
+			u.EstimatedCostUSD = &total
+		}
+	}
+	a.Usage = u
 }
 
 // recoverUsage reads what the CLI printed in an attempt whose end nobody
@@ -206,7 +253,7 @@ func (s *session) recoverUsage(a *store.Attempt) {
 	if len(res.Models) > 0 {
 		a.ModelsUsed = res.Models
 	}
-	used(a, res, true)
+	s.used(a, res, true)
 }
 
 // requiredTokens are the kinds without which the tokens of an attempt are

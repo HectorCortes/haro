@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -97,6 +98,79 @@ func TestScratchAndUsable(t *testing.T) {
 	usable, note = a.Scratch(agent.Invocation{Scratch: dir + "/a*"})
 	if usable || note == "" {
 		t.Errorf("wildcard scratch: usable %v, note %q", usable, note)
+	}
+}
+
+func TestPrice(t *testing.T) {
+	a := Adapter{}
+	builtin := map[string]agent.Price{
+		"gemini-helium":     {Input: 1.50, Output: 7.50, CacheRead: 0.075},
+		"gemini-4-hydrogen": {Input: 1.50, Output: 7.50, CacheRead: 0.075},
+		"gemini-4-neon":     {Input: 3.00, Output: 15.00, CacheRead: 0.15},
+		"gemini-4-carbon":   {Input: 4.00, Output: 20.00, CacheRead: 0.20},
+		"gemini-4-argon":    {Input: 4.00, Output: 20.00, CacheRead: 0.20},
+		"claude-opus-5-5":   {Input: 4.00, Output: 20.00, CacheRead: 0.20},
+		"claude-sonnet-5-5": {Input: 2.00, Output: 10.00, CacheRead: 0.10},
+		"gemini-3.8-flash":  {Input: 1.50, Output: 7.50, CacheRead: 0.15},
+		"gemini-3.7-flash":  {Input: 1.50, Output: 7.50, CacheRead: 0.15},
+		"gemini-3.6-flash":  {Input: 1.50, Output: 7.50, CacheRead: 0.15},
+	}
+	for model, want := range builtin {
+		for _, suffix := range []string{"", "-low", "-medium", "-high", "-xhigh", "-max"} {
+			got, ok := a.Price(model+suffix, nil)
+			if !ok || got != want {
+				t.Errorf("price %q: want %v, got %v (known %v)", model+suffix, want, got, ok)
+			}
+		}
+	}
+	for _, model := range []string{"gemini-3.1-pro-preview", "gemini-3.1-pro-preview-low", "gemini-pro-orchestrator", "gemini-pro-orchestrator-high", "unknown", "unknown-low", ""} {
+		if got, ok := a.Price(model, nil); ok {
+			t.Errorf("price %q: want unknown, got %v", model, got)
+		}
+	}
+	base := agent.Price{Input: 1, Output: 2, CacheRead: 3}
+	exact := agent.Price{Input: 4, Output: 5, CacheRead: 6}
+	for _, c := range []struct {
+		name, model string
+		overrides   map[string]agent.Price
+		want        agent.Price
+		known       bool
+	}{
+		{"base override", "gemini-helium-low", map[string]agent.Price{"gemini-helium": base}, base, true},
+		{"exact override wins", "gemini-helium-low", map[string]agent.Price{"gemini-helium": base, "gemini-helium-low": exact}, exact, true},
+		{"other effort uses base override", "gemini-helium-high", map[string]agent.Price{"gemini-helium": base, "gemini-helium-low": exact}, base, true},
+		{"built-in base with new exact", "gemini-helium", map[string]agent.Price{"gemini-helium-low": exact}, builtin["gemini-helium"], true},
+		{"new model base override", "my-new-model-high", map[string]agent.Price{"my-new-model": base}, base, true},
+		{"new model exact only", "my-new-model-high", map[string]agent.Price{"my-new-model-low": exact}, agent.Price{}, false},
+		{"zero price", "zero-model-low", map[string]agent.Price{"zero-model": {}}, agent.Price{}, true},
+		{"override unpriced model", "gemini-pro-orchestrator", map[string]agent.Price{"gemini-pro-orchestrator": exact}, exact, true},
+	} {
+		got, ok := a.Price(c.model, c.overrides)
+		if ok != c.known || got != c.want {
+			t.Errorf("%s: want %v known=%v, got %v known=%v", c.name, c.want, c.known, got, ok)
+		}
+	}
+}
+
+func TestPriceCost(t *testing.T) {
+	p := agent.Price{Input: 1.50, Output: 7.50, CacheRead: 0.075}
+	for _, tokens := range []agent.Tokens{
+		{},
+		{agent.InputTokens: 1, agent.OutputTokens: 2},
+		{agent.InputTokens: 1, agent.CacheReadTokens: 3},
+		{agent.OutputTokens: 2, agent.CacheReadTokens: 3},
+	} {
+		if cost, ok := p.Cost(tokens); ok {
+			t.Errorf("cost of %v: want unknown, got %v", tokens, cost)
+		}
+	}
+	cost, ok := p.Cost(agent.Tokens{agent.InputTokens: 1_000_000, agent.OutputTokens: 1_000_000, agent.CacheReadTokens: 1_000_000})
+	if !ok || math.Abs(cost-(1.50+7.50+0.075)) > 1e-12 {
+		t.Errorf("cost: want %v, got %v (known %v)", 1.50+7.50+0.075, cost, ok)
+	}
+	zero, ok := (agent.Price{}).Cost(agent.Tokens{agent.InputTokens: 0, agent.OutputTokens: 0, agent.CacheReadTokens: 0})
+	if !ok || zero != 0 {
+		t.Errorf("zero cost: want 0, got %v (known %v)", zero, ok)
 	}
 }
 

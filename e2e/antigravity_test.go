@@ -3,12 +3,24 @@
 package e2e
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+const heliumRunCost = (10*1.50 + 20*7.50 + 30*0.075) / 1_000_000
+
+func wantCost(t *testing.T, v any, path string, want float64) {
+	t.Helper()
+	got := number(t, v, path)
+	if math.Abs(got-want) > 1e-12 {
+		t.Fatalf("%s: want %g, got %g", path, want, got)
+	}
+}
 
 const agyFlow = `version: 1
 description: Antigravity flow
@@ -59,11 +71,17 @@ func TestFullFlowWithAntigravity(t *testing.T) {
 	r := p.ok("report", id)
 	want(t, "completed", get(r, "status"), "completed")
 	want(t, "model that answered", get(r, "steps.0.history.0.models_used"), "[gemini-helium-low]")
-	want(t, "no cost", get(r, "cost_usd"), "0")
+	wantCost(t, r, "cost_usd", 3*heliumRunCost)
+	wantCost(t, r, "estimated_cost_usd", 3*heliumRunCost)
 	u := p.ok("usage", id)
 	want(t, "tokens", get(u, "steps.0.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
 	want(t, "models", get(u, "steps.0.models.0.model")+" "+get(u, "steps.0.models.0.harness"), "gemini-helium-low antigravity")
-	want(t, "cost", get(u, "steps.0.cost_usd"), "")
+	wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.models.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.models.0.estimated_cost_usd", heliumRunCost)
+	wantCost(t, u, "total.cost_usd", 3*heliumRunCost)
+	wantCost(t, u, "total.estimated_cost_usd", 3*heliumRunCost)
 }
 
 func TestAntigravityWithClaudeMixed(t *testing.T) {
@@ -80,6 +98,22 @@ steps:
 	p.ok("step", "complete", id, "design")
 	p.step("awaiting_close", id, "implement")
 	want(t, "calls", p.calls(), "agy-design claude-implement")
+	u := p.ok("usage", id)
+	wantCost(t, u, "total.cost_usd", 0.5+heliumRunCost)
+	wantCost(t, u, "total.estimated_cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.1.cost_usd", 0.5)
+	want(t, "no estimate for claude step", get(u, "steps.1.estimated_cost_usd"), "")
+	want(t, "antigravity model", get(u, "models.0.harness")+" "+get(u, "models.0.model"), "antigravity gemini-helium-low")
+	wantCost(t, u, "models.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "models.0.estimated_cost_usd", heliumRunCost)
+	want(t, "claude model", get(u, "models.1.harness")+" "+get(u, "models.1.model"), "claude claude-exact-1")
+	wantCost(t, u, "models.1.cost_usd", 0.5)
+	want(t, "no claude estimate", get(u, "models.1.estimated_cost_usd"), "")
+	r := p.ok("report", id)
+	wantCost(t, r, "cost_usd", 0.5+heliumRunCost)
+	wantCost(t, r, "estimated_cost_usd", heliumRunCost)
 }
 
 func TestAntigravityReviewsRunAtTheSameTime(t *testing.T) {
@@ -176,7 +210,10 @@ func TestAntigravityCommandApproval(t *testing.T) {
 	contains(t, "continued", args, "--conversation\nag-1\n")
 	contains(t, "approved rule", args, `"command(regex:npm test -- \\*)"`)
 	contains(t, "prompt", p.prompt("design"), "```\nnpm test -- *\n```")
-	want(t, "tokens of both attempts", get(p.ok("usage", id), "steps.0.tokens"), "map[cache_read:60 cache_write:0 input:20 output:40]")
+	u := p.ok("usage", id)
+	want(t, "tokens of both attempts", get(u, "steps.0.tokens"), "map[cache_read:60 cache_write:0 input:20 output:40]")
+	wantCost(t, u, "steps.0.cost_usd", 2*heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", 2*heliumRunCost)
 }
 
 func TestAntigravityFileApproval(t *testing.T) {
@@ -279,6 +316,9 @@ steps:
 	}
 	u := p.ok("usage", id)
 	want(t, "tokens", get(u, "steps.0.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
+	wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+	contains(t, "timeout incomplete", get(u, "steps.0.incomplete"), "cost:1")
 
 	// Cancelling a step asks it to stop too.
 	p2 := newProject(t, strings.Replace(single, "%s", "60", 1))
@@ -298,6 +338,9 @@ steps:
 	want(t, "attempt", get(p2.ok("step", "output", id2, "implement"), "attempts.0.reason"), "cancelled")
 	u = p2.ok("usage", id2)
 	want(t, "cancelled tokens", get(u, "steps.0.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
+	wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+	contains(t, "cancel incomplete", get(u, "steps.0.incomplete"), "cost:1")
 
 	// Interrupting Haro records the interrupt and the usage printed by agy.
 	p3 := newProject(t, strings.Replace(single, "%s", "60", 1))
@@ -323,18 +366,157 @@ steps:
 	want(t, "interrupted", get(p3.ok("step", "output", id3, "implement"), "attempts.0.reason"), "interrupted")
 	u = p3.ok("usage", id3)
 	want(t, "interrupted tokens", get(u, "steps.0.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
+	wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+	wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+	contains(t, "interrupt incomplete", get(u, "steps.0.incomplete"), "cost:1")
 }
 
-func TestAntigravityShowsNoCost(t *testing.T) {
+func TestAntigravityShowsEstimatedCost(t *testing.T) {
 	t.Parallel()
 	p := newAgy(t)
 	p.showUsage()
 	id, _, _ := p.start()
 	v := p.step("awaiting_close", id, "design")
 	want(t, "usage step", get(v, "usage.step.id"), "design")
-	want(t, "cost absent", get(v, "usage.step.cost_usd"), "")
+	wantCost(t, v, "usage.step.cost_usd", heliumRunCost)
+	wantCost(t, v, "usage.step.estimated_cost_usd", heliumRunCost)
 	want(t, "tokens", get(v, "usage.step.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
-	want(t, "incomplete cost", get(v, "usage.step.incomplete"), "map[cost:1]")
+	want(t, "complete", get(v, "usage.step.incomplete"), "")
+	wantCost(t, v, "usage.step.models.0.cost_usd", heliumRunCost)
+	wantCost(t, v, "usage.step.models.0.estimated_cost_usd", heliumRunCost)
+	want(t, "model complete", get(v, "usage.step.models.0.incomplete"), "")
+}
+
+func TestAntigravityPriceOverrideAndFixedHistory(t *testing.T) {
+	t.Parallel()
+	const config = "version: 1\nprices:\n  gemini-helium:\n    input: %g\n    output: %g\n    cache_read: %g\n"
+	p := newAgy(t)
+	p.write(".haro/config.yaml", fmt.Sprintf(config, 2.00, 10.00, 0.10))
+	first := (10*2.00 + 20*10.00 + 30*0.10) / 1_000_000
+	second := (10*1.00 + 20*5.00 + 30*0.05) / 1_000_000
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	u := p.ok("usage", id)
+	wantCost(t, u, "steps.0.cost_usd", first)
+	wantCost(t, u, "steps.0.estimated_cost_usd", first)
+
+	p.write(".haro/config.yaml", fmt.Sprintf(config, 1.00, 5.00, 0.05))
+	p.step("awaiting_close", id, "design", "--feedback", "again")
+	u = p.ok("usage", id)
+	wantCost(t, u, "steps.0.cost_usd", first+second)
+	wantCost(t, u, "steps.0.estimated_cost_usd", first+second)
+	wantCost(t, u, "steps.0.models.0.cost_usd", first+second)
+	wantCost(t, u, "steps.0.models.0.estimated_cost_usd", first+second)
+	out := p.ok("step", "output", id, "design")
+	wantCost(t, out, "attempts.0.cost_usd", first)
+	wantCost(t, out, "attempts.0.estimated_cost_usd", first)
+	wantCost(t, out, "attempts.1.cost_usd", second)
+	wantCost(t, out, "attempts.1.estimated_cost_usd", second)
+	r := p.ok("report", id)
+	wantCost(t, r, "cost_usd", first+second)
+	wantCost(t, r, "estimated_cost_usd", first+second)
+}
+
+func TestAntigravityUnpricedModelHasNoCost(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: design, type: agent, agents: [{harness: antigravity, model: gemini-3.1-pro-preview}], instructions: steps/design.md, produces: [design.md]}
+`)
+	p.agent("design", design)
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	u := p.ok("usage", id)
+	for _, path := range []string{"steps.0.cost_usd", "steps.0.estimated_cost_usd", "total.cost_usd", "total.estimated_cost_usd", "steps.0.models.0.cost_usd", "steps.0.models.0.estimated_cost_usd"} {
+		want(t, path, get(u, path), "")
+	}
+	contains(t, "cost incomplete", get(u, "steps.0.incomplete"), "cost:1")
+	contains(t, "model cost incomplete", get(u, "steps.0.models.0.incomplete"), "cost:1")
+	r := p.ok("report", id)
+	want(t, "report omits cost", get(r, "cost_usd")+get(r, "estimated_cost_usd"), "")
+	out := p.ok("step", "output", id, "design")
+	want(t, "attempt omits cost", get(out, "attempts.0.cost_usd")+get(out, "attempts.0.estimated_cost_usd"), "")
+}
+
+func TestAntigravityModelFallback(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		model string
+		known bool
+	}{
+		"requested model": {"gemini-helium-low", true},
+		"no model at all": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, `version: 1
+steps:
+  - {id: design, type: agent, agents: [{harness: antigravity`+modelField(c.model)+`}], instructions: steps/design.md, produces: [design.md]}
+`)
+			p.agent("design", "AGY_NO_MODEL=1; "+design)
+			id, _, _ := p.start()
+			p.step("awaiting_close", id, "design")
+			u := p.ok("usage", id)
+			r := p.ok("report", id)
+			if c.known {
+				wantCost(t, u, "steps.0.cost_usd", heliumRunCost)
+				wantCost(t, u, "steps.0.estimated_cost_usd", heliumRunCost)
+				want(t, "model", get(u, "steps.0.models.0.model")+" "+get(u, "steps.0.models.0.requested_model"), " gemini-helium-low")
+				wantCost(t, r, "cost_usd", heliumRunCost)
+			} else {
+				want(t, "cost unknown", get(u, "steps.0.cost_usd")+get(u, "steps.0.estimated_cost_usd"), "")
+				contains(t, "incomplete", get(u, "steps.0.incomplete"), "cost:1")
+				want(t, "report omits cost", get(r, "cost_usd")+get(r, "estimated_cost_usd"), "")
+			}
+		})
+	}
+}
+
+func modelField(model string) string {
+	if model == "" {
+		return ""
+	}
+	return ", model: " + model
+}
+
+func TestAntigravityRecoveredUsageUsesRecoveryPrice(t *testing.T) {
+	t.Parallel()
+	const single = `version: 1
+steps:
+  - {id: design, type: agent, agents: [{harness: antigravity, model: gemini-helium-low}], instructions: steps/design.md, produces: [design.md]}
+`
+	config := func(rate float64) string {
+		return fmt.Sprintf("version: 1\nprices:\n  gemini-helium:\n    input: %g\n    output: %g\n    cache_read: %g\n", rate, rate, rate)
+	}
+	p := newProject(t, single)
+	p.write(".haro/config.yaml", config(1))
+	p.agent("design", "AGY_SLEEP=60; "+design)
+	id, _, _ := p.start()
+	cmd := p.cmd("step", "run", id, "design")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	log := p.run(id) + "/attempts/design/1/stdout.log"
+	waitFor(t, "agent start", func() bool {
+		data, err := os.ReadFile(log)
+		return err == nil && strings.Contains(string(data), "agent_response")
+	})
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	expected := (4*10.0 + 8*10.0 + 3*10.0) / 1_000_000
+	p.write(".haro/config.yaml", config(10))
+	u := p.ok("usage", id)
+	want(t, "tokens", get(u, "steps.0.tokens"), "map[cache_read:3 input:4 output:8]")
+	wantCost(t, u, "steps.0.cost_usd", expected)
+	wantCost(t, u, "steps.0.estimated_cost_usd", expected)
+	contains(t, "partial", get(u, "steps.0.incomplete"), "cost:1")
+	first := dump(u)
+	p.write(".haro/config.yaml", config(100))
+	u = p.ok("usage", id)
+	wantCost(t, u, "steps.0.cost_usd", expected)
+	want(t, "fixed after recovery", dump(u), first)
+	out := p.ok("step", "output", id, "design")
+	wantCost(t, out, "attempts.0.cost_usd", expected)
 }
 
 // The time limit of a session that continues is not a reason to start again

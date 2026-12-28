@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"database/sql"
+	"encoding/json"
 	"math"
 	"os"
 	"strconv"
@@ -83,7 +84,12 @@ USED=',"total_cost_usd":0.5,"modelUsage":{"claude-opus":{"inputTokens":1,"output
 	want(t, "never ran", get(v, "steps.3.attempts")+get(v, "steps.3.duration_seconds")+get(v, "steps.3.incomplete"), "0")
 
 	want(t, "total", get(v, "total.attempts")+" "+get(v, "total.cost_usd")+" "+get(v, "total.incomplete"), "5 1.54 "+allUnknown)
-	want(t, "same as the report", get(v, "total.cost_usd"), get(p.ok("report", id), "cost_usd"))
+	for _, path := range []string{"steps.0.estimated_cost_usd", "steps.1.estimated_cost_usd", "total.estimated_cost_usd", "steps.0.models.0.estimated_cost_usd"} {
+		want(t, "no estimate in "+path, get(v, path), "")
+	}
+	r := p.ok("report", id)
+	want(t, "same as the report", get(v, "total.cost_usd"), get(r, "cost_usd"))
+	want(t, "no estimate in report", get(r, "estimated_cost_usd"), "")
 	want(t, "total tokens", get(v, "total.tokens"), "map[cache_read:1166 cache_write:288 input:33 output:154 reasoning:0]")
 	want(t, "models", get(v, "models.0.model")+" "+get(v, "models.1.model")+" "+get(v, "models.2.requested_model")+" "+get(v, "models.3.model")+get(v, "models.4"), "claude-haiku claude-opus p/m2 claude-exact-1")
 	if sum := seconds(t, v, "steps.0.") + seconds(t, v, "steps.1.") + seconds(t, v, "steps.2."); math.Abs(sum-seconds(t, v, "total.")) > 0.01 {
@@ -114,9 +120,16 @@ func TestUsageTellsUnknownFromZero(t *testing.T) {
 		v := p.ok("usage", id)
 		for _, path := range []string{"steps.0", "steps.0.models.0", "total"} {
 			want(t, c.name+", cost of "+path, get(v, path+".cost_usd"), c.cost)
+			want(t, c.name+", estimate of "+path, get(v, path+".estimated_cost_usd"), "")
 			want(t, c.name+", tokens of "+path, get(v, path+".tokens"), c.tokens)
 			want(t, c.name+", incomplete of "+path, get(v, path+".incomplete"), c.incomplete)
 		}
+		reportCost := c.cost
+		if reportCost == "" {
+			reportCost = "0"
+		}
+		want(t, c.name+", report cost", get(p.ok("report", id), "cost_usd"), reportCost)
+		want(t, c.name+", report estimate", get(p.ok("report", id), "estimated_cost_usd"), "")
 	}
 
 	for _, c := range []struct{ harness, script, cost, tokens string }{
@@ -382,6 +395,47 @@ func TestUsageAcrossAnApproval(t *testing.T) {
 	p.agent("design", `echo D > .haro/artifacts/design.md`)
 	v := p.step("awaiting_close", id, "design")
 	want(t, "both count", get(v, "usage.step.attempts")+" "+get(v, "usage.step.cost_usd"), "2 1")
+}
+
+func TestAntigravityUsageWithoutEstimateStaysUnknown(t *testing.T) {
+	t.Parallel()
+	p := newAgy(t)
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	db, err := sql.Open("sqlite", p.dir+"/.haro/state/haro.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var raw string
+	if err := db.QueryRow("SELECT usage FROM attempts WHERE step_id='design' AND number=1").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var u map[string]any
+	if err := json.Unmarshal([]byte(raw), &u); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u["estimated_cost_usd"]; !ok {
+		t.Fatalf("no estimate to strip: %s", raw)
+	}
+	delete(u, "estimated_cost_usd")
+	for _, m := range u["models"].([]any) {
+		delete(m.(map[string]any), "estimated_cost_usd")
+	}
+	data, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE attempts SET usage=? WHERE step_id='design' AND number=1", string(data)); err != nil {
+		t.Fatal(err)
+	}
+	v := p.ok("usage", id)
+	want(t, "cost unknown", get(v, "steps.0.cost_usd")+get(v, "steps.0.estimated_cost_usd"), "")
+	contains(t, "incomplete", get(v, "steps.0.incomplete"), "cost:1")
+	want(t, "model cost unknown", get(v, "steps.0.models.0.cost_usd")+get(v, "steps.0.models.0.estimated_cost_usd"), "")
+	r := p.ok("report", id)
+	want(t, "report omits cost", get(r, "cost_usd")+get(r, "estimated_cost_usd"), "")
+	want(t, "no backfill", dump(p.ok("usage", id)), dump(v))
 }
 
 func TestSuggestedUsageSettingWorksOnceUncommented(t *testing.T) {
