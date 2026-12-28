@@ -314,6 +314,13 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, command, mode string
 			approve[i].Mode = agent.Write
 		}
 	}
+	if s.flow.Compare != nil {
+		for _, a := range approve {
+			if a.Command == "" && a.Mode == agent.Write {
+				return nil, fail("invalid_argument", "in a comparison a candidate cannot be approved to write outside its copy: approve %s to read, or continue without it", a.Path)
+			}
+		}
+	}
 	if len(s.agents[last.Harness].Usable(approve)) != len(approve) {
 		return nil, fail("invalid_argument", "%s cannot be given exactly that access: OpenCode cannot limit it to reading, and neither CLI can always tell apart names with wildcards. Approve another folder or --access write, or run the step with another agent", last.Harness)
 	}

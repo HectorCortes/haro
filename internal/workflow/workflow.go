@@ -91,6 +91,9 @@ type Step struct {
 	After []string `yaml:"-" json:"-"`
 	// Set by Repeat in a group: the steps of the items in its list.
 	Repeated []string `yaml:"-" json:"-"`
+	// Compare is set only in the stored definition of a comparison. A
+	// workflow.yaml cannot use it.
+	Compare *CompareStep `yaml:"-" json:"compare,omitempty"`
 }
 
 // Workflow is a loaded definition.
@@ -101,6 +104,36 @@ type Workflow struct {
 	// Guide is the text of instructions.md, addressed to the orchestrator.
 	Guide string `yaml:"-" json:"instructions,omitempty"`
 	Steps []Step `yaml:"steps" json:"steps"`
+	// Compare is set only in the stored definition of a comparison. A
+	// workflow.yaml cannot use it.
+	Compare *Comparison `yaml:"-" json:"compare,omitempty"`
+}
+
+// Comparison describes how a stored agent step was compared with other models.
+type Comparison struct {
+	Execution   string         `json:"execution"`
+	Step        string         `json:"step"`
+	StartCommit string         `json:"start_commit"`
+	Checks      []string       `json:"checks"`
+	NotChecked  []string       `json:"not_checked"`
+	Inputs      []CompareInput `json:"inputs,omitempty"`
+	Feedback    string         `json:"feedback,omitempty"`
+}
+
+// CompareInput is an artifact that the compared step received at its first
+// attempt.
+type CompareInput struct {
+	Name     string `json:"name"`
+	Producer string `json:"producer,omitempty"`
+	Skipped  string `json:"skipped,omitempty"`
+}
+
+// CompareStep marks a step of a comparison. A candidate has Original and no
+// Candidate; a check has Candidate and the original id of the check in Original.
+type CompareStep struct {
+	Original  string `json:"original,omitempty"`
+	Candidate string `json:"candidate,omitempty"`
+	Ref       string `json:"ref"`
 }
 
 // Step returns a step by id.

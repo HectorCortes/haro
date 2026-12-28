@@ -17,9 +17,10 @@ func TestStateOfPreviousVersionsIsKept(t *testing.T) {
 		"5": "ALTER TABLE steps DROP COLUMN item; PRAGMA user_version = 5;",
 		"6": "PRAGMA user_version = 6;",
 		"7": "PRAGMA user_version = 7;",
+		"8": "PRAGMA user_version = 8;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if name != "7" {
+			if name != "7" && name != "8" {
 				downgrade = "DROP TABLE approved_commands; " + downgrade
 			}
 			testUpgrade(t, downgrade)
