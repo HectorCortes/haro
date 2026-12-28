@@ -1,0 +1,122 @@
+version: 1
+description: For large changes. Explore, specify, implement task by task, verify, review from up to four points of view, correct once and check.
+
+# Each step lists its agents in order: when one is not available, for example
+# because a free quota ran out, the next one is used.
+steps:
+  - id: explore
+    type: agent
+    agents:
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+    instructions: steps/explore.md
+    produces: [exploration.md]
+
+  - id: specify
+    type: agent
+    depends_on: [explore]
+    agents:
+      - {harness: claude, model: claude-opus-5-6, effort: medium}
+      - {harness: opencode, model: deepseek/deepseek-flash}
+    instructions: steps/specify.md
+    requires: [exploration.md]
+    produces: [spec.md, tasks.json]
+
+  - id: task
+    depends_on: [specify]
+    for_each: tasks.json
+    steps:
+      - id: implement
+        type: agent
+        agents:
+          - {harness: opencode, model: deepseek/deepseek-flash}
+          - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+        instructions: steps/implement.md
+        requires: [spec.md]
+
+      - id: test
+        type: command
+        depends_on: [implement]
+        run: go build ./... && go vet ./... && bash scripts/verify-distribution.sh && go test ./...
+
+  # The next steps, except fix, only read, each in its own copy.
+  - id: verify
+    type: agent
+    read_only: true
+    depends_on: [task]
+    agents:
+      # A different model from the one that implements, and free.
+      - {harness: opencode, model: opencode/muse-ember-1.1-free}
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+    instructions: steps/verify.md
+    requires: [spec.md]
+    produces: [verification.md]
+
+  - id: risk
+    type: agent
+    read_only: true
+    depends_on: [verify]
+    agents:
+      - {harness: antigravity, model: gemini-helium-low}
+      - {harness: opencode, model: deepseek/deepseek-flash}
+    instructions: steps/risk.md
+    requires: [spec.md]
+    produces: [risk.md]
+
+  - id: reliability
+    type: agent
+    read_only: true
+    depends_on: [verify]
+    agents:
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+    instructions: steps/reliability.md
+    requires: [spec.md]
+    produces: [reliability.md]
+
+  - id: resilience
+    type: agent
+    read_only: true
+    depends_on: [verify]
+    agents:
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+    instructions: steps/resilience.md
+    requires: [spec.md]
+    produces: [resilience.md]
+
+  - id: readability
+    type: agent
+    read_only: true
+    depends_on: [verify]
+    agents:
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-haiku-5-5}
+    instructions: steps/readability.md
+    requires: [spec.md]
+    produces: [readability.md]
+
+  - id: fix
+    type: agent
+    depends_on: [risk, reliability, resilience, readability]
+    agents:
+      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+    instructions: steps/fix.md
+    requires: [spec.md]
+    uses: [risk.md, reliability.md, resilience.md, readability.md]
+    produces: [correction.md]
+
+  - id: check
+    type: agent
+    read_only: true
+    depends_on: [fix]
+    agents:
+      - {harness: opencode, model: opencode/muse-ember-1.1-free}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+      - {harness: opencode, model: deepseek/deepseek-flash}
+    instructions: steps/check.md
+    requires: [spec.md, correction.md]
+    uses: [risk.md, reliability.md, resilience.md, readability.md]
+    produces: [check.md]

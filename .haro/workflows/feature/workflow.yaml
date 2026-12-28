@@ -1,11 +1,11 @@
 version: 1
-description: Design, implement, verify and review a change.
+description: For small changes. Design, implement, verify and review a change.
 
 steps:
   - id: design
     type: agent
     agents:
-      - {harness: claude, model: claude-opus-5-6, effort: high}
+      - {harness: claude, model: claude-opus-5-6, effort: medium}
       - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/design.md
     produces: [design.md]
@@ -14,7 +14,7 @@ steps:
     type: agent
     depends_on: [design]
     agents:
-      - {harness: claude, model: claude-opus-5-6, effort: high}
+      - {harness: claude, model: claude-opus-5-6, effort: medium}
       - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/implement.md
     requires: [design.md]
@@ -35,7 +35,7 @@ steps:
       # its quota runs out after a few steps: then the next one is used.
       - {harness: opencode, model: opencode/muse-ember-1.1-free}
       - {harness: opencode, model: deepseek/deepseek-flash}
-      - {harness: claude, model: claude-sonnet-5-6, effort: high}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]
@@ -49,7 +49,7 @@ steps:
       # the next one is used.
       - {harness: antigravity, model: gemini-helium-low}
       - {harness: opencode, model: deepseek/deepseek-flash}
-      - {harness: claude, model: claude-sonnet-5-6, effort: high}
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/review.md
     requires: [design.md]
     produces: [review.md]
