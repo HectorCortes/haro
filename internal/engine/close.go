@@ -45,11 +45,22 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
 	}
-	if !exists(s.wt.Dir) {
-		return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
-	}
-	if strays := s.strays(ctx); len(strays) > 0 && !acceptChanges {
-		return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml and close the step again; if they are, repeat with --accept-changes", step, brief(strays)).with("files", strays)
+	if def.ReadOnly {
+		repo, err := s.stepRepo(step)
+		if err != nil {
+			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
+		}
+		s.stepWT = repo
+		if !exists(repo.Dir) {
+			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
+		}
+	} else {
+		if !exists(s.wt.Dir) {
+			return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
+		}
+		if strays := s.strays(ctx); len(strays) > 0 && !acceptChanges {
+			return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml and close the step again; if they are, repeat with --accept-changes", step, brief(strays)).with("files", strays)
+		}
 	}
 	res := &StepResult{Step: step, Attempts: []AttemptView{}}
 	if err := s.closeStep(ctx, st, def, message, res); err != nil {
@@ -62,6 +73,9 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 // the step as completed, with the steps that its lists ask for. If it is cut
 // short, closing again continues safely.
 func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
+	if def.ReadOnly {
+		return s.closeCopy(ctx, st, def, res)
+	}
 	if _, err := s.checkBranch(ctx); err != nil {
 		return err
 	}
@@ -120,6 +134,39 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	return s.read(context.WithoutCancel(ctx))
 }
 
+func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.Step, res *StepResult) error {
+	artifacts, lists, err := s.keepArtifacts(st, def)
+	if err != nil {
+		return err
+	}
+	repo, err := s.stepRepo(st.ID)
+	if err != nil {
+		return err
+	}
+	discarded, keep := s.saveCopyChanges(ctx, st.ID, st.Attempt, repo)
+	s.rememberCopy(st.ID, discarded, keep)
+	st.Status, st.Reason, st.Commit = completed, "", ""
+	res.Artifacts, res.DiscardedChanges = artifacts, discarded
+	var steps []store.Step
+	steps, res.Items = s.relist(lists)
+	id := s.exec.ID
+	err = s.st.Update(ctx, func(tx *store.Tx) {
+		for _, a := range artifacts {
+			tx.SaveArtifact(id, st.ID, st.Attempt, a)
+		}
+		tx.SaveStep(id, st)
+		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "discarded_changes": discarded})
+		if len(lists) > 0 {
+			tx.PlaceSteps(id, steps)
+			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
+		}
+	})
+	if err != nil || len(lists) == 0 {
+		return err
+	}
+	return s.read(context.WithoutCancel(ctx))
+}
+
 // notInBranch lists files present in the worktree that git or the project
 // configuration ignore, so nobody assumes they were kept.
 func (s *session) notInBranch(ctx context.Context) []string {
@@ -162,7 +209,7 @@ func (s *session) undeclaredArtifacts() []string {
 
 // readProduced returns the files of an earlier attempt that a step produces.
 func (s *session) readProduced(def *workflow.Step) (map[string][]byte, error) {
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +230,7 @@ func (s *session) readProduced(def *workflow.Step) (map[string][]byte, error) {
 // clearProduced moves files that an attempt left in the artifacts folder out
 // of the worktree, so that an old result cannot pass for a new one.
 func (s *session) clearProduced(names []string, to string) error {
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return err
 	}
@@ -206,7 +253,7 @@ func (s *session) clearProduced(names []string, to string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if err := move(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), target); err != nil {
+		if err := move(filepath.Join(s.active().Dir, filepath.FromSlash(path.Join(artifactsDir, name))), target); err != nil {
 			return err
 		}
 	}
@@ -233,7 +280,7 @@ func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Art
 	if len(def.Produces) == 0 {
 		return nil, nil, nil
 	}
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -270,7 +317,7 @@ func (s *session) keepArtifacts(st *store.Step, def *workflow.Step) ([]store.Art
 	}
 	for name := range lists {
 		// Reading it through root proved that its folder is inside the worktree.
-		if err := writeOnce(filepath.Join(s.wt.Dir, filepath.FromSlash(path.Join(artifactsDir, name))), string(contents[name])); err != nil {
+		if err := writeOnce(filepath.Join(s.active().Dir, filepath.FromSlash(path.Join(artifactsDir, name))), string(contents[name])); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -353,7 +400,7 @@ func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, erro
 // restoreArtifacts puts the artifacts that a step works with in the worktree
 // exactly as they were closed, whatever later steps did to them.
 func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) error {
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return err
 	}
@@ -447,6 +494,7 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 func (s *session) finish(ctx context.Context) (*StatusView, error) {
 	ctx = context.WithoutCancel(ctx)
 	warnings := s.cleanScratch(ctx)
+	warnings = append(warnings, s.cleanCopies(ctx)...)
 	var warning string
 	if s.status() == completed && exists(s.wt.Dir) {
 		reason, err := s.unsaved(ctx)

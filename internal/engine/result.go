@@ -29,7 +29,7 @@ const resultText = `
 // collectResult takes the result an agent wrote out of the worktree, so that
 // it can only count for this attempt. The original is kept in evidence.
 func (s *session) collectResult(evidence string) (*store.Result, error) {
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return nil, err
 	}

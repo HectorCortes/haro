@@ -17,11 +17,11 @@ const maxUncommitted = 200
 // returns how to use it, or "" when nothing has changed. Agents can therefore
 // review the work with any CLI and without permission to run git.
 func (s *session) changesSoFar(ctx context.Context) (string, error) {
-	diff, err := s.wt.Patch(ctx, s.exec.BaseCommit, s.exec.HeadCommit)
+	diff, err := s.active().Patch(ctx, s.exec.BaseCommit, s.exec.HeadCommit)
 	if err != nil {
 		return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 	}
-	pending, err := s.wt.Changes(ctx, s.uncommitted())
+	pending, err := s.active().Changes(ctx, s.uncommitted())
 	if err != nil {
 		return "", err
 	}
@@ -30,7 +30,7 @@ func (s *session) changesSoFar(ctx context.Context) (string, error) {
 	}
 	var parts []string
 	if diff != "" {
-		file := filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir), workflow.ChangesFile)
+		file := filepath.Join(s.active().Dir, filepath.FromSlash(artifactsDir), workflow.ChangesFile)
 		parts = append(parts, fmt.Sprintf("The diff of everything earlier steps changed is in %s. Read that file instead of running git.", file))
 	}
 	if len(pending) > 0 {
@@ -45,7 +45,7 @@ func (s *session) changesSoFar(ctx context.Context) (string, error) {
 
 // writeChanges replaces the file with the diff, or removes it if diff is empty.
 func (s *session) writeChanges(diff string) error {
-	root, err := os.OpenRoot(s.wt.Dir)
+	root, err := os.OpenRoot(s.active().Dir)
 	if err != nil {
 		return err
 	}

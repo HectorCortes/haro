@@ -1,4 +1,5 @@
 - Show the user `spec.md` and `tasks.json`, and complete `specify` only after they approve them.
 - Run only the reviews that the change needs, and skip the others with the reason: `risk` for data, credentials or permissions; `resilience` for errors, retries or concurrency; `readability` for interfaces and documentation; `reliability` for logic.
 - If no review found a defect, skip `fix` and `check`.
+- `verify`, the four reviews and `check` work in `read_only` copies of the last closed commit: they cannot change the branch, and their changes are discarded; only their reports leave. `check` sees the correction because `fix` commits it first.
 - There is one correction. If `check` still finds something, tell the user instead of repeating it.

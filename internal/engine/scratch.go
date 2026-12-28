@@ -196,5 +196,5 @@ func (s *session) cleanScratch(ctx context.Context) (warnings []string) {
 // ownPlace reports whether a path without links is where the agent works
 // freely: its worktree or its scratch folder.
 func (s *session) ownPlace(path, scratch string) bool {
-	return within(path, agent.Real(s.wt.Dir)) || scratch != "" && within(path, agent.Real(scratch))
+	return within(path, agent.Real(s.active().Dir)) || scratch != "" && within(path, agent.Real(scratch))
 }

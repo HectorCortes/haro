@@ -56,15 +56,16 @@ type AttemptView struct {
 
 // StepResult is the outcome of running or closing a step.
 type StepResult struct {
-	Step           string           `json:"step"`
-	Status         string           `json:"status"`
-	Reason         string           `json:"reason,omitempty"`
-	Attempts       []AttemptView    `json:"attempts"`
-	Unavailable    []string         `json:"unavailable_harnesses,omitempty"`
-	CarriedChanges []string         `json:"carried_changes,omitempty"`
-	Artifacts      []store.Artifact `json:"artifacts,omitempty"`
-	Commit         string           `json:"commit,omitempty"`
-	NotInBranch    []string         `json:"not_in_branch,omitempty"`
+	Step             string           `json:"step"`
+	Status           string           `json:"status"`
+	Reason           string           `json:"reason,omitempty"`
+	Attempts         []AttemptView    `json:"attempts"`
+	Unavailable      []string         `json:"unavailable_harnesses,omitempty"`
+	CarriedChanges   []string         `json:"carried_changes,omitempty"`
+	Artifacts        []store.Artifact `json:"artifacts,omitempty"`
+	Commit           string           `json:"commit,omitempty"`
+	DiscardedChanges []string         `json:"discarded_changes,omitempty"`
+	NotInBranch      []string         `json:"not_in_branch,omitempty"`
 	// Items says what changed in the items of the lists that the step makes.
 	Items ItemChanges   `json:"items,omitzero"`
 	State *StatusView   `json:"execution"`
@@ -101,6 +102,9 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	ctx, stop := s.watchCancel(ctx)
 	defer stop()
+	if def.ReadOnly {
+		return s.runReadOnly(ctx, st, def, candidates, unavailable, o)
+	}
 	// Lets 'step cancel' know which step a preparation is for.
 	preparing := s.runDir(id, "preparing")
 	if err := os.WriteFile(preparing, []byte(step), 0o600); err != nil {
@@ -128,25 +132,15 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}, CarriedChanges: carried}
 
 	feedback := joinFeedback(st, o.Feedback)
-	before, err := s.paused(ctx, st)
+	before, candidates, err := s.resumeFromPause(ctx, st, candidates, o)
 	if err != nil {
 		return nil, err
-	}
-	if before != nil {
-		same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
-		chosen := o.Harness != "" || o.Model != "" || o.Effort != ""
-		if !chosen && slices.Contains(candidates, same) || chosen && candidates[0] == same {
-			// If its session cannot continue, the agents start again.
-			candidates = append([]workflow.Candidate{same}, candidates...)
-		} else {
-			before = nil
-		}
 	}
 	for i, c := range candidates {
 		if i > 0 {
 			before = nil
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -155,27 +149,171 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 			break
 		}
 	}
-	if def.Type == workflow.Command && st.Status == awaitingClose {
-		// A command that succeeded closes itself.
-		if err := s.closeStep(ctx, st, def, "", res); err != nil {
-			var known *Error
-			if !errors.As(err, &known) {
-				return nil, err
-			}
-			st.Status, st.Reason = failed, known.Code+": "+known.Message
-			if err := s.st.Update(ctx, func(tx *store.Tx) {
-				tx.SaveStep(id, st)
-				tx.Event(id, step, "step_failed", map[string]any{"reason": st.Reason})
-			}); err != nil {
-				return nil, err
-			}
-		}
+	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
+		return nil, err
 	}
 	if res, err = s.result(ctx, st, res); err != nil {
 		return nil, err
 	}
 	res.Usage, err = s.stepUsage(context.WithoutCancel(ctx), res.State, step)
 	return res, err
+}
+
+func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions) (*StepResult, error) {
+	res := &StepResult{Step: def.ID, Unavailable: unavailable, Attempts: []AttemptView{}}
+	feedback := joinFeedback(st, o.Feedback)
+	forceNew := st.Feedback != ""
+	before, candidates, err := s.resumeFromPause(ctx, st, candidates, o)
+	if err != nil {
+		return nil, err
+	}
+	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback)
+	if err != nil {
+		return nil, err
+	}
+	abort := func(err error) (*StepResult, error) {
+		return s.failAttempt(ctx, st, started, dir, err, res)
+	}
+	if err := s.ensureCopy(ctx, st, def, forceNew, before != nil); err != nil {
+		return abort(err)
+	}
+	if before != nil && !s.reusedCopy {
+		before = nil
+	}
+	var scratch string
+	if def.Type == workflow.Agent {
+		if scratch, err = s.prepareScratch(ctx, def.ID, time.Duration(len(candidates)+1)*timeLimit(def)); err != nil {
+			return abort(s.stopped(ctx, fail("scratch_failed", "preparing the scratch folder of %s: %v", def.ID, err)))
+		}
+	}
+	if err := s.restoreArtifacts(ctx, def); err != nil {
+		return abort(err)
+	}
+	if s.freshCopy {
+		if err := s.restorePreviousProduced(ctx, st, def); err != nil {
+			return abort(err)
+		}
+	}
+	for i, c := range candidates {
+		if i > 0 {
+			before = nil
+			s.freshCopy = false
+		}
+		var pre *store.Attempt
+		if i == 0 {
+			pre, started = started, nil
+		}
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1, pre)
+		if err != nil {
+			return nil, err
+		}
+		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(def.ID, a.Number)})
+		if !giveWay(a) {
+			break
+		}
+	}
+	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
+		return nil, err
+	}
+	if res, err = s.result(ctx, st, res); err != nil {
+		return nil, err
+	}
+	res.Usage, err = s.stepUsage(context.WithoutCancel(ctx), res.State, def.ID)
+	return res, err
+}
+
+// resumeFromPause picks the agent session that can continue after an approval
+// and puts its candidate first.
+func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidates []workflow.Candidate, o RunOptions) (*store.Attempt, []workflow.Candidate, error) {
+	before, err := s.paused(ctx, st)
+	if err != nil || before == nil {
+		return before, candidates, err
+	}
+	same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
+	chosen := o.Harness != "" || o.Model != "" || o.Effort != ""
+	if !chosen && slices.Contains(candidates, same) || chosen && candidates[0] == same {
+		// If its session cannot continue, the agents start again.
+		return before, append([]workflow.Candidate{same}, candidates...), nil
+	}
+	return nil, candidates, nil
+}
+
+// closeCommandStep closes a command that succeeded. If closing fails, the step
+// stays failed with the reason instead of returning an error.
+func (s *session) closeCommandStep(ctx context.Context, st *store.Step, def *workflow.Step, res *StepResult) error {
+	if def.Type != workflow.Command || st.Status != awaitingClose {
+		return nil
+	}
+	if err := s.closeStep(ctx, st, def, "", res); err != nil {
+		var known *Error
+		if !errors.As(err, &known) {
+			return err
+		}
+		st.Status, st.Reason = failed, known.Code+": "+known.Message
+		id := s.exec.ID
+		if err := s.st.Update(ctx, func(tx *store.Tx) {
+			tx.SaveStep(id, st)
+			tx.Event(id, st.ID, "step_failed", map[string]any{"reason": st.Reason})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// beginAttempt records an attempt before a read-only step prepares its copy,
+// so a preparation that fails leaves an attempt with no cost.
+func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.Candidate, feedback string) (*store.Attempt, string, error) {
+	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+	dir := s.evidenceDir(st.ID, a.Number)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", err
+	}
+	id := s.exec.ID
+	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
+	if err := s.st.Update(ctx, func(tx *store.Tx) {
+		tx.SaveStep(id, st)
+		tx.CreateAttempt(id, a)
+		tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
+	}); err != nil {
+		return nil, "", err
+	}
+	return a, dir, nil
+}
+
+func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Attempt, dir string, cause error, res *StepResult) (*StepResult, error) {
+	record := context.WithoutCancel(ctx)
+	status, reason, message, output := failed, "setup_failed", cause.Error(), ""
+	var known *Error
+	if errors.As(cause, &known) {
+		reason, message = known.Code, known.Message
+		if text, ok := known.Details["output"].(string); ok {
+			output = text
+		}
+	}
+	causeCtx := context.Cause(ctx)
+	switch {
+	case reason == "cancelled" || errors.Is(causeCtx, errCancelled):
+		status, reason = cancelled, "cancelled"
+		if message == "" {
+			message = "cancelled while preparing " + st.ID
+		}
+	case causeCtx != nil:
+		status, reason, message = interrupted, interrupted, "interrupted while preparing "+st.ID
+	}
+	a.Status, a.Reason, a.Message, a.Output = status, reason, redact.Visible(message), redact.Visible(output)
+	st.Status, st.Reason = failed, reason
+	id := s.exec.ID
+	err := s.st.Update(record, func(tx *store.Tx) {
+		tx.FinishAttempt(id, a)
+		tx.SaveStep(id, st)
+		tx.Event(id, st.ID, "attempt_"+a.Status, map[string]any{"attempt": a.Number, "reason": a.Reason})
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.Attempts = append(res.Attempts, AttemptView{*a, dir})
+	return s.result(record, st, res)
 }
 
 // carriedChanges returns the uncommitted changes that step did not make, which
@@ -188,6 +326,9 @@ func (s *session) carriedChanges(ctx context.Context, step string, accept bool) 
 	}
 	var last store.Attempt
 	for _, st := range s.steps {
+		if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+			continue
+		}
 		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
 		if err != nil {
 			return nil, err
@@ -330,7 +471,7 @@ func (s *session) invocation(c workflow.Candidate, access []agent.Access, scratc
 		}
 	}
 	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self, AnyCommand: s.cfg.Commands.Allow != "", Forbid: s.cfg.Commands.Forbid,
-		Worktree: s.wt.Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env}
+		Worktree: s.active().Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env}
 	if usable, _ := s.agents[c.Harness].Scratch(in); !usable {
 		in.Scratch = ""
 	}
@@ -366,7 +507,7 @@ func timeLimit(def *workflow.Step) time.Duration {
 
 // attempt runs a step once and records the outcome. It continues the session
 // of before, an attempt that stopped to ask for access, if there is one.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, hasNext bool) (*store.Attempt, error) {
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, hasNext bool, started *store.Attempt) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	previous, err := s.readProduced(def)
@@ -388,7 +529,10 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			return nil, err
 		}
 	}
-	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+	a := started
+	if a == nil {
+		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+	}
 	dir := s.evidenceDir(st.ID, a.Number)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -406,13 +550,15 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		return nil, err
 	}
 	id := s.exec.ID
-	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
-	if err := s.st.Update(ctx, func(tx *store.Tx) {
-		tx.SaveStep(id, st)
-		tx.CreateAttempt(id, a)
-		tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
-	}); err != nil {
-		return nil, err
+	if started == nil {
+		st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
+		if err := s.st.Update(ctx, func(tx *store.Tx) {
+			tx.SaveStep(id, st)
+			tx.CreateAttempt(id, a)
+			tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	refused := s.execute(ctx, def, c, in, prompt, dir, a)
@@ -511,7 +657,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	}
 	// Some CLIs trust PWD over the directory they run in; an inherited value
 	// would send their work to the user's checkout.
-	cmd.Dir, cmd.Env = s.wt.Dir, append(env, "PWD="+s.wt.Dir)
+	workDir := s.active().Dir
+	cmd.Dir, cmd.Env = workDir, append(env, "PWD="+workDir)
 	_, ask := s.agents[c.Harness].(agent.Stopper)
 	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number), ask)
 
@@ -577,7 +724,8 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 	defer cancel()
 	var out, diagnostics bytes.Buffer
 	cmd := exec.Command(s.binary(harness), args...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.wt.Dir, append(env, "PWD="+s.wt.Dir), &out, &diagnostics
+	dir := s.active().Dir
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, append(env, "PWD="+dir), &out, &diagnostics
 	err := process.Run(ctx, cmd, tag, false)
 	if err != nil {
 		err = errors.New(strings.TrimSpace(err.Error() + " " + lastLine(diagnostics.String())))
