@@ -176,6 +176,7 @@ func TestAntigravityCommandApproval(t *testing.T) {
 	contains(t, "continued", args, "--conversation\nag-1\n")
 	contains(t, "approved rule", args, `"command(regex:npm test -- \\*)"`)
 	contains(t, "prompt", p.prompt("design"), "```\nnpm test -- *\n```")
+	want(t, "tokens of both attempts", get(p.ok("usage", id), "steps.0.tokens"), "map[cache_read:60 cache_write:0 input:20 output:40]")
 }
 
 func TestAntigravityFileApproval(t *testing.T) {

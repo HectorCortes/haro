@@ -102,7 +102,12 @@ func TestSamples(t *testing.T) {
 		"resume": {
 			"resume.jsonl", true, "", "Ran `touch made.txt`", "", false,
 			"", "", "", "", "gemini-helium-low",
-			"map[cache_read:9720 cache_write:0 input:25326 output:169]", false,
+			"map[cache_read:9720 cache_write:0 input:13925 output:106]", false,
+		},
+		"continued after an approval": {
+			"ask2.jsonl", false, "", "", "run_command(git push origin main)", false,
+			"git push origin main", "git push origin main", "", "", "gemini-helium-low",
+			"map[cache_read:9471 cache_write:0 input:2414 output:72]", false,
 		},
 		"rules": {
 			"rx.jsonl", true, "", "The refused commands were:", "", true,
