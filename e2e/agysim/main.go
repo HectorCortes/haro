@@ -65,7 +65,8 @@ func main() {
 			model = strings.TrimPrefix(arg, "--model=")
 		}
 	}
-	if conv == "" {
+	continued := conv != ""
+	if !continued {
 		conv = "ag-1"
 	}
 	if model == "" {
@@ -86,7 +87,19 @@ func main() {
 		_ = json.Unmarshal([]byte(raw), &total)
 	}
 	perResponse := usage{Input: 4, Output: 8, Thinking: 2, CacheRead: 3, Total: 12}
-	stepUpdate(conv, 0, map[string]any{"state": "DONE", "step_type": "user_input"})
+	index := 0
+	if continued {
+		// As the real CLI: the steps go on from the previous ones, and the result
+		// has the usage of the whole session.
+		index = 5
+		perResponse = usage{Input: total.Input / 2, Output: total.Output / 2, Thinking: total.Thinking / 2, CacheRead: total.CacheRead / 2, Total: total.Total / 2}
+		total.Input *= 2
+		total.Output *= 2
+		total.Thinking *= 2
+		total.CacheRead *= 2
+		total.Total *= 2
+	}
+	stepUpdate(conv, index, map[string]any{"state": "DONE", "step_type": "user_input"})
 	if fail := os.Getenv("AGY_FAIL"); fail != "" {
 		emit(map[string]any{"event": "result", "result": map[string]any{
 			"conversation_id": conv, "status": "ERROR", "response": "", "error": fail,
@@ -94,8 +107,8 @@ func main() {
 		}})
 		os.Exit(1)
 	}
-	stepUpdate(conv, 1, map[string]any{"state": "DONE", "step_type": "agent_response", "usage": perResponse})
-	index := 1
+	index++
+	stepUpdate(conv, index, map[string]any{"state": "DONE", "step_type": "agent_response", "usage": perResponse})
 	if v := os.Getenv("AGY_SLEEP"); v != "" {
 		seconds, err := strconv.ParseFloat(v, 64)
 		if err != nil || seconds <= 0 {

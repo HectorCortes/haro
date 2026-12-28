@@ -167,6 +167,7 @@ type parser struct {
 	responses      map[int]agent.Usage
 	activeResponse map[int]bool
 	usageFromSteps bool
+	continued      bool // the session had steps before this run
 }
 
 type stepUpdate struct {
@@ -226,6 +227,8 @@ func (p *parser) update(s stepUpdate) {
 		p.res.SessionID = s.ConversationID
 	}
 	switch s.StepType {
+	case "user_input":
+		p.continued = p.continued || s.StepIndex > 0
 	case "agent_response":
 		p.text.WriteString(s.TextDelta)
 		if len(s.Usage) > 0 {
@@ -357,9 +360,15 @@ func (p *parser) Result() agent.Result {
 		}
 		var raw usageCounts
 		if len(r.Usage) > 0 && json.Unmarshal(r.Usage, &raw) == nil {
-			if tokens := raw.resultTokens(); tokens != nil {
+			tokens := raw.resultTokens()
+			if p.continued {
+				// The result has the usage of the whole session and the previous
+				// attempts already count theirs: only the steps are of this run.
+				tokens = p.stepTokens(tokens)
+			}
+			if tokens != nil {
 				res.Usage = []agent.Usage{{Model: p.model, Tokens: tokens}}
-				res.UsagePartial = false
+				res.UsagePartial = p.continued && len(p.activeResponse) > 0
 			}
 		}
 		if res.Usage == nil && p.usageFromSteps {
@@ -447,14 +456,24 @@ func (p *parser) hasAskDenial() bool {
 }
 
 func (p *parser) stepUsage() []agent.Usage {
-	tokens := agent.Tokens(nil)
-	for _, u := range p.responses {
-		tokens = tokens.Plus(u.Tokens)
-	}
+	tokens := p.stepTokens(nil)
 	if tokens == nil {
 		return nil
 	}
 	return []agent.Usage{{Model: p.model, Tokens: tokens}}
+}
+
+// stepTokens adds what each response of this run used. Only the result, if it is
+// given, can say that nothing was written to the cache.
+func (p *parser) stepTokens(result agent.Tokens) agent.Tokens {
+	tokens := agent.Tokens(nil)
+	for _, u := range p.responses {
+		tokens = tokens.Plus(u.Tokens)
+	}
+	if written, ok := result[agent.CacheWriteTokens]; ok && tokens != nil {
+		tokens[agent.CacheWriteTokens] = written
+	}
+	return tokens
 }
 
 func (p *parser) noResultUsage() bool {
