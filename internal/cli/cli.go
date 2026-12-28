@@ -54,6 +54,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro resume <execution>
   haro report <execution>
   haro usage <execution>                       cost, tokens and time, per step and per model
+  haro stats [--workflow <name>]               model reliability, work and cost per step
   haro version
 `
 
@@ -220,7 +221,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 }
 
 func (a *App) commands(all []string) []command {
-	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved string
+	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow string
 	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
@@ -340,6 +341,11 @@ func (a *App) commands(all []string) []command {
 		}},
 		{name: "usage", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.Usage(ctx, p[0])
+		}},
+		{name: "stats", flags: func(fs *flag.FlagSet) {
+			fs.StringVar(&statsWorkflow, "workflow", "", "")
+		}, reads: true, run: func(ctx context.Context, e *engine.Engine, _ []string) (any, error) {
+			return e.Stats(ctx, statsWorkflow)
 		}},
 	}
 }
