@@ -335,3 +335,89 @@ func TestSegments(t *testing.T) {
 		}
 	}
 }
+
+func TestForbidEverythingWithApprovedCommand(t *testing.T) {
+	in := agent.Invocation{
+		Worktree: "/w", AnyCommand: true, Git: []string{agent.GitAll},
+		Forbid:   []string{"*"},
+		Commands: []agent.Access{{Command: "echo ok", Mode: agent.Run, Parts: []string{"echo ok"}}},
+	}
+	settings, perms := settingsFor(t, in)
+	if got := commandDecision(t, settings, "echo ok"); got != "allow" {
+		t.Errorf("approved command asks: %s ask=%v", got, perms.Ask)
+	}
+	for _, command := range []string{"echo other", "echo ok extra", "npm test", "git push"} {
+		if got := commandDecision(t, settings, command); got != "ask" {
+			t.Errorf("%q: want ask, got %s", command, got)
+		}
+	}
+}
+
+func TestForbidWildcardAnywhereMatchesSameCommands(t *testing.T) {
+	cases := []struct {
+		pattern string
+		words   []string
+	}{
+		{"*publish", []string{"a", "b", "x", "publish", "git"}},
+		{"git *push", []string{"git", "push", "a", "b", "x"}},
+		{"kubectl * prod", []string{"kubectl", "prod", "a", "b", "x"}},
+		{"a*b c", []string{"a", "b", "c", "x", "ab", "axb"}},
+		{"*x*", []string{"a", "x", "b", "axb", "git", "push"}},
+		{"rm -rf *", []string{"rm", "-rf", "a", "b", "x"}},
+		{"gh pr merge *", []string{"gh", "pr", "merge", "a", "b"}},
+	}
+	for _, c := range cases {
+		t.Run(c.pattern, func(t *testing.T) {
+			in := agent.Invocation{Worktree: "/w", AnyCommand: true, Git: []string{agent.GitAll}, Forbid: []string{c.pattern}}
+			settings, perms := settingsFor(t, in)
+			if len(perms.Ask) > 40 {
+				t.Errorf("too many ask rules: %d", len(perms.Ask))
+			}
+			var commands []string
+			var add func(prefix []string, depth int)
+			add = func(prefix []string, depth int) {
+				if len(prefix) > 0 {
+					commands = append(commands, strings.Join(prefix, " "))
+				}
+				if depth == 5 {
+					return
+				}
+				for _, w := range c.words {
+					add(append(prefix, w), depth+1)
+				}
+			}
+			add(nil, 0)
+			for _, command := range commands {
+				if !matchForbid(c.pattern, command) {
+					continue
+				}
+				if got := commandDecision(t, settings, command); got != "ask" {
+					t.Fatalf("%q matches %q but rule says %s (ask=%v)", command, c.pattern, got, perms.Ask)
+				}
+			}
+		})
+	}
+}
+
+func TestExactForbiddenPatternAsksLongerCommands(t *testing.T) {
+	in := agent.Invocation{
+		Worktree: "/w", AnyCommand: true, Git: []string{agent.GitAll},
+		Forbid: []string{"npm publish"},
+	}
+	settings, _ := settingsFor(t, in)
+	for _, command := range []string{"npm publish", "npm publish --tag x"} {
+		if got := commandDecision(t, settings, command); got != "ask" {
+			t.Errorf("%q: want ask, got %s", command, got)
+		}
+	}
+
+	// An approved longer command cannot be excluded from the ask rule for the
+	// shorter pattern, so the pattern is left out for this execution.
+	in.Commands = []agent.Access{{Command: "npm publish --tag x", Mode: agent.Run, Parts: []string{"npm publish --tag x"}}}
+	settings, _ = settingsFor(t, in)
+	for _, command := range []string{"npm publish", "npm publish --tag x"} {
+		if got := commandDecision(t, settings, command); got != "allow" {
+			t.Errorf("%q: want allow, got %s", command, got)
+		}
+	}
+}

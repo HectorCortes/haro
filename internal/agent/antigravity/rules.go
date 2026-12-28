@@ -388,28 +388,163 @@ func splitForbid(pattern string) (tokens []string, internal, attached bool) {
 	return tokens, internal, attached
 }
 
-// expandForbid writes a pattern with * in places other than the end as the
-// alternatives for 0 to 6 words in its place.
-func expandForbid(tokens []string) [][]string {
-	result := [][]string{{}}
-	for _, tok := range tokens {
-		var choices [][]string
-		if tok == "*" {
-			for n := 0; n <= 6; n++ {
-				choices = append(choices, slices.Repeat([]string{".*"}, n))
-			}
-		} else {
-			choices = [][]string{{globToken(tok)}}
+// maxForbidExtraWords is how many words all the * of one pattern may cover
+// together beyond the words they already share with the pattern's literals.
+const maxForbidExtraWords = 6
+
+// tokenExpansions writes a pattern token that may contain * for a given number
+// of words it covers. A * is any text, also several words, and may be inside a
+// word. Each literal part is placed in the word it covers, in order.
+func tokenExpansions(tok string, words int) [][]string {
+	parts := strings.Split(tok, "*")
+	if len(parts) == 1 {
+		if words != 1 {
+			return nil
 		}
-		var next [][]string
-		for _, prefix := range result {
-			for _, choice := range choices {
-				next = append(next, append(slices.Clone(prefix), choice...))
-			}
-		}
-		result = next
+		return [][]string{{escapeToken(tok)}}
 	}
-	return result
+	last := len(parts) - 1
+	type segment struct {
+		index int
+		text  string
+	}
+	var segments []segment
+	for i, part := range parts {
+		if part != "" {
+			segments = append(segments, segment{i, part})
+		}
+	}
+	if len(segments) == 0 {
+		seq := make([]string, words)
+		for i := range seq {
+			seq[i] = ".*"
+		}
+		return [][]string{seq}
+	}
+	var results [][]string
+	assigned := make([]int, len(segments))
+	var assign func(pos, minWord int)
+	assign = func(pos, minWord int) {
+		if pos == len(segments) {
+			byWord := make([][]int, words)
+			for i, word := range assigned {
+				byWord[word] = append(byWord[word], i)
+			}
+			seq := make([]string, words)
+			for w, list := range byWord {
+				if len(list) == 0 {
+					seq[w] = ".*"
+					continue
+				}
+				var b strings.Builder
+				if segments[list[0]].index > 0 {
+					b.WriteString(".*")
+				}
+				for i, si := range list {
+					if i > 0 {
+						b.WriteString(".*")
+					}
+					b.WriteString(escapeToken(segments[si].text))
+				}
+				if segments[list[len(list)-1]].index < last {
+					b.WriteString(".*")
+				}
+				seq[w] = b.String()
+			}
+			results = append(results, seq)
+			return
+		}
+		seg := segments[pos]
+		low, high := minWord, words-1
+		if seg.index == 0 {
+			low, high = 0, 0
+		}
+		if seg.index == last {
+			low, high = words-1, words-1
+		}
+		for w := low; w <= high; w++ {
+			if w < minWord {
+				continue
+			}
+			assigned[pos] = w
+			assign(pos+1, w)
+		}
+	}
+	assign(0, 0)
+	return results
+}
+
+func ruleKey(words []string) string { return strings.Join(words, "\x00") }
+
+func ruleSubsumes(a, b []string) bool {
+	if len(a) > len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] == ".*" || a[i] == b[i] {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// removeSubsumed drops duplicates and rules that a shorter or broader rule
+// already asks about.
+func removeSubsumed(rules [][]string) [][]string {
+	seen := map[string]bool{}
+	var kept [][]string
+	for _, r := range rules {
+		key := ruleKey(r)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		subsumed := false
+		for _, other := range rules {
+			if ruleKey(other) == key || len(other) > len(r) {
+				continue
+			}
+			if ruleSubsumes(other, r) {
+				subsumed = true
+				break
+			}
+		}
+		if !subsumed {
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
+// expandForbid writes a pattern with * in places other than the end as rules
+// over 0 to 6 extra words, sharing that budget among all its *.
+func expandForbid(tokens []string) [][]string {
+	var results [][]string
+	var walk func(i, extraLeft int, prefix []string)
+	walk = func(i, extraLeft int, prefix []string) {
+		if i == len(tokens) {
+			results = append(results, slices.Clone(prefix))
+			return
+		}
+		tok := tokens[i]
+		hasStar := strings.Contains(tok, "*")
+		maxWords := 1
+		if hasStar {
+			maxWords = 1 + extraLeft
+		}
+		for words := 1; words <= maxWords; words++ {
+			extra := 0
+			if hasStar {
+				extra = words - 1
+			}
+			for _, exp := range tokenExpansions(tok, words) {
+				walk(i+1, extraLeft-extra, append(prefix, exp...))
+			}
+		}
+	}
+	walk(0, maxForbidExtraWords, nil)
+	return removeSubsumed(results)
 }
 
 func ruleMatchesTokens(words, tokens []string) bool {
@@ -464,7 +599,15 @@ func forbidRules(in agent.Invocation, approved []approvedPart) []string {
 			continue
 		}
 		if len(tokens) == 0 {
-			rules = append(rules, "command(*)")
+			if len(approved) == 0 {
+				rules = append(rules, "command(*)")
+				continue
+			}
+			var protected [][]string
+			for _, ap := range approved {
+				protected = append(protected, ap.tokens)
+			}
+			rules = append(rules, protectedRules(nil, protected, 0)...)
 			continue
 		}
 		var words []string
