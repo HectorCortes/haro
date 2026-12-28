@@ -140,18 +140,17 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if err != nil {
 		return nil, err
 	}
-	for i, c := range candidates {
+	for i, rest := 0, candidates; len(rest) > 0; i++ {
+		c := rest[0]
 		if i > 0 {
 			before = nil
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1, nil)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], nil)
 		if err != nil {
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
-		if !giveWay(a) {
-			break
-		}
+		rest = following(a, before != nil, rest[1:])
 	}
 	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
 		return nil, err
@@ -237,7 +236,8 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 			return abort(err)
 		}
 	}
-	for i, c := range candidates {
+	for i, rest := 0, candidates; len(rest) > 0; i++ {
+		c := rest[0]
 		if i > 0 {
 			before = nil
 			s.freshCopy = false
@@ -246,14 +246,12 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 		if i == 0 {
 			pre, started = started, nil
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, i < len(candidates)-1, pre)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], pre)
 		if err != nil {
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, AttemptView{*a, s.evidenceDir(step, a.Number)})
-		if !giveWay(a) {
-			break
-		}
+		rest = following(a, before != nil, rest[1:])
 	}
 	if err := s.lockState(ctx); err != nil {
 		return nil, err
@@ -523,6 +521,19 @@ func giveWay(a *store.Attempt) bool {
 	return a.Status == failed && a.Harness != "" && (a.Reason == "agent_failed" || a.Reason == "timeout")
 }
 
+// following returns the agents to try after an attempt. One that continued a
+// session starts again if it could not, but not because its time ended.
+func following(a *store.Attempt, continued bool, rest []workflow.Candidate) []workflow.Candidate {
+	if !giveWay(a) {
+		return nil
+	}
+	if continued && a.Reason == "timeout" {
+		same := workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort}
+		return slices.DeleteFunc(slices.Clone(rest), func(c workflow.Candidate) bool { return c == same })
+	}
+	return rest
+}
+
 // lastLine is usually where a program says why it was not progressing.
 func lastLine(text string) string {
 	text = strings.TrimSpace(text)
@@ -582,7 +593,7 @@ func timeLimit(def *workflow.Step) time.Duration {
 
 // attempt runs a step once and records the outcome. It continues the session
 // of before, an attempt that stopped to ask for access, if there is one.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, hasNext bool, started *store.Attempt) (*store.Attempt, error) {
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest []workflow.Candidate, started *store.Attempt) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	// A read-only step does not hold the execution's lock while it builds its
@@ -676,7 +687,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	switch {
 	case a.Status == succeeded:
 		st.Status = awaitingClose
-	case giveWay(a) && hasNext:
+	case len(following(a, before != nil, rest)) > 0:
 		// Stays running: the next agent starts right away.
 	default:
 		st.Status, st.Reason = failed, a.Reason

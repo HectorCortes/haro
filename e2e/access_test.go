@@ -94,6 +94,8 @@ func TestWhatNeedsApproval(t *testing.T) {
 	for _, c := range []struct{ name, script, status, reason string }{
 		{"it finished without reading", `DENY_READ="` + ext + `/a"` + work, "awaiting_close", ""},
 		{"it says it wrote", `DENY_NOTEBOOK="` + ext + `/a"` + work, "awaiting_approval", "access_needed"},
+		{"it finished without the temporary folder", `DENY_NOTEBOOK=/tmp/haro.txt` + work, "awaiting_close", ""},
+		{"it needs the temporary folder", `DENY_NOTEBOOK=/tmp/haro.txt` + needsAccess, "awaiting_approval", "access_needed"},
 		{"it stopped without a result", `DENY_READ="` + ext + `/a"; RESULT=none`, "awaiting_approval", "access_needed"},
 		{"a real failure", `DENY_READ="` + ext + `/a"; RESULT='{"outcome":"fail","summary":"bug","findings":[]}'`, "failed", "reported_failure"},
 		{"a command", `DENY="cat ` + ext + `/a"` + needsAccess, "awaiting_approval", "access_needed"},

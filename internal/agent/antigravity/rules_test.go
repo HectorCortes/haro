@@ -194,10 +194,10 @@ func TestApprovedCommandMatchingForbidden(t *testing.T) {
 			t.Errorf("%q: want ask, got %s", command, got)
 		}
 	}
-	// The known limit: a shorter prefix is allowed.
+	// Also a shorter one, which rules by words cannot tell apart.
 	for _, command := range []string{"git push", "git push origin"} {
-		if got := commandDecision(t, settings, command); got != "allow" {
-			t.Errorf("%q: want allow, got %s", command, got)
+		if got := commandDecision(t, settings, command); got != "ask" {
+			t.Errorf("%q: want ask, got %s", command, got)
 		}
 	}
 
@@ -227,7 +227,7 @@ func TestInternalWildcardPatternIsLeftOutWhenItWouldShadow(t *testing.T) {
 		t.Errorf("approved command shadowed: %s\nask=%v", got, perms.Ask)
 	}
 	for _, ask := range perms.Ask {
-		if strings.Contains(ask, "git") {
+		if strings.HasPrefix(ask, "command(regex:git") {
 			t.Errorf("internal wildcard pattern was not left out: %s", ask)
 		}
 	}
@@ -293,16 +293,16 @@ func TestGuardAskDoesNotShadowProjectOrAnotherApproval(t *testing.T) {
 	}
 }
 
-func TestExactForbiddenPatternApprovedDoesNotAskLongerCommand(t *testing.T) {
+func TestApprovedExactForbiddenPattern(t *testing.T) {
 	in := agent.Invocation{
 		Worktree: "/w", AnyCommand: true, Git: []string{agent.GitAll},
 		Forbid:   []string{"npm publish"},
 		Commands: []agent.Access{{Command: "npm publish", Mode: agent.Run, Parts: []string{"npm publish"}}},
 	}
 	settings, perms := settingsFor(t, in)
-	for _, command := range []string{"npm publish", "npm publish --tag x", "npm publish pkg"} {
-		if got := commandDecision(t, settings, command); got != "allow" {
-			t.Errorf("%q: want allow, got %s (ask=%v)", command, got, perms.Ask)
+	for command, want := range map[string]string{"npm publish": "allow", "npm test": "allow", "npm publish --tag x": "ask"} {
+		if got := commandDecision(t, settings, command); got != want {
+			t.Errorf("%q: want %s, got %s (ask=%v)", command, want, got, perms.Ask)
 		}
 	}
 
@@ -411,13 +411,12 @@ func TestExactForbiddenPatternAsksLongerCommands(t *testing.T) {
 		}
 	}
 
-	// An approved longer command cannot be excluded from the ask rule for the
-	// shorter pattern, so the pattern is left out for this execution.
+	// Approving a longer command does not approve the pattern itself.
 	in.Commands = []agent.Access{{Command: "npm publish --tag x", Mode: agent.Run, Parts: []string{"npm publish --tag x"}}}
 	settings, _ = settingsFor(t, in)
-	for _, command := range []string{"npm publish", "npm publish --tag x"} {
-		if got := commandDecision(t, settings, command); got != "allow" {
-			t.Errorf("%q: want allow, got %s", command, got)
+	for command, want := range map[string]string{"npm publish": "ask", "npm publish --tag x": "allow", "npm test": "allow"} {
+		if got := commandDecision(t, settings, command); got != want {
+			t.Errorf("%q: want %s, got %s", command, want, got)
 		}
 	}
 }
