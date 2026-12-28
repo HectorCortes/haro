@@ -29,8 +29,15 @@ func Simulate(settings, kind, target string) string {
 			parts = []string{target}
 		}
 		worst := "allow"
+		whole := redirects(target) && (len(parts) > 1 || strings.HasPrefix(target, "("))
+		if whole {
+			parts = []string{target}
+		}
 		for _, part := range parts {
 			tokens := tokenize(part)
+			if whole {
+				tokens = []string{target}
+			}
 			decision := decide(cfg.Permissions.Allow, cfg.Permissions.Ask, cfg.Permissions.Deny, func(rule string) bool {
 				k, t, ok := ruleTarget(rule)
 				return ok && k == "command" && matchCommandTarget(t, tokens)
@@ -52,6 +59,28 @@ func Simulate(settings, kind, target string) string {
 		k, t, ok := ruleTarget(rule)
 		return ok && k == ruleKind && matchFileTarget(t, target)
 	})
+}
+
+// redirects reports whether a line has < or > outside quotes. The real CLI does
+// not separate a line that joins commands and redirects: it compares the whole
+// line as a single word.
+func redirects(line string) bool {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '<' || c == '>':
+			return true
+		}
+	}
+	return false
 }
 
 func decide(allow, ask, deny []string, matches func(string) bool) string {

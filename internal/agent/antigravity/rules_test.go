@@ -227,7 +227,7 @@ func TestInternalWildcardPatternIsLeftOutWhenItWouldShadow(t *testing.T) {
 		t.Errorf("approved command shadowed: %s\nask=%v", got, perms.Ask)
 	}
 	for _, ask := range perms.Ask {
-		if strings.Contains(ask, "git") {
+		if strings.HasPrefix(ask, "command(regex:git") {
 			t.Errorf("internal wildcard pattern was not left out: %s", ask)
 		}
 	}

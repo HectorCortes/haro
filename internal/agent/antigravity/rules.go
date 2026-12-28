@@ -272,7 +272,14 @@ func globToken(token string) string {
 type trieNode struct {
 	children map[rune]*trieNode
 	terminal bool
+	// long is the last node of a word cut at maxDepth.
+	long bool
 }
+
+// maxDepth is how many letters of a word are compared. A regex has a limit of
+// nesting, and the CLI ignores a rule that exceeds it: what begins with the
+// same letters as a longer approved text is taken for it.
+const maxDepth = 150
 
 // notAny returns a regex for a word that is not exactly one of the given words.
 // It has no lookahead: it diverges letter by letter.
@@ -280,10 +287,18 @@ func notAny(words []string) string {
 	if len(words) == 0 {
 		return ".*"
 	}
+	return renderNot(newTrie(words), true)
+}
+
+func newTrie(words []string) *trieNode {
 	root := &trieNode{children: map[rune]*trieNode{}}
 	for _, word := range words {
 		node := root
-		for _, r := range word {
+		for i, r := range []rune(word) {
+			if i == maxDepth {
+				node.long = true
+				break
+			}
 			child := node.children[r]
 			if child == nil {
 				child = &trieNode{children: map[rune]*trieNode{}}
@@ -291,25 +306,33 @@ func notAny(words []string) string {
 			}
 			node = child
 		}
-		node.terminal = true
+		node.terminal = node.terminal || !node.long
 	}
-	return renderNot(root, true)
+	return root
+}
+
+// keys returns the letters that follow, in order, and the same ones to be
+// written in a class of characters.
+func (n *trieNode) keys() ([]rune, string) {
+	keys := slices.Sorted(maps.Keys(n.children))
+	var class strings.Builder
+	for _, r := range keys {
+		class.WriteString(classRune(r))
+	}
+	return keys, class.String()
 }
 
 func renderNot(node *trieNode, root bool) string {
 	var alternatives []string
-	keys := slices.Sorted(maps.Keys(node.children))
+	keys, class := node.keys()
 	if len(keys) == 0 {
 		alternatives = append(alternatives, ".+")
 	} else {
-		var class strings.Builder
+		alternatives = append(alternatives, "[^"+class+"]"+".*")
 		for _, r := range keys {
-			class.WriteString(classRune(r))
-		}
-		alternatives = append(alternatives, "[^"+class.String()+"]"+".*")
-		for _, r := range keys {
-			child := renderNot(node.children[r], false)
-			alternatives = append(alternatives, litRune(r)+"(?:"+child+")")
+			if child := node.children[r]; !child.long {
+				alternatives = append(alternatives, litRune(r)+"(?:"+renderNot(child, false)+")")
+			}
 		}
 	}
 	expr := strings.Join(alternatives, "|")
@@ -858,7 +881,13 @@ func buildPermissions(in agent.Invocation) (permissions, error) {
 		addAsk(regexRule(words))
 	}
 
+	for _, r := range approvedLineRules(in) {
+		addAllow(r)
+	}
 	for _, r := range forbidRules(in, approved) {
+		addAsk(r)
+	}
+	for _, r := range lineRules(in, git, approved) {
 		addAsk(r)
 	}
 

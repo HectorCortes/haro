@@ -335,3 +335,48 @@ func TestAntigravityShowsNoCost(t *testing.T) {
 	want(t, "tokens", get(v, "usage.step.tokens"), "map[cache_read:30 cache_write:0 input:10 output:20]")
 	want(t, "incomplete cost", get(v, "usage.step.incomplete"), "map[cost:1]")
 }
+
+// The time limit of a session that continues is not a reason to start again
+// with the same agent, only to try the next one.
+func TestTimeoutAfterAnApproval(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		agents, readOnly, calls string
+	}{
+		"one agent": {"{harness: antigravity}", "", "agy-implement agy-implement"},
+		"read-only": {"{harness: antigravity}", "read_only: true, ", "agy-implement agy-implement"},
+		"another":   {"{harness: antigravity}, {harness: claude}", "", "agy-implement agy-implement claude-implement"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, `+c.readOnly+`agents: [`+c.agents+`], instructions: steps/implement.md, timeout_seconds: 2}
+`)
+			p.agent("implement", `DENY="git push origin main"`)
+			id, _, _ := p.start()
+			p.step("awaiting_approval", id, "implement")
+			p.ok("step", "allow", id, "implement")
+			p.agent("implement", `AGY_SLEEP=60`)
+			v := p.ok("step", "run", id, "implement")
+			want(t, "first", get(v, "attempts.0.reason"), "timeout")
+			want(t, "calls", p.calls(), c.calls)
+			if name != "another" {
+				want(t, "status", get(v, "status")+" "+get(v, "reason"), "failed timeout")
+			}
+		})
+	}
+}
+
+func TestAntigravityForbiddenInsideALine(t *testing.T) {
+	t.Parallel()
+	p := newAgy(t)
+	p.write(".haro/config.yaml", "version: 1\ncommands: {allow: all}\n")
+	const line = "npm test > out.txt && git push origin main"
+	p.agent("design", `DENY="`+line+`"; `+design)
+	id, _, _ := p.start()
+	v := p.step("awaiting_approval", id, "design")
+	contains(t, "request", get(v, "attempts.0.access_requested"), line)
+	p.ok("step", "allow", id, "design")
+	p.step("awaiting_close", id, "design")
+}
