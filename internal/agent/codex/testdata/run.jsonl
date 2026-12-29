@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"0199-abc"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"a deprecation","severity":"warning"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I will run it."}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/usr/bin/zsh -lc 'echo a'","aggregated_output":"","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/usr/bin/zsh -lc 'echo a'","aggregated_output":"a\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"file_change","changes":[{"path":"/abs/d.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"tool_call","tool":"exec_command"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Done."}}
+{"type":"turn.completed","usage":{"input_tokens":2000,"cached_input_tokens":800,"cache_write_input_tokens":0,"output_tokens":200,"reasoning_output_tokens":60}}

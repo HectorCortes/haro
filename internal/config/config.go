@@ -118,6 +118,13 @@ func (p *Prices) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+func deref(rate *float64) float64 {
+	if rate == nil {
+		return 0
+	}
+	return *rate
+}
+
 // Config is the project configuration.
 type Config struct {
 	Version   int                `yaml:"version"`
@@ -170,7 +177,7 @@ func Load(root string) (*Config, error) {
 		for _, rate := range []struct {
 			name  string
 			value float64
-		}{{"input", price.Input}, {"output", price.Output}, {"cache_read", price.CacheRead}} {
+		}{{"input", price.Input}, {"output", price.Output}, {"cache_read", price.CacheRead}, {"cache_write", deref(price.CacheWrite)}} {
 			if rate.value < 0 || math.IsNaN(rate.value) || math.IsInf(rate.value, 0) {
 				return nil, fmt.Errorf(".haro/config.yaml: prices.%s.%s must be a finite number of at least 0", model, rate.name)
 			}

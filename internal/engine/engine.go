@@ -375,7 +375,7 @@ func (s *session) settleStep(ctx context.Context, st *store.Step) error {
 	}
 	for i := range attempts {
 		if attempts[i].Status == running {
-			s.recoverUsage(&attempts[i])
+			s.recoverUsage(ctx, &attempts[i])
 		}
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {

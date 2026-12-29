@@ -18,6 +18,7 @@ import (
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/agent/antigravity"
 	"github.com/HectorCortes/haro/internal/agent/claude"
+	"github.com/HectorCortes/haro/internal/agent/codex"
 	"github.com/HectorCortes/haro/internal/agent/opencode"
 	"github.com/HectorCortes/haro/internal/engine"
 	"github.com/HectorCortes/haro/internal/gitrepo"
@@ -29,6 +30,7 @@ import (
 var agents = map[string]agent.Adapter{
 	"antigravity": antigravity.Adapter{},
 	"claude":      claude.Adapter{},
+	"codex":       codex.Adapter{},
 	"opencode":    opencode.Adapter{},
 }
 

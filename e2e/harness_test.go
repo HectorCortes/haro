@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-var haroBin, agySim string
+var haroBin, agySim, codexSim string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "haro-e2e")
@@ -30,6 +30,10 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", agySim, "./agysim").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
+	codexSim = filepath.Join(dir, "codexsim")
+	if out, err := exec.Command("go", "build", "-o", codexSim, "./codexsim").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
@@ -40,7 +44,8 @@ func TestMain(m *testing.M) {
 // RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
 // The Antigravity fake calls agysim, which decides tools with the rules of --settings;
 // AGY_TEXT, AGY_FAIL, AGY_DENY, AGY_DENY_READ, AGY_DENY_WRITE, AGY_DENY_RULE, AGY_USAGE,
-// AGY_TOOL, AGY_SLEEP and AGY_NO_MODEL come from the same step script.
+// AGY_TOOL, AGY_SLEEP and AGY_NO_MODEL come from the same step script. The Codex
+// fake calls codexsim; see it for CODEX_DO and the other variables.
 const fakePrelude = `#!/bin/sh
 if [ "$1" = debug ]; then # what OpenCode prints about an agent
   [ -f "$FAKE/rules.json" ] || exit 1
@@ -93,6 +98,15 @@ const fakeAgy = `
 AGY_TEXT="$TEXT" AGY_FAIL="$FAIL" AGY_DENY="$DENY" AGY_DENY_READ="$DENY_READ" AGY_DENY_WRITE="$DENY_WRITE" AGY_DENY_RULE="$DENY_RULE" AGY_USAGE="${AGY_USAGE:-$USED}" AGY_TOOL="$AGY_TOOL" AGY_SLEEP="$AGY_SLEEP" AGY_NO_MODEL="$AGY_NO_MODEL" exec "$AGYSIM" "$@"
 `
 
+const fakeCodex = `
+CODEX_DO="$CODEX_DO" CODEX_SANDBOX="$CODEX_SANDBOX" CODEX_HOOK="$CODEX_HOOK" CODEX_USAGE="$CODEX_USAGE" CODEX_NO_USAGE="$CODEX_NO_USAGE" CODEX_FAIL="$FAIL" CODEX_TEXT="$TEXT" CODEX_SLEEP="$CODEX_SLEEP" CODEX_LINGER="$CODEX_LINGER" exec "$CODEXSIM" "$@"
+`
+
+// codex app-server is not a run of an agent: it is not recorded.
+const codexServer = `#!/bin/sh
+for a; do [ "$a" = app-server ] && exec "$CODEXSIM" "$@"; done
+`
+
 type obj = map[string]any
 
 type proj struct {
@@ -117,9 +131,12 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 			t.Fatal(err)
 		}
 	}
-	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "opencode": fakeOpenCode} {
+	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "codex": fakeCodex, "opencode": fakeOpenCode} {
 		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
 		script = strings.ReplaceAll(script, "-NAME-", "-"+name+"-") + body
+		if name == "codex" {
+			script = codexServer + strings.TrimPrefix(script, "#!/bin/sh\n")
+		}
 		if err := os.WriteFile(filepath.Join(p.bins, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +146,7 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 			p.env = append(p.env, kv)
 		}
 	}
-	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "AGYSIM="+agySim, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
+	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "AGYSIM="+agySim, "CODEXSIM="+codexSim, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.invalid")
 	p.git("init", "-q", "-b", "main")
 	p.write("app.txt", "base\n")

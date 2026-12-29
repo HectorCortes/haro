@@ -5,6 +5,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,9 @@ type Invocation struct {
 	Env map[string]string
 	// Session is the one to continue, or "" for a new one.
 	Session string
+	// Notes is the file where the hook of a CLI whose parser is a Noter writes
+	// what it decides.
+	Notes string
 }
 
 // Places returns everything the agent can use outside the worktree.
@@ -124,6 +128,9 @@ type Result struct {
 	Usage []Usage
 	// UsagePartial is true when the CLI may have used more than it reported.
 	UsagePartial bool
+	// SessionUsage is true when Usage is what the whole session used, also in the
+	// earlier attempts that it continues.
+	SessionUsage bool
 	// OtherTools lists the tools the CLI used that are not its own built-in ones.
 	OtherTools []string
 	// ToolsKnown is true when the CLI output makes OtherTools complete.
@@ -146,24 +153,30 @@ type Price struct {
 	Input     float64 `yaml:"input"`
 	Output    float64 `yaml:"output"`
 	CacheRead float64 `yaml:"cache_read"`
+	// CacheWrite is nil when writing to the cache costs as the input.
+	CacheWrite *float64 `yaml:"cache_write"`
+	// LongRequest is the input tokens over which one request costs more, or 0.
+	LongRequest int64 `yaml:"-"`
 }
 
-// UnmarshalYAML requires the three rates and rejects other fields.
+// UnmarshalYAML requires the three rates, takes cache_write too and rejects
+// other fields.
 func (p *Price) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return errors.New("price must have input, output and cache_read")
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		switch n.Content[i].Value {
-		case "input", "output", "cache_read":
+		case "input", "output", "cache_read", "cache_write":
 		default:
 			return fmt.Errorf("price has an unknown field %q", n.Content[i].Value)
 		}
 	}
 	var rates struct {
-		Input     *float64 `yaml:"input"`
-		Output    *float64 `yaml:"output"`
-		CacheRead *float64 `yaml:"cache_read"`
+		Input      *float64 `yaml:"input"`
+		Output     *float64 `yaml:"output"`
+		CacheRead  *float64 `yaml:"cache_read"`
+		CacheWrite *float64 `yaml:"cache_write"`
 	}
 	if err := n.Decode(&rates); err != nil {
 		return err
@@ -171,12 +184,13 @@ func (p *Price) UnmarshalYAML(n *yaml.Node) error {
 	if rates.Input == nil || rates.Output == nil || rates.CacheRead == nil {
 		return errors.New("price needs input, output and cache_read")
 	}
-	p.Input, p.Output, p.CacheRead = *rates.Input, *rates.Output, *rates.CacheRead
+	p.Input, p.Output, p.CacheRead, p.CacheWrite = *rates.Input, *rates.Output, *rates.CacheRead, rates.CacheWrite
 	return nil
 }
 
 // Cost computes the list price of the tokens. It is false when one of the
-// three priced kinds is absent, because zero is not the same as missing.
+// three required kinds is absent, because zero is not the same as missing.
+// Tokens written to the cache count only if they were reported.
 func (p Price) Cost(t Tokens) (float64, bool) {
 	input, okInput := t[InputTokens]
 	output, okOutput := t[OutputTokens]
@@ -184,7 +198,11 @@ func (p Price) Cost(t Tokens) (float64, bool) {
 	if !okInput || !okOutput || !okRead {
 		return 0, false
 	}
-	return (float64(input)*p.Input + float64(output)*p.Output + float64(read)*p.CacheRead) / 1_000_000, true
+	write := p.Input
+	if p.CacheWrite != nil {
+		write = *p.CacheWrite
+	}
+	return (float64(input)*p.Input + float64(output)*p.Output + float64(read)*p.CacheRead + float64(t[CacheWriteTokens])*write) / 1_000_000, true
 }
 
 // Pricer is an adapter whose CLI reports no cost, so Haro estimates it from
@@ -240,6 +258,18 @@ type Parser interface {
 	// running, or "". It is called after each Diagnostic.
 	Blocked() string
 	Result() Result
+}
+
+// Noter is a parser that also receives the lines written to Invocation.Notes,
+// each before the output that the CLI printed after it.
+type Noter interface{ Note(line []byte) }
+
+// Conversation is an Inspector whose CLI is asked through its standard input.
+// Talk sends the requests to w and reads the answers from r, and returns what
+// becomes Invocation.Rules.
+type Conversation interface {
+	Inspector
+	Talk(in Invocation, r io.Reader, w io.Writer) ([]byte, error)
 }
 
 // Inspector is an adapter that needs to know the rules of its CLI.

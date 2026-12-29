@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/limits"
 )
 
@@ -46,6 +47,34 @@ func (l *lines) flush() {
 		l.each(l.buf)
 	}
 	l.buf, l.skip = l.buf[:0], false
+}
+
+// notesFile has, in the evidence of an attempt, what the hook of a CLI decided.
+const notesFile = "hooks.jsonl"
+
+// notes gives to a parser the lines added to a file since the last time.
+type notes struct {
+	path string
+	to   agent.Noter
+	at   int64
+}
+
+func (n *notes) read() {
+	f, err := os.Open(n.path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.NewSectionReader(f, n.at, maxLog))
+	if err != nil {
+		return
+	}
+	// A line that is not complete stays for the next time.
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	n.at += int64(len(data))
+	for line := range bytes.Lines(data) {
+		n.to.Note(bytes.TrimSpace(line))
+	}
 }
 
 // boundedFile keeps at most maxLog bytes and never makes the writer fail.

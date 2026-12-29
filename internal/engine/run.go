@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -693,6 +695,10 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			return nil, err
 		}
 	}
+	in.Notes = filepath.Join(dir, notesFile)
+	if err := os.Remove(in.Notes); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	old := []string{workflow.ResultFile}
 	if in.Session == "" { // otherwise the agent knows what it already wrote
 		old = append(old, def.Produces...)
@@ -775,6 +781,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var cmd *exec.Cmd
 	var parser agent.Parser
 	var reader, diagnostics *lines
+	var finish func()
 	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID, s.tag(def.ID, a.Number))
 	if s.flow.Compare != nil {
 		env = append(env, "HARO_COMPARE=1")
@@ -791,7 +798,6 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, stdoutLog), io.MultiWriter(stderr, stderrLog)
 	} else {
 		adapter := s.agents[c.Harness]
-		cmd = exec.Command(s.binary(c.Harness), adapter.Args(in)...)
 		for k, v := range in.Env {
 			env = append(env, k+"="+v)
 		}
@@ -812,13 +818,33 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			return nil
 		}
 		env = append(env, adapter.Env(in)...)
+		// After inspect: the arguments can need what it answered.
+		cmd = exec.Command(s.binary(c.Harness), adapter.Args(in)...)
 		parser = adapter.NewParser()
-		reader, diagnostics = &lines{each: parser.Line}, &lines{each: func(line []byte) {
-			parser.Diagnostic(line)
+		follow := func() {}
+		if noter, ok := parser.(agent.Noter); ok {
+			follow = (&notes{path: in.Notes, to: noter}).read
+		}
+		stopIfBlocked := func() {
 			if why := parser.Blocked(); why != "" {
 				stopBlocked(blockedError(why))
 			}
+		}
+		// The two streams are read at the same time.
+		var mu sync.Mutex
+		reader, diagnostics = &lines{each: func(line []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			follow()
+			parser.Line(line)
+			stopIfBlocked()
+		}}, &lines{each: func(line []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			parser.Diagnostic(line)
+			stopIfBlocked()
 		}}
+		finish = follow
 		cmd.Stdin = strings.NewReader(prompt)
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog, diagnostics)
 	}
@@ -833,6 +859,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	if parser != nil {
 		reader.flush() // the last line may not end in a newline
 		diagnostics.flush()
+		finish()
 		res = parser.Result()
 		a.Output, a.SessionID, a.Denials, a.ModelsUsed = res.Text, res.SessionID, res.Denials, res.Models
 	} else {
@@ -841,7 +868,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	cause := context.Cause(ctx)
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
-		s.used(a, res, cause != nil && !res.Finished)
+		s.used(context.WithoutCancel(ctx), a, res, cause != nil && !res.Finished)
 	}
 	actions, places, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
@@ -892,19 +919,65 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 	var out, diagnostics bytes.Buffer
 	cmd := exec.Command(s.binary(harness), args...)
 	dir := s.active().Dir
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, append(env, "PWD="+dir), &out, &diagnostics
-	err := process.Run(ctx, cmd, tag, false)
+	cmd.Dir, cmd.Env, cmd.Stderr = dir, append(env, "PWD="+dir), &diagnostics
+	conversation, talks := s.agents[harness].(agent.Conversation)
+	var err error
+	if talks {
+		in.Rules, err = talk(ctx, cmd, tag, conversation, in)
+	} else {
+		cmd.Stdout = &out
+		err = process.Run(ctx, cmd, tag, false)
+		in.Rules = out.Bytes()
+	}
 	if err != nil {
 		err = errors.New(strings.TrimSpace(err.Error() + " " + lastLine(diagnostics.String())))
 	}
 	if err == nil {
-		in.Rules = out.Bytes()
 		err = adapter.CheckRules(in)
 	}
 	if err != nil {
+		if talks {
+			return nil, fmt.Errorf("%s was not started: %w", harness, err)
+		}
 		return nil, fmt.Errorf("commands.allow needs the rules of %s: %w", harness, err)
 	}
 	return in.Rules, nil
+}
+
+// talk runs cmd and asks it through its standard input, then stops it.
+func talk(ctx context.Context, cmd *exec.Cmd, tag string, conversation agent.Conversation, in agent.Invocation) ([]byte, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	// A file, so that waiting for the program does not wait for the reader.
+	answers, stdout, err := os.Pipe()
+	if err != nil {
+		return nil, errors.Join(err, stdin.Close())
+	}
+	defer func() { _ = answers.Close() }()
+	cmd.Stdout = stdout
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		err := process.Run(running, cmd, tag, false)
+		_ = stdout.Close()
+		ended <- err
+	}()
+	// Something that left the process group could keep the output open.
+	defer context.AfterFunc(ctx, func() { _ = answers.Close() })()
+	out, err := conversation.Talk(in, answers, stdin)
+	stop()
+	_ = stdin.Close()
+	runErr := <-ended
+	if err != nil && ctx.Err() == nil && runErr != nil && !errors.Is(runErr, context.Canceled) {
+		err = fmt.Errorf("%w: %v", err, runErr)
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("it did not answer in time: %w", ctx.Err())
+	}
+	return out, err
 }
 
 const inspectTimeout = time.Minute
