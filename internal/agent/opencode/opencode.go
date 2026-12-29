@@ -384,12 +384,23 @@ type parser struct {
 	ref    string            // reference of the last error
 	causes map[string]string // by reference
 
-	turns     int            // finished ones
-	cost      *float64       // of the finished turns
-	tokens    agent.Tokens   // of the finished turns
-	reported  map[string]int // turns that reported each figure
-	underWay  bool           // a turn began and has not finished
-	delegated bool           // to subagents, whose turns do not appear
+	turns     int             // finished ones
+	cost      *float64        // of the finished turns
+	tokens    agent.Tokens    // of the finished turns
+	reported  map[string]int  // turns that reported each figure
+	underWay  bool            // a turn began and has not finished
+	delegated bool            // to subagents, whose turns do not appear
+	used      map[string]bool // tool names used, to find those not built in
+}
+
+func (p *parser) useTool(name string) {
+	if name == "" {
+		return
+	}
+	if p.used == nil {
+		p.used = map[string]bool{}
+	}
+	p.used[name] = true
 }
 
 // finish adds what a turn used. The tokens are decoded apart from the rest of
@@ -510,10 +521,13 @@ func (p *parser) Line(line []byte) {
 				p.denied = append(p.denied, tool)
 			}
 		case state.Status != "error":
+			p.useTool(ev.Part.Tool)
 		case strings.Contains(state.Error, ruleMessage):
 			p.denied = append(p.denied, action)
 		case strings.Contains(state.Error, rejectedMessage):
 			p.rejected = append(p.rejected, action)
+		default:
+			p.useTool(ev.Part.Tool)
 		}
 	case "step_finish":
 		p.finish(ev.Part.Cost, ev.Part.Tokens)
@@ -562,6 +576,17 @@ func (p *parser) Result() agent.Result {
 	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
 		p.res.Failure = explain(cause)
 	}
+	seen := map[string]bool{}
+	for name := range p.used {
+		if !builtinTools[name] {
+			seen[name] = true
+		}
+	}
+	for name := range seen {
+		p.res.OtherTools = append(p.res.OtherTools, name)
+	}
+	slices.Sort(p.res.OtherTools)
+	p.res.ToolsKnown = p.res.Finished && !p.delegated
 	return p.res
 }
 
@@ -590,6 +615,16 @@ var alternatives = map[string][]string{
 	"edit":        {"write", "apply_patch"},
 	"write":       {"edit", "apply_patch"},
 	"apply_patch": {"edit", "write"},
+}
+
+// builtinTools are the names OpenCode uses for its own tools, without the
+// alternatives above being confused with tools it does not offer.
+var builtinTools = map[string]bool{
+	"bash": true, "read": true, "glob": true, "grep": true, "webfetch": true, "task": true,
+	"edit": true, "write": true, "apply_patch": true,
+	"list": true, "websearch": true, "codesearch": true, "patch": true,
+	"multiedit": true, "multi_edit": true, "todowrite": true, "todoread": true,
+	"skill": true, "question": true, "lsp": true, "think": true,
 }
 
 // removedTool returns the built-in tool the agent tried to use and OpenCode

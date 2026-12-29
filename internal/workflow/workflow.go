@@ -119,6 +119,7 @@ type Comparison struct {
 	Inputs        []CompareInput    `json:"inputs,omitempty"`
 	Feedback      string            `json:"feedback,omitempty"`
 	FeedbackGiven []CompareFeedback `json:"feedback_given,omitempty"`
+	Review        bool              `json:"review,omitempty"`
 }
 
 // CompareFeedback is the feedback an ancestor step had received before the
@@ -137,11 +138,13 @@ type CompareInput struct {
 }
 
 // CompareStep marks a step of a comparison. A candidate has Original and no
-// Candidate; a check has Candidate and the original id of the check in Original.
+// Candidate; a check has Candidate and the original id of the check in Original;
+// a judge has Judge, its 1-based reading order.
 type CompareStep struct {
 	Original  string `json:"original,omitempty"`
 	Candidate string `json:"candidate,omitempty"`
 	Ref       string `json:"ref"`
+	Judge     int    `json:"judge,omitempty"`
 }
 
 // Step returns a step by id.

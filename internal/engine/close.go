@@ -347,6 +347,9 @@ func writeFile(path string, data []byte) error {
 // closedArtifact returns an artifact as it was when its step was closed.
 func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, error) {
 	producer := s.flow.Producer(name)
+	if producer == nil {
+		return nil, fail("missing_artifact", "%s has no producer", name)
+	}
 	st, _, err := s.step(producer.ID)
 	if err != nil {
 		return nil, err
@@ -354,7 +357,13 @@ func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, erro
 	if st.Status != completed {
 		return nil, fail("missing_artifact", "%s is not available: %s is %s", name, st.ID, st.Status)
 	}
-	records, err := s.st.Artifacts(ctx, s.exec.ID, st.ID, st.Attempt)
+	return s.artifactAt(ctx, st.ID, st.Attempt, name)
+}
+
+// artifactAt returns an artifact of a closed attempt, read from its saved copy
+// and checked against its recorded checksum.
+func (s *session) artifactAt(ctx context.Context, step string, attempt int, name string) ([]byte, error) {
+	records, err := s.st.Artifacts(ctx, s.exec.ID, step, attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +371,7 @@ func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, erro
 		if r.Name != name {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)))
+		data, err := os.ReadFile(filepath.Join(s.artifactStore(step, attempt), filepath.FromSlash(name)))
 		if err != nil {
 			return nil, fail("missing_artifact", "the saved copy of %s cannot be read: %v", name, err)
 		}
@@ -371,7 +380,7 @@ func (s *session) closedArtifact(ctx context.Context, name string) ([]byte, erro
 		}
 		return data, nil
 	}
-	return nil, fail("missing_artifact", "%s has no record of %s", st.ID, name)
+	return nil, fail("missing_artifact", "%s has no record of %s", step, name)
 }
 
 // input is an artifact that a step works with.
@@ -384,7 +393,7 @@ type input struct {
 
 // inputs returns the artifacts of requires and uses, as they were closed.
 func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, error) {
-	if isCompareCandidate(def) && s.flow.Compare != nil {
+	if isCompareAgent(def) && s.flow.Compare != nil {
 		return s.compareInputs()
 	}
 	var list []input
@@ -454,6 +463,11 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 		_ = root.Remove(file) // never write through a link left by an agent
 		if err := root.WriteFile(file, in.data, 0o644); err != nil {
 			return fail("worktree_failed", "%v", err)
+		}
+	}
+	if isCompareJudge(def) && s.flow.Compare != nil {
+		if err := s.restoreJudgeResults(ctx, root); err != nil {
+			return err
 		}
 	}
 	return nil

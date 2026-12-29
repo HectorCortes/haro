@@ -118,7 +118,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if done(st.Status) {
 		return nil, fail("invalid_state", "%s is %s; reopen it to run it again", step, st.Status)
 	}
-	if isCompareCandidate(def) && st.Status == awaitingClose {
+	if isCompareAgent(def) && st.Status == awaitingClose {
 		return nil, fail("invalid_state", "%s is finished; close it with step complete or skip it", step)
 	}
 	if blockers := s.blockers(def); len(blockers) > 0 {
@@ -238,7 +238,7 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	if err != nil {
 		return nil, err
 	}
-	if isCompareCandidate(def) && s.flow.Compare != nil {
+	if isCompareAgent(def) && s.flow.Compare != nil {
 		if before != nil {
 			feedback = ""
 		} else {
@@ -531,7 +531,20 @@ func (s *session) candidates(def *workflow.Step, o RunOptions) ([]workflow.Candi
 		if err := first.Validate(s.known); err != nil {
 			return nil, nil, fail("invalid_argument", "%v", err)
 		}
-		list = append([]workflow.Candidate{first}, slices.DeleteFunc(list, func(c workflow.Candidate) bool { return c == first })...)
+		if isCompareJudge(def) {
+			var candidates []workflow.Candidate
+			for i := range s.flow.Steps {
+				if c := &s.flow.Steps[i]; isCompareCandidate(c) && len(c.Agents) > 0 {
+					candidates = append(candidates, c.Agents[0])
+				}
+			}
+			if err := judgeConflict(first, candidates); err != nil {
+				return nil, nil, err
+			}
+			list = []workflow.Candidate{first}
+		} else {
+			list = append([]workflow.Candidate{first}, slices.DeleteFunc(list, func(c workflow.Candidate) bool { return c == first })...)
+		}
 	}
 	var available []workflow.Candidate
 	var missing []string

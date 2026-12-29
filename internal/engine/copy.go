@@ -164,7 +164,8 @@ func (s *session) removeCopy(ctx context.Context, dir string) error {
 func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int, repo gitrepo.Repo) ([]string, string) {
 	evidence := s.evidenceDir(step, attempt)
 	_ = os.MkdirAll(evidence, 0o700)
-	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"))
+	judge := isCompareJudge(s.flow.Step(step))
+	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"), judge)
 	nested, err := repo.NestedWithLocalWork(ctx)
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
@@ -183,7 +184,7 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 	return changes, ""
 }
 
-func (s *session) saveUndeclaredArtifacts(dir, evidence string) {
+func (s *session) saveUndeclaredArtifacts(dir, evidence string, skipComparison bool) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return
@@ -200,6 +201,9 @@ func (s *session) saveUndeclaredArtifacts(dir, evidence string) {
 		}
 		name := filepath.ToSlash(rel)
 		if name == workflow.ChangesFile || s.flow.Producer(name) != nil {
+			return nil
+		}
+		if skipComparison && (name == compareResultsDir || strings.HasPrefix(name, compareResultsDir+"/")) {
 			return nil
 		}
 		data, err := root.ReadFile(path.Join(artifactsDir, name))

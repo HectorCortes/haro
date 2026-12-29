@@ -180,3 +180,43 @@ func TestDeniedCommands(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestOtherTools(t *testing.T) {
+	tool := func(id, name, input, parent string) string {
+		return fmt.Sprintf(`{"type":"assistant","parent_tool_use_id":%s,"message":{"model":"m","content":[{"type":"tool_use","id":%q,"name":%q,"input":%s}]}}`, parent, id, name, input)
+	}
+	const result = `{"type":"result","subtype":"success","result":"ok","permission_denials":[{"tool_name":"mcp__memory__write","tool_input":{"x":1}}]}`
+	ruleDeniedLine := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m4","is_error":true,"content":"denied by your permission settings"}]}}`
+	for name, c := range map[string]struct {
+		lines []string
+		names string
+		known bool
+	}{
+		"used and denied": {
+			[]string{
+				tool("m1", "mcp__memory__search", `{"q":"x"}`, "null"),
+				tool("t1", "Task", `{}`, "null"),
+				tool("m2", "mcp__other", `{}`, `"t1"`),
+				tool("m3", "mcp__memory__write", `{"x":1}`, "null"),
+				tool("m4", "mcp__bad", `{}`, "null"),
+				ruleDeniedLine,
+				result,
+			}, "mcp__memory__search mcp__other", true,
+		},
+		"task without child messages": {
+			[]string{tool("t1", "Task", `{}`, "null"), result}, "", false,
+		},
+		"stopped before result": {
+			[]string{tool("m1", "mcp__memory__search", `{}`, "null")}, "mcp__memory__search", false,
+		},
+	} {
+		p := Adapter{}.NewParser()
+		for _, l := range c.lines {
+			p.Line([]byte(l))
+		}
+		res := p.Result()
+		if got := strings.Join(res.OtherTools, " "); got != c.names || res.ToolsKnown != c.known {
+			t.Errorf("%s: want %q %v, got %q %v", name, c.names, c.known, got, res.ToolsKnown)
+		}
+	}
+}

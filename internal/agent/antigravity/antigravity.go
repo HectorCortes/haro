@@ -163,11 +163,17 @@ type parser struct {
 	toolDenials   []toolDenial
 	silent        []toolDenial // done without an output, as some denied ones
 	lastToolError string
+	toolUses      map[int]toolUse
 
 	responses      map[int]agent.Usage
 	activeResponse map[int]bool
 	usageFromSteps bool
 	continued      bool // the session had steps before this run
+}
+
+type toolUse struct {
+	name   string
+	denied bool
 }
 
 type stepUpdate struct {
@@ -253,23 +259,39 @@ func (p *parser) update(s stepUpdate) {
 			delete(p.activeResponse, s.StepIndex)
 		}
 	case "tool":
+		tool := cmp.Or(s.ToolInfo.Name, s.ToolName)
 		if s.State == "DONE" && s.ToolInfo.Error == nil && s.ToolInfo.Output == nil {
-			p.silent = append(p.silent, newDenial(cmp.Or(s.ToolInfo.Name, s.ToolName), s.ToolInfo.Parameters, false))
+			p.recordTool(s.StepIndex, tool, true)
+			p.silent = append(p.silent, newDenial(tool, s.ToolInfo.Parameters, false))
 			return
 		}
 		if s.State != "ERROR" || s.ToolInfo.Error == nil {
+			p.recordTool(s.StepIndex, tool, false)
 			return
 		}
 		msg := s.ToolInfo.Error.Message
 		p.lastToolError = strings.TrimSpace(msg)
-		tool := cmp.Or(s.ToolInfo.Name, s.ToolName)
 		byRule := strings.HasSuffix(strings.TrimSpace(msg), "Matches user-configured deny rule.")
 		ask := strings.Contains(msg, "user denied permission")
 		if !byRule && !ask {
+			p.recordTool(s.StepIndex, tool, false)
 			return
 		}
+		p.recordTool(s.StepIndex, tool, true)
 		p.toolDenials = append(p.toolDenials, newDenial(tool, s.ToolInfo.Parameters, byRule))
 	}
+}
+
+func (p *parser) recordTool(index int, name string, denied bool) {
+	if p.toolUses == nil {
+		p.toolUses = map[int]toolUse{}
+	}
+	u := p.toolUses[index]
+	if name != "" {
+		u.name = name
+	}
+	u.denied = u.denied || denied
+	p.toolUses[index] = u
 }
 
 func newDenial(tool string, params map[string]any, byRule bool) toolDenial {
@@ -443,6 +465,18 @@ func (p *parser) Result() agent.Result {
 	if len(byRule) > 0 {
 		res.ByRule = byRule
 	}
+	builtin := map[string]bool{"read_file": true, "write_file": true, "edit_file": true, "run_command": true}
+	otherSeen := map[string]bool{}
+	for _, u := range p.toolUses {
+		if u.name != "" && !u.denied && !builtin[u.name] {
+			otherSeen[u.name] = true
+		}
+	}
+	for name := range otherSeen {
+		res.OtherTools = append(res.OtherTools, name)
+	}
+	slices.Sort(res.OtherTools)
+	res.ToolsKnown = false
 	return res
 }
 

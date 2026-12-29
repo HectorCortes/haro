@@ -266,3 +266,41 @@ func TestTextFallbackAndMalformedLines(t *testing.T) {
 		t.Errorf("%+v", res)
 	}
 }
+
+func TestOtherTools(t *testing.T) {
+	tool := func(index int, state, name, extra string) string {
+		return fmt.Sprintf(`{"event":"step_update","step_update":{"step_index":%d,"state":%q,"step_type":"tool","tool_name":%q,"tool_info":{"name":%q,%s}}}`, index, state, name, name, extra)
+	}
+	const done = `"output":"ok"`
+	const denied = `"error":{"type":"TOOL_ERROR","message":"permission check failed: Matches user-configured deny rule."}`
+	for name, c := range map[string]struct {
+		lines []string
+		names string
+	}{
+		"other tool": {
+			[]string{
+				`{"event":"init","init":{"model":"m"}}`,
+				tool(1, "ACTIVE", "read_file", `"parameters":{"Path":"x"}`),
+				tool(1, "DONE", "read_file", `"parameters":{"Path":"x"},`+done),
+				tool(2, "DONE", "mcp__memory__search", `"parameters":{},`+done),
+				`{"event":"result","result":{"status":"SUCCESS","response":"ok"}}`,
+			}, "mcp__memory__search",
+		},
+		"denied tool": {
+			[]string{
+				tool(1, "ACTIVE", "mcp__memory__write", `"parameters":{}`),
+				tool(1, "ERROR", "mcp__memory__write", `"parameters":{},`+denied),
+				`{"event":"result","result":{"status":"SUCCESS","response":"ok"}}`,
+			}, "",
+		},
+	} {
+		p := Adapter{}.NewParser()
+		for _, l := range c.lines {
+			p.Line([]byte(l))
+		}
+		res := p.Result()
+		if got := strings.Join(res.OtherTools, " "); got != c.names || res.ToolsKnown {
+			t.Errorf("%s: want %q false, got %q %v", name, c.names, got, res.ToolsKnown)
+		}
+	}
+}

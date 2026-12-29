@@ -39,7 +39,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro workflows list
   haro workflows describe <workflow>
   haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF]
-  haro compare <execution> <step> --agent "<cli> [model] [effort]"...   compare models on that step
+  haro compare <execution> <step> --agent "<cli> [model] [effort]"... [--judge "<cli> [model] [effort]"]
   haro status [<execution>]
   haro steps next <execution>
   haro step run <execution> <step> [--harness H] [--model M] [--effort E]
@@ -223,7 +223,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow string
-	var compareAgents stringList
+	var compareAgents, compareJudge stringList
 	var accept bool
 	var opts engine.RunOptions
 	var detach, cascade bool
@@ -262,8 +262,9 @@ func (a *App) commands(all []string) []command {
 		}},
 		{name: "compare", args: []string{"<execution>", "<step>"}, flags: func(fs *flag.FlagSet) {
 			fs.Var(&compareAgents, "agent", "")
+			fs.Var(&compareJudge, "judge", "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.Compare(ctx, p[0], p[1], compareAgents)
+			return e.Compare(ctx, p[0], p[1], compareAgents, compareJudge)
 		}},
 		{name: "status", args: []string{"[<execution>]"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			if len(p) == 0 {
