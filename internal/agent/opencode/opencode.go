@@ -560,7 +560,7 @@ func (p *parser) Result() agent.Result {
 		kind, what, _ := strings.Cut(strings.TrimSuffix(r, ")"), "(")
 		switch kind {
 		case "external_directory":
-			p.res.Denied[rejected[i]] = agent.Access{Path: filepath.FromSlash(strings.TrimSuffix(what, "/*")), Mode: agent.Write}
+			p.res.Denied[rejected[i]] = folders(what)
 			tool, _, _ := strings.Cut(rejected[i], "(")
 			p.res.OnlyRead[rejected[i]] = slices.Contains([]string{"read", "glob", "grep", "list"}, tool)
 		case "bash":
@@ -588,6 +588,16 @@ func (p *parser) Result() agent.Result {
 	slices.Sort(p.res.OtherTools)
 	p.res.ToolsKnown = p.res.Finished && !p.delegated
 	return p.res
+}
+
+// folders separates the ones of a request, which OpenCode prints as FOLDER/*
+// with commas between them. The name of a folder can also have a comma.
+func folders(request string) agent.Access {
+	list := strings.Split(strings.TrimSuffix(request, "/*"), "/*, ")
+	for i, f := range list {
+		list[i] = filepath.FromSlash(f)
+	}
+	return agent.Access{Path: list[0], Mode: agent.Write, Also: list[1:]}
 }
 
 // parts separates the simple commands of a request, which OpenCode prints with
