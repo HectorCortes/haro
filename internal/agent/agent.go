@@ -39,6 +39,9 @@ type Access struct {
 	// Link is another path to the same place, through a symbolic link, when
 	// that is how it is used.
 	Link string `yaml:"-" json:"link,omitempty"`
+	// Also has the other paths of a denial that names several. The CLI may
+	// already let the agent use some of them.
+	Also []string `yaml:"-" json:"-"`
 }
 
 // Paths returns every form of the path.

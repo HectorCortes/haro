@@ -160,11 +160,23 @@ func notApprovable(command string) string {
 // the user's checkout, which it often reaches for by mistake. Asking again for what it already has would not
 // change anything.
 func (s *session) denied(harness string, res agent.Result, access []agent.Access, scratch string) (actions []string, places []agent.Access, stopped bool) {
+	type denial struct {
+		text string
+		file agent.Access
+		ok   bool
+	}
+	var list []denial
 	for _, d := range res.Denials {
 		if s.optional(harness, d) {
 			continue
 		}
 		file, ok := res.Denied[d]
+		for _, f := range s.missing(file, access, scratch) {
+			list = append(list, denial{d, f, ok})
+		}
+	}
+	for _, one := range list {
+		d, file, ok := one.text, one.file, one.ok
 		if ok && file.Command != "" {
 			why := notApprovable(file.Command)
 			if res.ByRule[d] {
@@ -212,6 +224,25 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 		}
 	}
 	return actions, places, stopped
+}
+
+// missing separates the paths of a denial that names several, without the ones
+// that the agent can already use or that are inside another.
+func (s *session) missing(a agent.Access, access []agent.Access, scratch string) []agent.Access {
+	paths := append([]string{a.Path}, a.Also...)
+	a.Also = nil
+	var files, places []agent.Access
+	for _, path := range paths {
+		file := a
+		file.Path = path
+		if place, ok := s.request(file, scratch); len(paths) > 1 && ok && !covered(access, place) && !covered(places, place) {
+			files, places = append(files, file), append(places, place)
+		}
+	}
+	if len(files) == 0 {
+		return []agent.Access{a} // one path, or a denial that asking does not solve
+	}
+	return files
 }
 
 // temporary reports whether what is asked for is the system's temporary folder,
