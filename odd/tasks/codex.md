@@ -79,3 +79,9 @@ Left for later: the documented `PostModelRequest` hook, which would give the usa
 - `TestSameAnswersAsAnotherBuild` (58 answers and prompts) and `TestExecutionOfAnotherBuildContinues` against a build of `c42c2f5`: passed.
 - `govulncheck ./...` reports GO-2026-7038 and GO-2026-6604, both in the standard library of the local Go 1.27 (fixed in 1.27.5 and 1.27.2).
 - The tests were written after the code they cover, not before it.
+
+## How it was made
+
+With `haro run feature` (execution `5ljww6cj`), 15 attempts and at least 16.82 USD at list price, part of it covered by plans: design with Opus 5.6 (8.06), implementation with Sonnet 5.6 (3.86) after GLM-5.3 reached the length limit of an answer and DeepSeek ran out of balance, verification with DeepSeek V4.1 Flash, review with Kimi K3.1 Pro. The reviews found the five defects listed above. In the last round the plan of OpenCode Go reached its 5-hour limit, and Muse Ember and Antigravity took over: both passed.
+
+A read-only step reviews the last commit that Haro recorded, so one review repeated defects that a manual commit had already corrected. It is not part of this change.
