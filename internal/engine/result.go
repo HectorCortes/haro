@@ -134,7 +134,7 @@ func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, 
 		}
 		return
 	}
-	reviewFail := r.Outcome == store.Fail && s.flow.Compare != nil && s.flow.Compare.Review && compareHasJudge(s.flow)
+	reviewFail := err == nil && r.Outcome == store.Fail && s.flow.Compare != nil && s.flow.Compare.Review && compareHasJudge(s.flow)
 	switch {
 	case err != nil:
 		a.Status, a.Reason, a.Message = failed, "invalid_result", err.Error()
