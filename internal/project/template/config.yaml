@@ -33,6 +33,21 @@ harnesses:
     git: read
     # Tools whose denial is only recorded: you are not asked about them.
     optional: []
+  codex:
+    # apply_patch lets the agent edit the files of the worktree of each
+    # execution. Its scratch folder and the folders of the step need no entry.
+    # Add the commands your project needs, for example "Bash(npm test)" or
+    # "Bash(go test *)", where * is any text; reading files is already allowed.
+    # MCP tools are refused unless named here, for example "mcp__memory__*".
+    # Haro needs Codex 0.180.0 or later. It cannot limit what an allowed command
+    # does, which can also run outside Codex's sandbox when the agent asks.
+    allow: [apply_patch]
+    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # a list such as [log, diff], none, or all. With all, an agent can push with
+    # your credentials and change the branches and settings of your repository.
+    git: read
+    # Tools whose denial is only recorded: you are not asked about them.
+    optional: []
 
 # Commands that agents can run without asking you. With "allow: all" they run
 # any command, and you are asked only about the ones in "forbid", the git
@@ -62,9 +77,11 @@ worktree:
 # show_usage: true
 
 # List prices in USD per million tokens, to add a model or change a price for
-# Antigravity without waiting for a new version of Haro. Each entry needs
-# input, output and cache_read. Haro v0.3.0 rejects this setting: everyone who
-# uses the project needs a later one.
+# Antigravity or Codex without waiting for a new version of Haro. Each entry
+# needs input, output and cache_read, and can have cache_write (without it,
+# tokens written to the cache cost as input). Haro v0.3.0 rejects this setting:
+# everyone who uses the project needs a later one, and for cache_write and the
+# codex section above, one with Codex support.
 # prices:
 #   my-new-model:
 #     input: 2.00

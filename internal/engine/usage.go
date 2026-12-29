@@ -163,7 +163,7 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	reported, estimated := attemptCosts(a, known)
 	v.CostUSD = plus(reported, estimated)
 	v.EstimatedCostUSD = estimated
-	if v.CostUSD == nil || known.Partial {
+	if v.CostUSD == nil || known.Partial || known.CostPartial {
 		v.Incomplete.Cost = 1
 	}
 	if known.Models == nil || known.Partial {
@@ -183,7 +183,7 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 		one.CostUSD = plus(m.CostUSD, m.EstimatedCostUSD)
 		one.EstimatedCostUSD = m.EstimatedCostUSD
 		one.Tokens = m.Tokens
-		if one.CostUSD == nil || known.Partial {
+		if one.CostUSD == nil || known.Partial || known.CostPartial {
 			one.Incomplete.Cost = 1
 		}
 		if known.Partial || slices.ContainsFunc(requiredTokens, func(kind string) bool { _, ok := m.Tokens[kind]; return !ok }) {
@@ -198,10 +198,50 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	return v, models
 }
 
+// ofThisAttempt takes from the usage of a whole session what the earlier
+// attempts of the step that used it recorded. What one of them did not record
+// stays in this one. Without the attempts, the usage is unknown.
+func (s *session) ofThisAttempt(ctx context.Context, a *store.Attempt, session string, models []agent.Usage) (own []agent.Usage, partial bool) {
+	if len(models) == 0 || session == "" {
+		return models, false
+	}
+	attempts, err := s.st.Attempts(ctx, s.exec.ID, a.Step)
+	if err != nil {
+		return nil, true
+	}
+	earlier := agent.Tokens{}
+	for _, b := range attempts {
+		if b.Number >= a.Number || b.SessionID != session || b.Harness != a.Harness || b.Usage == nil {
+			continue
+		}
+		for _, m := range b.Usage.Models {
+			for kind, n := range m.Tokens {
+				earlier[kind] += n
+			}
+		}
+	}
+	own = slices.Clone(models)
+	// What a session used is in one entry.
+	tokens := agent.Tokens{}
+	for kind, n := range own[0].Tokens {
+		if n -= earlier[kind]; n < 0 {
+			n, partial = 0, true
+		}
+		tokens[kind] = n
+	}
+	own[0].Tokens = tokens
+	return own, partial
+}
+
 // used records what a CLI said that an attempt used, and estimates its cost at
 // list price when the adapter knows the prices.
-func (s *session) used(a *store.Attempt, res agent.Result, stopped bool) {
+func (s *session) used(ctx context.Context, a *store.Attempt, res agent.Result, stopped bool) {
 	u := &store.Usage{CostReported: res.CostUSD != nil, Partial: res.UsagePartial || stopped, Models: res.Usage}
+	if res.SessionUsage {
+		var below bool
+		u.Models, below = s.ofThisAttempt(ctx, a, res.SessionID, res.Usage)
+		u.Partial = u.Partial || below
+	}
 	if res.CostUSD != nil {
 		a.CostUSD = *res.CostUSD
 	}
@@ -225,6 +265,9 @@ func (s *session) used(a *store.Attempt, res agent.Result, stopped bool) {
 			}
 			m.EstimatedCostUSD = &cost
 			total += cost
+			// A request can cost more over a size, and only the total is known.
+			input := m.Tokens[agent.InputTokens] + m.Tokens[agent.CacheReadTokens] + m.Tokens[agent.CacheWriteTokens]
+			u.CostPartial = u.CostPartial || price.LongRequest > 0 && input > price.LongRequest
 		}
 		if known && len(u.Models) > 0 {
 			u.EstimatedCostUSD = &total
@@ -235,7 +278,7 @@ func (s *session) used(a *store.Attempt, res agent.Result, stopped bool) {
 
 // recoverUsage reads what the CLI printed in an attempt whose end nobody
 // recorded. Without it, the usage stays unknown.
-func (s *session) recoverUsage(a *store.Attempt) {
+func (s *session) recoverUsage(ctx context.Context, a *store.Attempt) {
 	adapter := s.agents[a.Harness]
 	if adapter == nil {
 		return
@@ -246,14 +289,22 @@ func (s *session) recoverUsage(a *store.Attempt) {
 	}
 	defer func() { _ = log.Close() }()
 	parser := adapter.NewParser()
+	if noter, ok := parser.(agent.Noter); ok {
+		// Only for what it says about the models; nothing is decided now.
+		notes := &notes{path: filepath.Join(s.evidenceDir(a.Step, a.Number), notesFile), to: noter}
+		notes.read()
+	}
 	reader := &lines{each: parser.Line}
 	_, _ = io.Copy(reader, log)
 	reader.flush()
 	res := parser.Result()
+	if res.SessionUsage {
+		a.SessionID = res.SessionID
+	}
 	if len(res.Models) > 0 {
 		a.ModelsUsed = res.Models
 	}
-	s.used(a, res, true)
+	s.used(ctx, a, res, true)
 }
 
 // requiredTokens are the kinds without which the tokens of an attempt are

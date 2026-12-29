@@ -138,7 +138,9 @@ type Attempt struct {
 type Usage struct {
 	CostReported bool `json:"cost_reported"`
 	// Partial is true when the attempt may have used more than it was reported.
-	Partial          bool          `json:"partial"`
+	Partial bool `json:"partial"`
+	// CostPartial is true when only the cost may be larger.
+	CostPartial      bool          `json:"cost_partial,omitempty"`
 	EstimatedCostUSD *float64      `json:"estimated_cost_usd,omitempty"`
 	Models           []agent.Usage `json:"models"` // null: the CLI did not say
 }

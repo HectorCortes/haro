@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func realAgents() (claude, opencode, antigravity string) {
+func realAgents() (claude, opencode, antigravity, codex string) {
 	model := func(name, fallback string) string {
 		if v := os.Getenv(name); v != "" {
 			return v
@@ -23,23 +23,29 @@ func realAgents() (claude, opencode, antigravity string) {
 	}
 	return "{harness: claude, model: " + model("HARO_REAL_CLAUDE_MODEL", "haiku") + "}",
 		"{harness: opencode, model: " + model("HARO_REAL_OPENCODE_MODEL", "opencode/deepseek-v4.1-flash-free") + "}",
-		"{harness: antigravity, model: " + model("HARO_REAL_ANTIGRAVITY_MODEL", "gemini-helium-low") + "}"
+		"{harness: antigravity, model: " + model("HARO_REAL_ANTIGRAVITY_MODEL", "gemini-helium-low") + "}",
+		"{harness: codex, model: " + model("HARO_REAL_CODEX_MODEL", "gpt-5.6-luna") + "}"
 }
 
 // TestReal drives the real agent CLIs with the user's own accounts, so it only
 // runs with HARO_REAL=1. Models can be changed with HARO_REAL_CLAUDE_MODEL and
-// HARO_REAL_OPENCODE_MODEL.
+// HARO_REAL_OPENCODE_MODEL, and those of the others with
+// HARO_REAL_ANTIGRAVITY_MODEL and HARO_REAL_CODEX_MODEL.
 func TestReal(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode, _ := realAgents()
+	claude, opencode, _, codex := realAgents()
 	for name, a := range map[string][3]string{
 		"claude":   {claude, claude, claude},
 		"opencode": {opencode, opencode, opencode},
 		"mixed":    {claude, opencode, claude},
+		"codex":    {codex, codex, codex},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("codex"); name == "codex" && err != nil {
+				t.Skip("codex is not installed")
+			}
 			t.Parallel()
 			realFlow(t, a)
 		})
@@ -51,7 +57,8 @@ func TestRealCancellation(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode, antigravity := realAgents()
+	// Codex reports no usage when it is stopped.
+	claude, opencode, antigravity, _ := realAgents()
 	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -100,13 +107,19 @@ func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode, antigravity := realAgents()
+	claude, opencode, antigravity, codex := realAgents()
 	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			realInterruption(t, agent)
 		})
 	}
+	t.Run("codex", func(t *testing.T) {
+		if _, err := exec.LookPath("codex"); err != nil {
+			t.Skip("codex is not installed")
+		}
+		realInterruption(t, codex)
+	})
 	t.Run("antigravity", func(t *testing.T) {
 		if _, err := exec.LookPath("agy"); err != nil {
 			t.Skip("agy is not installed")
@@ -124,7 +137,7 @@ func TestRealAntigravity(t *testing.T) {
 	if _, err := exec.LookPath("agy"); err != nil {
 		t.Skip("agy is not installed")
 	}
-	_, _, antigravity := realAgents()
+	_, _, antigravity, _ := realAgents()
 	p := realProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [`+antigravity+`], instructions: steps/implement.md, timeout_seconds: 120}
@@ -135,6 +148,29 @@ steps:
 	p.ok("step", "complete", id, "implement")
 	u := p.ok("usage", id)
 	if number(t, u, "total.tokens.input")+number(t, u, "total.tokens.output") == 0 {
+		t.Fatal("no tokens reported")
+	}
+}
+
+// TestRealCodex is a short run of the real Codex CLI: it checks that Codex ran
+// Haro's hook, without which the attempt fails.
+func TestRealCodex(t *testing.T) {
+	if os.Getenv("HARO_REAL") != "1" {
+		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
+	}
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("codex is not installed")
+	}
+	_, _, _, codex := realAgents()
+	p := realProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [`+codex+`], instructions: steps/implement.md, timeout_seconds: 300}
+`)
+	id, wt, _ := p.start("--task", "Create two.txt containing: two")
+	p.step("awaiting_close", id, "implement")
+	contains(t, "work", p.read(wt+"/two.txt"), "two")
+	p.ok("step", "complete", id, "implement")
+	if number(t, p.ok("usage", id), "total.tokens.output") == 0 {
 		t.Fatal("no tokens reported")
 	}
 }
@@ -179,7 +215,7 @@ func realProject(t *testing.T, workflow string, env ...string) *proj {
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
-	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\n    optional: ['mcp__*']\nworktree:\n  ignore: [.atl]\n")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\n    optional: ['mcp__*']\n  codex:\n    allow: [apply_patch]\nworktree:\n  ignore: [.atl]\n")
 	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task described above. Use only file editing tools, not the shell.")
 	p.commit("project")
 	return p

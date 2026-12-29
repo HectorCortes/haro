@@ -385,7 +385,8 @@ JSON`
 	v := p.step("failed", cmp, "judge@1")
 	want(t, "reason", get(v, "reason"), "invalid_verdict")
 	contains(t, "message", get(v, "attempts.0.message"), "c is not one of the results")
-	prompt := p.prompt("judge@1")
+	// The paths have the identifier of the execution, which can contain "m3".
+	prompt := strings.ReplaceAll(p.prompt("judge@1"), cmp, "")
 	lacks(t, "judge prompt", prompt, "comparison/c", "c had no changes", "m3")
 
 	p.agent("judge@1", verdictTwoScript("", `["a"]`, `["a"]`))

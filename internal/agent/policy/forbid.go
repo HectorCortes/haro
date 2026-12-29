@@ -1,4 +1,4 @@
-package claude
+package policy
 
 import (
 	"path/filepath"
@@ -15,7 +15,7 @@ import (
 // user approved, which can then be part of other lines. Another program can still
 // run anything: this is a reminder for the agent, not a barrier. With changed,
 // something before the line may alter what an approved command does.
-func (p policy) forbidden(cwd, command string, changed bool) (why string) {
+func (p Policy) forbidden(cwd, command string, changed bool) (why string) {
 	repository := false // set for the rest of the line, wherever git runs
 	shell.Each(cwd, command, changed, func(c shell.Simple) {
 		if why != "" || p.approvedPart(c) {
@@ -59,11 +59,11 @@ func (p policy) forbidden(cwd, command string, changed bool) (why string) {
 // part identifies a simple command that the user approved, and where.
 func part(c shell.Simple) string { return digest(c.Cwd + "\x00" + strings.Join(c.Words, "\x00")) }
 
-func (p policy) approvedPart(c shell.Simple) bool {
+func (p Policy) approvedPart(c shell.Simple) bool {
 	return p.Any && c.Plain && slices.Contains(p.ApprovedParts, part(c))
 }
 
-func (p policy) forbiddenCall(c shell.Simple, repository bool) string {
+func (p Policy) forbiddenCall(c shell.Simple, repository bool) string {
 	words, name := c.Words, filepath.Base(c.Words[0])
 	texts := []string{strings.Join(words, " "), strings.Join(append([]string{name}, words[1:]...), " ")}
 	switch {

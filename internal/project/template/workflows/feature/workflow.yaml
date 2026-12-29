@@ -7,9 +7,10 @@ steps:
     agents:
       - harness: claude
       - harness: opencode
-      # Uncomment to use Antigravity CLI, after choosing to send the project
-      # to another provider.
+      # Uncomment to use Antigravity CLI or Codex CLI, after choosing to send
+      # the project to another provider.
       # - harness: antigravity
+      # - harness: codex
     instructions: steps/design.md
     produces: [design.md]
 
@@ -19,9 +20,10 @@ steps:
     agents:
       - harness: claude
       - harness: opencode
-      # Uncomment to use Antigravity CLI, after choosing to send the project
-      # to another provider.
+      # Uncomment to use Antigravity CLI or Codex CLI, after choosing to send
+      # the project to another provider.
       # - harness: antigravity
+      # - harness: codex
     instructions: steps/implement.md
     requires: [design.md]
 
@@ -38,9 +40,10 @@ steps:
     agents:
       - harness: claude
       - harness: opencode
-      # Uncomment to use Antigravity CLI, after choosing to send the project
-      # to another provider.
+      # Uncomment to use Antigravity CLI or Codex CLI, after choosing to send
+      # the project to another provider.
       # - harness: antigravity
+      # - harness: codex
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]

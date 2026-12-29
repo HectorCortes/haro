@@ -15,13 +15,13 @@ func TestRealCommandApproval(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode, antigravity := realAgents()
-	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity} {
+	claude, opencode, antigravity, codex := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity, "codex": codex} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if name == "antigravity" {
-				if _, err := exec.LookPath("agy"); err != nil {
-					t.Skip("agy is not installed")
+			if binary := map[string]string{"antigravity": "agy", "codex": "codex"}[name]; binary != "" {
+				if _, err := exec.LookPath(binary); err != nil {
+					t.Skip(binary + " is not installed")
 				}
 			}
 			p := realProject(t, `version: 1
@@ -52,13 +52,13 @@ func TestRealAnyCommand(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
 	}
-	claude, opencode, antigravity := realAgents()
-	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity} {
+	claude, opencode, antigravity, codex := realAgents()
+	for name, agent := range map[string]string{"claude": claude, "opencode": opencode, "antigravity": antigravity, "codex": codex} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if name == "antigravity" {
-				if _, err := exec.LookPath("agy"); err != nil {
-					t.Skip("agy is not installed")
+			if binary := map[string]string{"antigravity": "agy", "codex": "codex"}[name]; binary != "" {
+				if _, err := exec.LookPath(binary); err != nil {
+					t.Skip(binary + " is not installed")
 				}
 			}
 			p := realProject(t, `version: 1
