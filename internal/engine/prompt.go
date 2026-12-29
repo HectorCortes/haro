@@ -113,12 +113,18 @@ func commandsText(in agent.Invocation, before string) string {
 func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string, in agent.Invocation, feedback string, previous map[string][]byte) (string, error) {
 	var b strings.Builder
 	section := func(title, body string) { fmt.Fprintf(&b, "# %s\n\n%s\n\n", title, strings.TrimSpace(body)) }
+	isJudge := isCompareJudge(def) && s.flow.Compare != nil
+	prefix := ""
+	if isJudge {
+		prefix = "What was asked: "
+	}
+	asked := func(title, body string) { section(prefix+title, body) }
 
-	compareCandidate := isCompareCandidate(def) && s.flow.Compare != nil
+	compareAgent := isCompareAgent(def) && s.flow.Compare != nil
 	dir := s.active().Dir
 	place := "your worktree"
 	operating := fmt.Sprintf(operatingText, dir, s.exec.Branch)
-	if compareCandidate {
+	if compareAgent {
 		place = "this copy"
 		operating = fmt.Sprintf(compareOperatingText, dir)
 	} else if def.ReadOnly {
@@ -192,8 +198,15 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		operating += note
 	}
 	section("How to work", operating)
+	if isJudge {
+		text, err := s.judgeText(ctx, def)
+		if err != nil {
+			return "", err
+		}
+		section("Your step: compare results", text)
+	}
 	if s.exec.Task != "" {
-		section("Task", s.exec.Task)
+		asked("Task", s.exec.Task)
 	}
 	// Without it, a later step would judge the work by requirements that changed.
 	given, err := s.ancestorFeedback(ctx, def)
@@ -201,18 +214,20 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		return "", err
 	}
 	for _, f := range given {
-		section("Feedback given to "+f.Step, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(f.Given, "\n\n"))
+		asked("Feedback given to "+f.Step, "Already sent to that step, oldest first. Where it changes what the task or an artifact asks, it prevails.\n\n"+strings.Join(f.Given, "\n\n"))
 	}
 	stepName := def.ID
 	if def.Compare != nil && def.Compare.Original != "" {
 		stepName = def.Compare.Original
+	} else if isJudge {
+		stepName = s.flow.Compare.Step
 	}
-	section("Step: "+stepName, def.InstructionsText)
+	asked("Step: "+stepName, def.InstructionsText)
 	if def.Item != nil {
-		section(s.itemContext(def))
+		asked(s.itemContext(def))
 	}
 	for _, k := range def.Skills {
-		section("Skill: "+k.Path, k.Text)
+		asked("Skill: "+k.Path, k.Text)
 	}
 	inputs, err := s.inputs(ctx, def)
 	if err != nil {
@@ -226,19 +241,19 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		case !utf8.Valid(in.data):
 			text = fmt.Sprintf("(binary file of %d bytes, available at %s/%s)", len(in.data), artifactsDir, in.name)
 		}
-		section("Artifact: "+in.name, text)
+		asked("Artifact: "+in.name, text)
 	}
 	if changes, err := s.changesSoFar(ctx); err != nil {
 		return "", err
 	} else if changes != "" {
-		section("Changes so far", changes)
+		asked("Changes so far", changes)
 	}
 	attempts, err := s.st.Attempts(ctx, s.exec.ID, def.ID)
 	if err != nil {
 		return "", err
 	}
 	attempts = slices.DeleteFunc(attempts, func(a store.Attempt) bool { return a.Status == "running" })
-	if compareCandidate {
+	if compareAgent {
 		attempts = nil
 	}
 	if len(attempts) > 0 {
@@ -265,14 +280,14 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		if last.Output != "" {
 			prior += "\n\nIts final message:\n\n" + redact.Bound(last.Output, maxPriorText)
 		}
-		section("Previous attempt", prior)
+		asked("Previous attempt", prior)
 		for _, name := range def.Produces {
 			if data := previous[name]; len(data) > 0 && utf8.Valid(data) {
 				how := "complete"
 				if len(s.lastList(name)) > 0 {
 					how = "with all its items" // some can have only their id
 				}
-				section("Previous version of "+name, "Write the file again, "+how+", even if it does not change.\n\n"+string(data))
+				asked("Previous version of "+name, "Write the file again, "+how+", even if it does not change.\n\n"+string(data))
 			}
 		}
 	}
@@ -280,11 +295,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	for _, a := range attempts {
 		if a.Feedback != "" && a.Feedback != feedback {
 			n++
-			section(fmt.Sprintf("Earlier feedback %d", n), a.Feedback)
+			asked(fmt.Sprintf("Earlier feedback %d", n), a.Feedback)
 		}
 	}
 	if feedback != "" {
-		section("Feedback to address now", feedback)
+		asked("Feedback to address now", feedback)
 	}
 	if b.Len() > maxPrompt {
 		return "", fail("context_too_large", "the context of %s is %d bytes; the limit is %d", def.ID, b.Len(), maxPrompt)
@@ -295,7 +310,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 // ancestorFeedback returns the feedback each ancestor step had received when
 // this step prepares its prompt.
 func (s *session) ancestorFeedback(ctx context.Context, def *workflow.Step) ([]workflow.CompareFeedback, error) {
-	if isCompareCandidate(def) && s.flow.Compare != nil {
+	if isCompareAgent(def) && s.flow.Compare != nil {
 		return s.flow.Compare.FeedbackGiven, nil
 	}
 	ancestors := s.flow.Ancestors(def.ID)

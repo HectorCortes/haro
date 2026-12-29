@@ -121,3 +121,59 @@ func TestFailureShowsTheCause(t *testing.T) {
 		}
 	}
 }
+
+func TestOtherTools(t *testing.T) {
+	use := func(tool, state, msg string) string {
+		return `{"type":"tool_use","part":{"tool":"` + tool + `","state":{"status":"` + state + `","input":{},"error":"` + msg + `"}}}`
+	}
+	stop := `{"type":"step_finish","part":{"reason":"stop"}}`
+	for name, c := range map[string]struct {
+		lines []string
+		names string
+		known bool
+	}{
+		"used, built-in and denied": {
+			[]string{
+				use("mcp__memory__search", "completed", ""),
+				use("read", "completed", ""),
+				use("mcp__memory__write", "error", ruleMessage),
+				stop,
+			}, "mcp__memory__search", true,
+		},
+		"delegated to subagents": {
+			[]string{use("task", "completed", ""), stop}, "", false,
+		},
+		"denied task still delegates": {
+			[]string{use("task", "error", ruleMessage), stop}, "", false,
+		},
+		"stopped before the end": {
+			[]string{use("mcp__memory__search", "completed", "")}, "mcp__memory__search", false,
+		},
+		"only built-ins": {
+			[]string{use("bash", "completed", ""), use("todowrite", "completed", ""), use("websearch", "completed", ""), use("patch", "completed", ""), stop}, "", true,
+		},
+	} {
+		p := Adapter{}.NewParser()
+		for _, l := range c.lines {
+			p.Line([]byte(l))
+		}
+		res := p.Result()
+		if got := strings.Join(res.OtherTools, " "); got != c.names || res.ToolsKnown != c.known {
+			t.Errorf("%s: want %q %v, got %q %v", name, c.names, c.known, got, res.ToolsKnown)
+		}
+	}
+}
+
+func TestRemovedToolIgnoresOtherBuiltins(t *testing.T) {
+	message := func(tool string) map[string]any {
+		return map[string]any{"tool": tool, "error": "Tool " + tool + " is unavailable tool. Available tools: bash, read."}
+	}
+	for _, tool := range []string{"websearch", "todoread", "patch"} {
+		if got := removedTool(message(tool)); got != "" {
+			t.Errorf("%s was taken for a removed built-in tool: %q", tool, got)
+		}
+	}
+	if got := removedTool(message("edit")); got != "edit" {
+		t.Errorf("edit should still be reported as removed, got %q", got)
+	}
+}

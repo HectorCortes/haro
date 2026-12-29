@@ -124,6 +124,10 @@ type Result struct {
 	Usage []Usage
 	// UsagePartial is true when the CLI may have used more than it reported.
 	UsagePartial bool
+	// OtherTools lists the tools the CLI used that are not its own built-in ones.
+	OtherTools []string
+	// ToolsKnown is true when the CLI output makes OtherTools complete.
+	ToolsKnown bool
 }
 
 // Usage is what one model used.

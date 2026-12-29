@@ -117,10 +117,28 @@ func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, 
 	if a.Status != succeeded {
 		return
 	}
+	if isCompareJudge(def) && s.flow.Compare != nil {
+		switch {
+		case err != nil:
+			a.Status, a.Reason, a.Message = failed, "invalid_result", err.Error()
+		case r.Outcome == store.NeedsAccess:
+			a.Status, a.Reason, a.Message = failed, reportedFailure, "the agent reported a failure: "+r.Summary
+		case r.Outcome == store.Fail:
+			if verr := s.checkVerdict(); verr != nil {
+				a.Status, a.Reason, a.Message = failed, reportedFailure, "the agent reported a failure: "+r.Summary
+			}
+		default:
+			if verr := s.checkVerdict(); verr != nil {
+				a.Status, a.Reason, a.Message = failed, "invalid_verdict", verr.Error()
+			}
+		}
+		return
+	}
+	reviewFail := r.Outcome == store.Fail && s.flow.Compare != nil && s.flow.Compare.Review && compareHasJudge(s.flow)
 	switch {
 	case err != nil:
 		a.Status, a.Reason, a.Message = failed, "invalid_result", err.Error()
-	case r.Outcome != store.Pass:
+	case r.Outcome != store.Pass && !reviewFail:
 		a.Status, a.Reason, a.Message = failed, reportedFailure, "the agent reported a failure: "+r.Summary
 	case slices.ContainsFunc(def.Produces, s.repeats):
 		files, err := s.readProduced(def)

@@ -229,6 +229,13 @@ type parser struct {
 	res   agent.Result
 	calls map[string]call // file tools and commands used, by their identifier
 	rules []call          // the ones a rule denied
+	// allCalls has every tool call by its identifier, to find tools that are
+	// not Claude Code's own and denied calls.
+	allCalls   map[string]call
+	deniedIDs  map[string]bool
+	deniedKeys map[string]bool
+	taskIDs    map[string]bool
+	children   map[string]bool
 	// answers has what each answer used, by its identifier, until a result
 	// says the total.
 	answers map[string]agent.Usage
@@ -263,6 +270,12 @@ func (p *parser) Line(line []byte) {
 	if ev.Type == "assistant" && ev.Parent == "" { // subagents choose their own model
 		p.answered(ev.Message)
 	}
+	if (ev.Type == "assistant" || ev.Type == "user") && ev.Parent != "" {
+		if p.children == nil {
+			p.children = map[string]bool{}
+		}
+		p.children[ev.Parent] = true
+	}
 	if ev.Type == "assistant" || ev.Type == "user" {
 		p.watch(ev.Message)
 	}
@@ -275,6 +288,12 @@ func (p *parser) Line(line []byte) {
 	}
 	p.ended = true
 	p.res.Text, p.res.CostUSD, p.res.Usage, p.res.UsagePartial = ev.Result, ev.Cost, usage(ev.Usage), false
+	if p.deniedKeys == nil {
+		p.deniedKeys = map[string]bool{}
+	}
+	for _, d := range ev.Denials {
+		p.deniedKeys[callKey(d.Tool, d.Input)] = true
+	}
 	for i, d := range append(ev.Denials, p.rules...) {
 		denial := describe(d.Tool, d.Input)
 		if i >= len(ev.Denials) {
@@ -361,17 +380,68 @@ func (p *parser) watch(message json.RawMessage) {
 	}
 	for _, c := range m.Content {
 		switch {
-		case c.Type == "tool_use" && (c.Name == "Bash" || target(c.Name, c.Input) != ""):
-			if p.calls == nil {
-				p.calls = map[string]call{}
+		case c.Type == "tool_use":
+			used := call{Tool: c.Name, Input: c.Input}
+			if p.allCalls == nil {
+				p.allCalls = map[string]call{}
 			}
-			p.calls[c.ID] = call{c.Name, c.Input}
+			if c.ID != "" {
+				p.allCalls[c.ID] = used
+			}
+			if c.Name == "Task" || c.Name == "Agent" {
+				if p.taskIDs == nil {
+					p.taskIDs = map[string]bool{}
+				}
+				p.taskIDs[c.ID] = true
+			}
+			if c.Name == "Bash" || target(c.Name, c.Input) != "" {
+				if p.calls == nil {
+					p.calls = map[string]call{}
+				}
+				p.calls[c.ID] = used
+			}
 		case c.Type == "tool_result" && c.IsError && (strings.Contains(string(c.Content), ruleDenied) || strings.Contains(string(c.Content), commandDenied)):
+			if p.deniedIDs == nil {
+				p.deniedIDs = map[string]bool{}
+			}
+			p.deniedIDs[c.Use] = true
 			if used, ok := p.calls[c.Use]; ok {
 				p.rules = append(p.rules, used)
 			}
 		}
 	}
+}
+
+func callKey(tool string, input map[string]any) string {
+	data, _ := json.Marshal(input)
+	return tool + "\x00" + string(data)
+}
+
+func (p *parser) tools() (names []string, known bool) {
+	seen := map[string]bool{}
+	for id, c := range p.allCalls {
+		if !strings.HasPrefix(c.Tool, "mcp__") {
+			continue
+		}
+		if p.deniedIDs[id] || p.deniedKeys[callKey(c.Tool, c.Input)] {
+			continue
+		}
+		seen[c.Tool] = true
+	}
+	for name := range seen {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	known = p.ended
+	if known {
+		for id := range p.taskIDs {
+			if !p.children[id] {
+				known = false
+				break
+			}
+		}
+	}
+	return names, known
 }
 
 // answered records the model of a message. Claude Code marks with <synthetic>
@@ -416,18 +486,18 @@ func (p *parser) answer(message json.RawMessage) {
 }
 
 func (p *parser) Result() agent.Result {
-	if p.ended || len(p.answers) == 0 {
-		return p.res
-	}
-	// It was killed: this is less than what it used.
-	models := map[string]agent.Tokens{}
-	for _, u := range p.answers {
-		models[u.Model] = models[u.Model].Plus(u.Tokens)
-	}
 	res := p.res
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		res.Usage = append(res.Usage, agent.Usage{Model: name, Tokens: models[name]})
+	if !p.ended && len(p.answers) > 0 {
+		// It was killed: this is less than what it used.
+		models := map[string]agent.Tokens{}
+		for _, u := range p.answers {
+			models[u.Model] = models[u.Model].Plus(u.Tokens)
+		}
+		for _, name := range slices.Sorted(maps.Keys(models)) {
+			res.Usage = append(res.Usage, agent.Usage{Model: name, Tokens: models[name]})
+		}
 	}
+	res.OtherTools, res.ToolsKnown = p.tools()
 	return res
 }
 

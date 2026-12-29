@@ -790,6 +790,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
+	if s.flow.Compare != nil && (isCompareCandidate(def) || isCompareCheck(def)) && judgesActive(s.flow, s.steps) {
+		return nil, fail("invalid_state", "cannot skip %s while a judge step is running, awaiting close or completed; skip the judge steps first", step)
+	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
 	if def.ReadOnly {
 		if s.flow.Compare != nil {
@@ -846,6 +849,21 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		}
 	}
 	wasStatus, wasReason := st.Status, st.Reason
+	var autoJudges []*store.Step
+	if s.flow.Compare != nil && compareHasJudge(s.flow) && (isCompareCandidate(def) || isCompareCheck(def)) {
+		overrides := map[string]string{step: skipped}
+		for _, chk := range checkSteps {
+			overrides[chk.ID] = skipped
+		}
+		if s.compareViableCount(overrides) < 2 {
+			for i := range s.steps {
+				jd := s.flow.Step(s.steps[i].ID)
+				if isCompareJudge(jd) && !done(s.steps[i].Status) {
+					autoJudges = append(autoJudges, &s.steps[i])
+				}
+			}
+		}
+	}
 	st.Status, st.Reason = skipped, reason
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
@@ -872,6 +890,12 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 				d.Status, d.Reason = completed, ""
 				tx.SaveStep(id, d)
 			}
+		}
+		for _, jd := range autoJudges {
+			prevStatus, prevReason := jd.Status, jd.Reason
+			jd.Status, jd.Reason = skipped, "fewer than two results left"
+			tx.SaveStep(id, jd)
+			tx.Event(id, jd.ID, "step_skipped", map[string]any{"reason": jd.Reason, "was_status": prevStatus, "was_reason": prevReason})
 		}
 	}); err != nil {
 		return nil, err
