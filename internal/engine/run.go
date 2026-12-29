@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -247,7 +248,15 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 			feedback = s.flow.Compare.Feedback
 		}
 	}
-	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback)
+	// The copy starts at the tip of the branch, taken once while the
+	// execution's lock is held.
+	start, warning := s.copyStart(ctx, def)
+	s.copyWarning = warning
+	eventCommit := ""
+	if before == nil { // a kept copy can be on an older commit
+		eventCommit = start
+	}
+	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback, eventCommit, warning)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +264,7 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	abort := func(err error) (*StepResult, error) {
 		return s.failAttempt(ctx, st, started, dir, err, res)
 	}
-	if err := s.ensureCopy(ctx, st, def, forceNew, before != nil); err != nil {
+	if err := s.ensureCopy(ctx, st, def, forceNew, before != nil, start); err != nil {
 		return abort(err)
 	}
 	if before != nil && !s.reusedCopy {
@@ -349,19 +358,27 @@ func (s *session) closeCommandStep(ctx context.Context, st *store.Step, def *wor
 }
 
 // beginAttempt records an attempt before a read-only step prepares its copy,
-// so a preparation that fails leaves an attempt with no cost.
-func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.Candidate, feedback string) (*store.Attempt, string, error) {
-	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+// so a preparation that fails leaves an attempt with no cost. commit and
+// warning, when not empty, say where the copy starts and what it leaves out.
+func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.Candidate, feedback, commit, warning string) (*store.Attempt, string, error) {
+	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: warning}
 	dir := s.evidenceDir(st.ID, a.Number)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", err
 	}
 	id := s.exec.ID
 	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
+	detail := map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model}
+	if commit != "" {
+		detail["commit"] = commit
+	}
+	if warning != "" {
+		detail["warning"] = warning
+	}
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
 		tx.CreateAttempt(id, a)
-		tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
+		tx.Event(id, st.ID, "attempt_started", detail)
 	}); err != nil {
 		return nil, "", err
 	}
@@ -684,7 +701,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			}
 			st, def = fresh, freshDef
 		}
-		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback}
+		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: s.copyWarning}
 	}
 	dir := s.evidenceDir(st.ID, a.Number)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -709,10 +726,22 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	id := s.exec.ID
 	if started == nil {
 		st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
+		detail := map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model}
+		if def.ReadOnly {
+			if a.Warning != "" {
+				detail["warning"] = a.Warning
+			}
+			// The copy is prepared by now; its marker is the commit it is on.
+			if before == nil {
+				if commit, marked := s.copyCommit(st.ID); marked {
+					detail["commit"] = commit
+				}
+			}
+		}
 		if err := s.st.Update(ctx, func(tx *store.Tx) {
 			tx.SaveStep(id, st)
 			tx.CreateAttempt(id, a)
-			tx.Event(id, st.ID, "attempt_started", map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model})
+			tx.Event(id, st.ID, "attempt_started", detail)
 		}); err != nil {
 			return nil, err
 		}
@@ -1008,11 +1037,34 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 		return nil, err
 	}
 	attempts, err := e.st.Attempts(ctx, id, step)
+	if err != nil {
+		return nil, err
+	}
+	// The warning of a read-only attempt is kept in its attempt_started event,
+	// not in the state, so an earlier Haro can still open it.
+	warnings := map[int]string{}
+	if events, err := e.st.Events(ctx, id); err == nil {
+		for _, ev := range events {
+			if ev.Type != "attempt_started" || ev.Step != step {
+				continue
+			}
+			var d struct {
+				Attempt int    `json:"attempt"`
+				Warning string `json:"warning"`
+			}
+			if json.Unmarshal(ev.Detail, &d) == nil && d.Warning != "" {
+				warnings[d.Attempt] = d.Warning
+			}
+		}
+	}
 	list := []AttemptView{}
 	for _, a := range attempts {
+		if a.Warning == "" {
+			a.Warning = warnings[a.Number]
+		}
 		list = append(list, newAttemptView(a, s.evidenceDir(step, a.Number)))
 	}
-	return list, err
+	return list, nil
 }
 
 // WaitView is the state of a step after waiting for it.

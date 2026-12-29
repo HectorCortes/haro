@@ -16,8 +16,10 @@ const maxUncommitted = 200
 
 // changesSoFar leaves in the worktree a diff of what earlier steps changed and
 // returns how to use it, or "" when nothing has changed. Agents can therefore
-// review the work with any CLI and without permission to run git.
-func (s *session) changesSoFar(ctx context.Context) (string, error) {
+// review the work with any CLI and without permission to run git. For a
+// read-only step the diff ends at the commit of its copy, also when the copy
+// was kept on an older commit.
+func (s *session) changesSoFar(ctx context.Context, def *workflow.Step) (string, error) {
 	var diff string
 	if s.flow != nil && s.flow.Compare != nil {
 		data, err := os.ReadFile(s.runDir(s.exec.ID, "changes.diff"))
@@ -26,8 +28,14 @@ func (s *session) changesSoFar(ctx context.Context) (string, error) {
 		}
 		diff = string(data)
 	} else {
+		end := s.exec.HeadCommit
+		if def.ReadOnly {
+			if commit, marked := s.copyCommit(def.ID); marked {
+				end = commit
+			}
+		}
 		var err error
-		if diff, err = s.active().Patch(ctx, s.exec.BaseCommit, s.exec.HeadCommit); err != nil {
+		if diff, err = s.active().Patch(ctx, s.exec.BaseCommit, end); err != nil {
 			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 		}
 	}

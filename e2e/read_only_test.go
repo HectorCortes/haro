@@ -549,6 +549,194 @@ echo SECOND > .haro/artifacts/review.md`)
 	p.ok("step", "complete", id, "review")
 }
 
+func TestReadOnlyCopyStartsAtTheBranchTip(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: claude}], instructions: steps/implement.md}
+  - {id: review, type: agent, read_only: true, depends_on: [implement], agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+  - {id: probe, type: command, read_only: true, depends_on: [review], run: "test -f manual.txt"}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	p.agent("implement", `echo impl > impl.txt`)
+	id, wt, _ := p.start()
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement")
+	// a commit made by hand in the execution's worktree, after the last closed step
+	p.write(filepath.Join(wt, "manual.txt"), "manual\n")
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "manual fix")
+	p.agent("review", `test -f manual.txt || exit 1
+test -f impl.txt || exit 1
+FAIL=no`)
+	v := p.step("failed", id, "review")
+	want(t, "no warning", get(v, "attempts.0.warning"), "")
+	// a second manual commit before the review is repeated
+	p.write(filepath.Join(wt, "manual2.txt"), "second\n")
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "second manual fix")
+	p.agent("review", `test -f manual.txt || exit 1
+test -f manual2.txt || exit 1
+grep -q manual.txt .haro/artifacts/changes.diff || exit 1
+grep -q manual2.txt .haro/artifacts/changes.diff || exit 1
+echo REPORT > .haro/artifacts/review.md`)
+	p.step("awaiting_close", id, "review")
+	contains(t, "diff of the new copy", p.read(filepath.Join(readOnlyCopy(wt, id, "review"), ".haro/artifacts/changes.diff")), "manual.txt", "manual2.txt")
+	p.ok("step", "complete", id, "review")
+	p.step("completed", id, "probe") // a command step works on the same commit
+}
+
+func TestReadOnlyWarnsAboutUncommittedChanges(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude}, {harness: opencode}], instructions: steps/review.md, produces: [review.md]}
+  - {id: probe, type: command, read_only: true, depends_on: [review], run: "test -f uncommitted.txt"}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	id, wt, branch := p.start()
+	p.write(filepath.Join(wt, "uncommitted.txt"), "draft\n")
+	p.agent("review", `echo REPORT > .haro/artifacts/review.md
+sleep 2
+NAME_FAIL=claude`) // the first agent fails after a while; the second takes over
+	v := p.ok("step", "run", id, "review", "--detach")
+	contains(t, "warning at start", get(v, "attempt.warning"), "uncommitted changes", wt, "uncommitted.txt", "not in the copy of review", "commit them on "+branch)
+	w := p.ok("step", "wait", id, "review")
+	contains(t, "warning after a second agent took over", get(w, "last_attempt.warning"), "uncommitted.txt")
+	out := p.ok("step", "output", id, "review")
+	contains(t, "first attempt", get(out, "attempts.0.warning"), "uncommitted.txt")
+	contains(t, "second attempt", get(out, "attempts.1.warning"), "uncommitted.txt")
+	p.ok("step", "complete", id, "review")
+	r := p.ok("report", id)
+	contains(t, "report", get(r, "steps.0.history.1.warning"), "uncommitted.txt")
+	// once the changes are committed, the warning is gone
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "commit the draft")
+	res := p.step("completed", id, "probe")
+	want(t, "no warning", get(res, "attempts.0.warning"), "")
+}
+
+func TestReadOnlyCommandWarnsBesideAStepWaitingToBeClosed(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: claude}], instructions: steps/implement.md}
+  - {id: probe, type: command, read_only: true, run: "true"}
+`)
+	p.agent("implement", `echo w > w.txt`)
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "implement")
+	res := p.step("completed", id, "probe")
+	contains(t, "warning", get(res, "attempts.0.warning"), "uncommitted changes", "w.txt", "not in the copy of probe")
+	p.ok("step", "complete", id, "implement")
+}
+
+func TestReadOnlyRewrittenHistoryWorksOnTheRecordedCommit(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: claude}], instructions: steps/implement.md}
+  - {id: review, type: agent, read_only: true, depends_on: [implement], agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	p.agent("implement", `echo original > impl.txt`)
+	id, wt, _ := p.start()
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement")
+	// the closed commit is amended by hand in the execution's worktree
+	p.write(filepath.Join(wt, "impl.txt"), "amended\n")
+	p.git("-C", wt, "commit", "--amend", "-aqm", "amended")
+	p.agent("review", `test "$(cat impl.txt)" = original || exit 1
+echo REPORT > .haro/artifacts/review.md`)
+	v := p.step("awaiting_close", id, "review")
+	contains(t, "warning", get(v, "attempts.0.warning"), "no longer in the history", "works on that commit", "repeat review")
+	p.ok("step", "complete", id, "review")
+}
+
+func TestReadOnlyFailoverInKeptCopyGetsTheDiffOfThatCopy(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude}, {harness: opencode}], instructions: steps/review.md, produces: [review.md]}
+  - {id: implement, type: agent, agents: [{harness: claude}], instructions: steps/implement.md}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	ext := p.folder("ext")
+	p.agent("review", `DENY_READ="`+ext+`/note.txt"; RESULT='{"outcome":"needs_access","summary":"stopped","findings":[]}'`)
+	id, wt, _ := p.start()
+	p.step("awaiting_approval", id, "review")
+	p.agent("implement", `echo later > impl.txt`)
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement") // the branch advanced while the review waits
+	p.ok("step", "allow", id, "review")
+	p.agent("review", `NAME_FAIL=claude # the session that continued cannot finish
+test ! -f impl.txt || exit 1
+grep -q impl.txt .haro/artifacts/changes.diff && exit 1
+echo REPORT > .haro/artifacts/review.md`)
+	p.step("awaiting_close", id, "review")
+	if diff, err := os.ReadFile(filepath.Join(readOnlyCopy(wt, id, "review"), ".haro/artifacts/changes.diff")); err == nil && strings.Contains(string(diff), "impl.txt") {
+		t.Fatalf("the diff is not the one of the copy:\n%s", diff)
+	}
+	p.ok("step", "complete", id, "review")
+}
+
+func TestReadOnlyUnmarkedCopyPatchSkipsManualCommits(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: claude}], instructions: steps/implement.md}
+  - {id: review, type: agent, read_only: true, depends_on: [implement], agents: [{harness: claude}], instructions: steps/review.md, produces: [review.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	p.agent("implement", `echo impl > impl.txt`)
+	id, wt, branch := p.start()
+	p.step("awaiting_close", id, "implement")
+	p.ok("step", "complete", id, "implement")
+	p.write(filepath.Join(wt, "manual.txt"), "manual\n")
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "manual fix")
+	// a copy left without its marker, as when Haro was killed while preparing it
+	copyDir := readOnlyCopy(wt, id, "review")
+	p.git("worktree", "add", "--quiet", "--detach", copyDir, branch)
+	p.write(filepath.Join(copyDir, "stale.txt"), "stale")
+	p.ok("step", "skip", id, "review", "--reason", "not needed")
+	patch := p.read(p.run(id) + "/attempts/review/0/changes.patch")
+	contains(t, "patch", patch, "stale.txt")
+	lacks(t, "manual commit in the patch", patch, "manual.txt")
+}
+
+func TestReadOnlyItemCopyIncludesManualCommits(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: list, type: agent, agents: [{harness: claude}], instructions: steps/design.md, produces: [tasks.json]}
+  - id: task
+    depends_on: [list]
+    for_each: tasks.json
+    steps:
+      - {id: check, type: agent, read_only: true, agents: [{harness: claude}], instructions: steps/review.md, produces: [notes.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	p.agent("list", `mkdir -p .haro/artifacts; printf '%s' '`+items("t0")+`' > .haro/artifacts/tasks.json`)
+	id, wt, _ := p.start()
+	p.step("awaiting_close", id, "list")
+	p.ok("step", "complete", id, "list")
+	p.write(filepath.Join(wt, "manual.txt"), "manual\n")
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "manual fix")
+	p.agent("check@t0", `test -f manual.txt || exit 1
+mkdir -p .haro/artifacts/task/$HARO_ITEM
+echo N-$HARO_ITEM > .haro/artifacts/task/$HARO_ITEM/notes.md`)
+	p.step("awaiting_close", id, "check@t0")
+	p.ok("step", "complete", id, "check@t0")
+}
+
 func TestReadOnlyRefusedApprovalSkipRemovesCopyAndUnblocksNextStep(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, `version: 1

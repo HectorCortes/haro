@@ -119,7 +119,11 @@ type Attempt struct {
 	Message    string   `json:"message,omitempty"`
 	Output     string   `json:"output,omitempty"`
 	Feedback   string   `json:"feedback,omitempty"`
-	Denials    []string `json:"denied_permissions,omitempty"`
+	// Warning says what a read-only attempt works without: uncommitted
+	// changes of the main worktree, or commits that left the branch. It is
+	// kept in the attempt_started event, not in the state.
+	Warning string   `json:"warning,omitempty"`
+	Denials []string `json:"denied_permissions,omitempty"`
 	// Access lists what the agent needs the user to approve.
 	Access    []agent.Access `json:"access_requested,omitempty"`
 	CostUSD   float64        `json:"cost_usd,omitempty"`

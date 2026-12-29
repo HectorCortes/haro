@@ -243,7 +243,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		}
 		asked("Artifact: "+in.name, text)
 	}
-	if changes, err := s.changesSoFar(ctx); err != nil {
+	if changes, err := s.changesSoFar(ctx, def); err != nil {
 		return "", err
 	} else if changes != "" {
 		asked("Changes so far", changes)

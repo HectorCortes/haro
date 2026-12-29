@@ -184,10 +184,12 @@ type session struct {
 	wt       gitrepo.Repo
 	// stepWT is the copy of a read-only step while it is active. freshCopy
 	// says that this attempt starts in a new copy, and reusedCopy whether an
-	// existing copy was found.
+	// existing copy was found. copyWarning is what the copy of the read-only
+	// step being run leaves out; it reaches every attempt of the run.
 	stepWT       gitrepo.Repo
 	freshCopy    bool
 	reusedCopy   bool
+	copyWarning  string
 	copyOutcomes map[string]copyOutcome
 }
 
