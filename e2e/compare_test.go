@@ -103,6 +103,36 @@ echo candidate > feature.txt`
 	lacks(t, "other step", prompt, "# Step: implement@a")
 }
 
+func TestCompareReviewAfterAManualCommitStartsThere(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: review, type: agent, read_only: true, agents: [{harness: claude, model: m1}], instructions: steps/review.md, produces: [review.md]}
+`)
+	p.write(".haro/workflows/flow/steps/review.md", "REVIEW")
+	p.commit("review instructions")
+	id, wt, _ := p.start()
+	p.write(filepath.Join(wt, "manual.txt"), "manual\n")
+	p.git("-C", wt, "add", "-A")
+	p.git("-C", wt, "commit", "-qm", "manual fix")
+	tip := p.git("-C", wt, "rev-parse", "HEAD")
+	p.agent("review", `echo REPORT > .haro/artifacts/review.md`)
+	p.step("awaiting_close", id, "review")
+	p.ok("step", "complete", id, "review")
+	v := p.ok("compare", id, "review", "--agent", "claude m1", "--agent", "opencode p/m2")
+	want(t, "start", get(v, "comparison.start_commit"), tip)
+	cmp := v["execution_id"].(string)
+	script := `test -f manual.txt || exit 1
+echo REPORT > .haro/artifacts/review.md`
+	p.agent("review@a", script)
+	p.agent("review@b", script)
+	p.step("awaiting_close", cmp, "review@a")
+	p.step("awaiting_close", cmp, "review@b")
+	want(t, "no warning", get(p.ok("step", "output", cmp, "review@a"), "attempts.0.warning"), "")
+	p.ok("step", "complete", cmp, "review@a")
+	p.ok("step", "complete", cmp, "review@b")
+}
+
 func TestCompareStartUnknown(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, `version: 1

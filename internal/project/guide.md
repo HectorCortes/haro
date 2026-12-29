@@ -45,16 +45,17 @@ Choose another agent or model for one run with `--harness`, `--model` and `--eff
 
 ## Steps that work in a copy
 
-A step marked `read_only: true` works in its own copy of the last closed commit, not in the execution's folder. Its `worktree.copy` and `worktree.setup` run in the copy, and it receives only the artifacts it lists in `requires` or `uses`. It never commits to the branch.
+A step marked `read_only: true` works in its own copy of the last commit of the execution's branch, manual commits included, not in the execution's folder. Its `worktree.copy` and `worktree.setup` run in the copy, and it receives only the artifacts it lists in `requires` or `uses`. It never commits to the branch.
 
 - Closing or skipping it has no `--message` or `--accept-changes` and no `unexpected_files`. Haro keeps its declared artifacts and result, lists other changes in `discarded_changes`, saves them as `changes.patch` in the attempt's evidence, and removes the copy.
 - A failed or cancelled read-only step can be skipped with `--reason`. A preparation failure is `setup_failed` in an attempt with no cost. Skipping removes its copy.
 - An approval continues in the same copy. Reopening starts a new copy on the current commit and restores its previous produced files for the prompt.
 - If the patch cannot be saved, or the copy holds a nested git repository with work of its own, closing or skipping succeeds with a warning and keeps the copy: tell the user what it still holds.
-- `uncommitted_changes` and branch checks describe the execution's main folder and do not apply to the copy.
+- `uncommitted_changes` and branch checks describe the execution's main folder and do not apply to the copy. The uncommitted changes of that folder are not in the copy either: every attempt of the step warns about them in `warning`, with the same exclusions as `uncommitted_changes`, and so does an attempt whose branch no longer contains a recorded commit (the copy then stays on that commit).
+- If an answer has such a `warning`, look at the files it names. If they matter to the step, commit them on the branch or close the step that made them, and then run the step again: `haro step reopen <execution> <step> --feedback "<text>"` if it is already completed, `haro step cancel <execution> <step>` first if it is running. If they do not matter, close the step as it is.
 - Several read-only steps can run at the same time. Start each with `--detach`, up to `max_parallel` of the execution (2 by default; over it, `step run` answers `too_many_running` with the running steps and starts nothing). `haro step wait <execution> <step> <step>...` returns when the first one stops, and `haro steps next` offers the starts that fit and waits for all running steps together. Close, skip or reopen each as it ends while others keep running; its copy is its own.
 - A step that changes the project runs alone: starting one while a read-only step runs answers `steps_running`, and so does reopening a step that a running step depends on. Wait for the running steps or cancel them first. `haro step cancel <execution> <step>` stops one; `haro cancel <execution>` stops all running steps before cancelling the execution.
-- If a read-only step is cancelled or fails, its copy is kept so you can repeat it; `step run` reuses it or makes a new one on the last closed commit. A refused or cancelled step can be skipped with a reason.
+- If a read-only step is cancelled or fails, its copy is kept so you can repeat it; `step run` reuses it or makes a new one on the last commit of the branch. A refused or cancelled step can be skipped with a reason.
 
 ## Comparing models
 

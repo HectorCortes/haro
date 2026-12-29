@@ -314,6 +314,11 @@ func compareStart(base, step string, events []store.Event) (string, map[string]i
 		var d compareEvent
 		_ = json.Unmarshal(ev.Detail, &d)
 		if ev.Type == "attempt_started" && ev.Step == step {
+			if d.Commit != "" {
+				// Where the copy of a read-only step started; steps of earlier
+				// versions and writing steps do not say it.
+				start = d.Commit
+			}
 			break
 		}
 		switch ev.Type {

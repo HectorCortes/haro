@@ -54,12 +54,46 @@ func (s *session) copyCommit(step string) (string, bool) {
 	return commit, commit != ""
 }
 
-// ensureCopy leaves the read-only step with a usable copy on the last commit.
+// copyStart decides where the copy of a read-only step starts, and what to
+// warn about because the copy does not have it. The start is the tip of the
+// branch, so a commit made by hand is included, and not only the last closed
+// commit. The uncommitted changes of the main worktree are read before the
+// tip, so a commit made in between is in the copy. A comparison always starts
+// at its own commit and is never warned about.
+func (s *session) copyStart(ctx context.Context, def *workflow.Step) (string, string) {
+	if s.flow.Compare != nil {
+		return s.exec.HeadCommit, ""
+	}
+	var warnings []string
+	if exists(s.wt.Dir) {
+		changes, err := s.wt.Changes(ctx, s.uncommitted())
+		switch {
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("the uncommitted changes in %s could not be checked, so the copy of %s may not have them: %v", s.wt.Dir, def.ID, err))
+		case len(changes) > 0:
+			warnings = append(warnings, fmt.Sprintf("these uncommitted changes in %s are not in the copy of %s: %s. If %s must see them, commit them on %s or close the step that made them, and then repeat %s",
+				s.wt.Dir, def.ID, brief(changes), def.ID, s.exec.Branch, def.ID))
+		}
+	}
+	commit := s.exec.HeadCommit
+	switch tip := s.repo.BranchCommit(ctx, s.exec.Branch); {
+	case tip == "":
+		// The branch is gone: the copy starts at the last closed commit, as today.
+	case s.repo.IsAncestor(ctx, s.exec.HeadCommit, tip):
+		commit = tip
+	default:
+		warnings = append(warnings, fmt.Sprintf("commit %s is no longer in the history of %s, so %s works on that commit and not on the branch; return it to the history of the branch and repeat %s",
+			s.exec.HeadCommit, s.exec.Branch, def.ID, def.ID))
+	}
+	return commit, strings.Join(warnings, " ")
+}
+
+// ensureCopy leaves the read-only step with a usable copy on the given commit.
 // It records in freshCopy whether this attempt starts in a new copy and in
 // reusedCopy whether an existing copy was found. continuing says that the
 // session goes on after an approval, which keeps its copy even if the branch
 // advanced.
-func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.Step, forceNewFeedback, continuing bool) error {
+func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.Step, forceNewFeedback, continuing bool, commit string) error {
 	repo, err := s.stepRepo(def.ID)
 	if err != nil {
 		return fail("setup_failed", "preparing the copy of %s: %v", def.ID, err)
@@ -79,7 +113,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			if err := s.removeCopy(ctx, repo.Dir); err != nil {
 				return fail("setup_failed", "the unfinished copy of %s could not be removed: %v", def.ID, err)
 			}
-		} else if forceNew || ready != s.exec.HeadCommit && !continuing {
+		} else if forceNew || ready != commit && !continuing {
 			older := st.Attempt - 1
 			if older < 1 {
 				older = 1
@@ -102,9 +136,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s: %v", def.ID, err))
 	}
 	if s.flow.Compare != nil {
-		err = repo.InitFromCommit(ctx, s.root, s.exec.HeadCommit)
+		err = repo.InitFromCommit(ctx, s.root, commit)
 	} else {
-		err = s.repo.AddDetachedWorktree(ctx, repo.Dir, s.exec.HeadCommit)
+		err = s.repo.AddDetachedWorktree(ctx, repo.Dir, commit)
 	}
 	starting.Release()
 	if err != nil {
@@ -126,7 +160,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
 	}
-	if err := writeOnce(marker, s.exec.HeadCommit); err != nil {
+	if err := writeOnce(marker, commit); err != nil {
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
 	}
@@ -175,7 +209,14 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 	}
 	base, marked := s.copyCommit(step)
 	if !marked {
-		base = s.exec.HeadCommit
+		// The copy was left while it was prepared: it starts at its own HEAD,
+		// which can be past the last closed commit, so no manual commit is
+		// saved as a change of the step.
+		head, err := repo.Commit(ctx, "HEAD")
+		if err != nil {
+			return nil, "its changes could not be saved as a patch: " + err.Error()
+		}
+		base = head
 	}
 	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(evidence, "changes.patch"))
 	if err != nil {

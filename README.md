@@ -128,7 +128,7 @@ Haro v0.1.0 rejects a workflow with a group.
 
 ### Steps that work in a copy
 
-An agent or command step can add `read_only: true`, also inside a group, to work in a copy of the last closed commit instead of the execution's folder:
+An agent or command step can add `read_only: true`, also inside a group, to work in a copy of the last commit of the execution's branch, manual commits included, instead of the execution's folder:
 
 ```yaml
   - id: review
@@ -141,6 +141,8 @@ An agent or command step can add `read_only: true`, also inside a group, to work
 ```
 
 The copy is `<worktrees>/<project>/<execution>.<step>`, on no branch. `worktree.copy` and `worktree.setup` run in it, and it receives only the artifacts listed in `requires` or `uses`. Haro commits nothing from it: its declared artifacts and result leave the copy, and other changes are listed in `discarded_changes` and saved as `changes.patch` in the step's evidence. Closing or skipping removes the copy. A folder declared or approved with `write` outside the project still works.
+
+Each run takes the start commit when the step starts: the tip of the branch, so a commit made by hand in the execution's worktree is in the copy and in the diff the agent receives, and repeating the step after one makes a new copy. The uncommitted changes of the execution's folder are never in the copy: every attempt of the step says so in `warning`, with what to do about them, and the warning is calculated again at each start. It also says so, and the copy stays on the last commit Haro recorded, when a recorded commit is no longer in the history of the branch. `worktree.ignore` files do not cause a warning.
 
 The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it.
 
@@ -191,7 +193,7 @@ What `haro stats` cannot tell: defects found after merging, or whether a verifie
 
 `haro compare <execution> <step> --agent "<cli> [model] [effort]"... [--judge "<cli> [model] [effort]"]` prepares a comparison of one agent step that already ran, from the start of its first attempt.
 
-- It rebuilds the task, instructions, skills, input artifacts and feedback of that first attempt. The start commit is the last commit closed before it, or the base commit. The original result does not compete. If the start commit is gone, Haro answers `start_unknown` and creates nothing.
+- It rebuilds the task, instructions, skills, input artifacts and feedback of that first attempt. The start commit is where that attempt worked: the commit its copy started at for a read-only step, which can be one made by hand, or the last commit closed before it. The original result does not compete. If the start commit is gone, Haro answers `start_unknown` and creates nothing.
 - Two to five candidates are required and the same one cannot be given twice. Command steps, steps repeated for a list and steps that declare a folder to write in are refused.
 - Creating it runs no agent. The answer has the execution id, start commit, checks, `not_checked`, `agents_to_run` (candidates plus the two judge runs when a judge is named), and a warning that agents may have tools of your own setup that remember other work, such as a memory server over MCP: a candidate could copy the accepted solution or leave notes for the next one. Turn those tools off before running, or check `other_tools` in the report afterwards.
 - It is stored as an execution named `compare:<workflow>`, with no branch and no main worktree. Steps are `<step>@<letter>` for each candidate, `<check>@<letter>` for each command step that depends only on the compared step, and `judge@1` and `judge@2` when a judge is named. Every step is read-only.

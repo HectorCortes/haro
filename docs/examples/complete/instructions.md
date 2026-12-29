@@ -1,6 +1,6 @@
 - Show the user `spec.md` and `tasks.json`, and complete `specify` only after they approve them.
 - Run only the reviews that the change needs, and skip the others with the reason: `risk` for data, credentials or permissions; `resilience` for errors, retries or concurrency; `readability` for interfaces and documentation; `reliability` for logic.
 - If no review found a defect, skip `fix` and `check`.
-- `verify`, the four reviews and `check` work in `read_only` copies of the last closed commit: they cannot change the branch, and their changes are discarded; only their reports leave. `check` sees the correction because `fix` commits it first.
+- `verify`, the four reviews and `check` work in `read_only` copies of the last commit of the branch: they cannot change the branch, and their changes are discarded; only their reports leave. `check` sees the correction because `fix` commits it first.
 - The four reviews do not depend on each other: start them at the same time with `--detach`, wait for the first to stop with `haro step wait <execution> <step>...`, and close each while the others run. Haro runs up to `max_parallel` read-only steps at once (2 by default; set `max_parallel: 4` in `.haro/config.yaml` for all four in one round).
 - There is one correction. If `check` still finds something, tell the user instead of repeating it.
