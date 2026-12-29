@@ -20,6 +20,10 @@ harnesses:
   opencode:
     # OpenCode agent to use. Its permissions are set in opencode.json.
     agent: build
+    env:
+      # OpenCode stops an answer at 32000 tokens, thinking included. GLM-5.3 with
+      # high effort reached it before writing any code.
+      OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: "64000"
   antigravity:
     # Rules in Antigravity CLI's --settings format, for example
     # "command(npm test)" or "read_file(/path)". Haro limits read_file and
