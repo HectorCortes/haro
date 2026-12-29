@@ -201,6 +201,29 @@ func TestApprovalWithOpenCode(t *testing.T) {
 	}
 }
 
+func TestSeveralFoldersInOneRequestOfOpenCode(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	one, two := p.folder("one"), p.folder("two, b")
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	p.ok("step", "complete", id, "design")
+	asks := func(folders string) string {
+		return inScratch + `DENY_FILE="` + one + `/a.txt"; DENY_FOLDERS="` + folders + `"; RESULT=none`
+	}
+	p.agent("implement", asks(one+"/*, "+two+"/*, "+one+"/inner/*"))
+	v := p.step("awaiting_approval", id, "implement")
+	want(t, "each folder", get(v, "attempts.0.access_requested"), "[map[access:write path:"+one+"] map[access:write path:"+two+"]]")
+	p.ok("step", "allow", id, "implement", "--path", one)
+	// OpenCode names every folder of the call, also the ones it can use.
+	p.agent("implement", asks("$S/*, "+one+"/*, "+two+"/*"))
+	v = p.step("awaiting_approval", id, "implement")
+	want(t, "only what is missing", get(v, "attempts.0.access_requested"), "[map[access:write path:"+two+"]]")
+	p.ok("step", "allow", id, "implement")
+	p.agent("implement", `echo feature > feature.txt`)
+	p.step("awaiting_close", id, "implement")
+}
+
 func TestAccessThroughLinks(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)

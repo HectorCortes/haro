@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
-// may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, FAIL, TEXT or
+// may set DENY, DENY_READ, DENY_WRITE, DENY_NOTEBOOK, DENY_FILE, DENY_FOLDERS (what opencode asks for with it), FAIL, TEXT or
 // RESULT. USED is what claude says it used; TURN and LAST, the two turns of opencode.
 // The Antigravity fake calls agysim, which decides tools with the rules of --settings;
 // AGY_TEXT, AGY_FAIL, AGY_DENY, AGY_DENY_READ, AGY_DENY_WRITE, AGY_DENY_RULE, AGY_USAGE,
@@ -85,7 +85,7 @@ if [ -n "$FAIL" ]; then echo '{"type":"error","sessionID":"o-1","error":{"name":
 [ -n "$DENY" ] && echo "! permission requested: bash ($DENY); auto-rejecting" >&2
 [ -n "$DENY" ] && echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"bash","state":{"status":"error","input":{"command":"'"$DENY"'"},"error":"The user rejected permission to use this specific tool call."}}}'
 if [ -n "$DENY_FILE" ]; then
-  echo "! permission requested: external_directory (${DENY_FILE%/*}/*); auto-rejecting" >&2
+  echo "! permission requested: external_directory (${DENY_FOLDERS:-${DENY_FILE%/*}/*}); auto-rejecting" >&2
   echo '{"type":"tool_use","sessionID":"o-1","part":{"tool":"read","state":{"status":"error","input":{"filePath":"'"$DENY_FILE"'"},"error":"The user rejected permission to use this specific tool call."}}}'
   echo '{"type":"step_finish","sessionID":"o-1","part":{"reason":"tool-calls"'"$TURN"'}}'; exit 0
 fi
