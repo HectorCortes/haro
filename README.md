@@ -10,7 +10,7 @@ Haro takes a task through a workflow, such as design, implementation and verific
 
 ## Status
 
-**Early version.** Commands and file formats may still change. [docs/product/first-version.md](docs/product/first-version.md) defines what it does. It supports **Claude Code**, **OpenCode**, **Antigravity CLI** (`agy`) and **Codex CLI** (`codex`, 0.180.0 or later), and is tested on Linux; with Codex only against a simulated CLI, see [Codex CLI](#codex-cli). It also builds for macOS and Windows, but has not been tested there.
+**Early version.** Commands and file formats may still change. [docs/product/first-version.md](docs/product/first-version.md) defines what it does. It supports **Claude Code**, **OpenCode**, **Antigravity CLI** (`agy`) and **Codex CLI** (`codex`, 0.180.0 or later), and is tested on Linux. It also builds for macOS and Windows, but has not been tested there.
 
 ## Installation
 
