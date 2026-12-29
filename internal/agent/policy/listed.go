@@ -97,7 +97,7 @@ func (p Policy) reads(words []string, cwd string) (outside []string, ok bool) {
 	option := func(a, letters string, long ...string) bool {
 		if strings.HasPrefix(a, "--") {
 			given, _, _ := strings.Cut(a, "=")
-			return len(given) > 3 && slices.ContainsFunc(long, func(l string) bool { return strings.HasPrefix(l, given) || strings.HasPrefix(given, l) })
+			return len(given) > 2 && slices.ContainsFunc(long, func(l string) bool { return strings.HasPrefix(l, given) || strings.HasPrefix(given, l) })
 		}
 		return len(a) > 1 && a[0] == '-' && strings.ContainsAny(a[1:], letters)
 	}
@@ -143,6 +143,9 @@ func (p Policy) reads(words []string, cwd string) (outside []string, ok bool) {
 	return outside, true
 }
 
+// shellValue matches the options of a shell that take the next word.
+var shellValue = regexp.MustCompile(`^([-+][A-Za-z]*[oO]|--rcfile|--init-file)$`)
+
 // BareShell reports whether a line starts a shell that reads what to run later,
 // which no hook would see.
 func BareShell(cwd, command string) (bare bool) {
@@ -171,7 +174,14 @@ func BareShell(cwd, command string) (bare bool) {
 			return
 		}
 		script := false
-		for _, a := range args {
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if shellValue.MatchString(a) {
+				i++ // its value is not a script
+			}
+			if a == "-" || strings.HasPrefix(a, "+") {
+				continue
+			}
 			if strings.HasPrefix(a, "-") {
 				if !strings.HasPrefix(a, "--") && strings.ContainsAny(a, "si") {
 					bare = true

@@ -2,6 +2,7 @@ package codex
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestCheckAndArgs(t *testing.T) {
 	}
 	args := strings.Join(a.Args(agent.Invocation{Session: "s-1", Haro: "/a b/it's", Env: nil,
 		Access: []agent.Access{{Path: `/q"\x`, Mode: agent.Write}, {Path: "/r", Mode: agent.Read}}}), "\n")
-	for _, part := range []string{"exec\nresume\n--json\n", "\ns-1\n-", `writable_roots=["/q\"\\x"]`, `'/a b/it'\\''s' hook codex `, "\napprovals_reviewer=\"user\"\n"} {
+	for _, part := range []string{"exec\nresume\n--json\n", "\ns-1\n-", `writable_roots=["/q\"\\x"]`, `'/a b/it'\\''s' hook codex `, "\napprovals_reviewer=\"user\"\n", "\nsandbox_workspace_write.network_access=false\n"} {
 		if !strings.Contains(args, part) {
 			t.Errorf("missing %q in %s", part, args)
 		}
@@ -76,6 +77,10 @@ func TestCheckAndArgs(t *testing.T) {
 		if strings.Contains(args, part) {
 			t.Errorf("%q in %s", part, args)
 		}
+	}
+	// A configuration of rg can name programs to run.
+	if env := a.Env(agent.Invocation{}); !slices.Contains(env, "RIPGREP_CONFIG_PATH=") {
+		t.Errorf("env %q", env)
 	}
 	if len(a.Usable([]agent.Access{{Path: "/a\nb"}, {Path: "/a\xff"}, {Path: "/a*"}, {Command: "x\ny"}})) != 2 {
 		t.Error("usable")

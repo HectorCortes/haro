@@ -38,7 +38,7 @@ type counts struct {
 // tokens separates the input. The output has the reasoning, which is not
 // reported apart.
 func (c counts) tokens() (tokens agent.Tokens, partial bool) {
-	input := c.Input
+	input, partial := c.Input, c.CacheWrite == nil
 	if input != nil {
 		n := *input
 		for _, part := range []*int64{c.Cached, c.CacheWrite} {

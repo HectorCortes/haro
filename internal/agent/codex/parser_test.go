@@ -93,3 +93,12 @@ func TestParserRefusals(t *testing.T) {
 		t.Fatalf("%+v %+v", res.Denied, res.ByRule)
 	}
 }
+
+// A version that does not say what it wrote to the cache leaves the usage as a minimum.
+func TestParserUnknownCacheWrite(t *testing.T) {
+	p := &parser{}
+	p.Line([]byte(`{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":1}}`))
+	if res := p.Result(); !res.UsagePartial || res.Usage[0].Tokens[agent.InputTokens] != 6 {
+		t.Fatalf("%+v", res)
+	}
+}

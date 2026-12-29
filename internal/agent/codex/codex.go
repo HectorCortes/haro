@@ -62,6 +62,8 @@ func (Adapter) Args(in agent.Invocation) []string {
 	config("approval_policy", tomlString("on-request"))
 	// Otherwise a reviewer of Codex can approve what no hook answered.
 	config("approvals_reviewer", tomlString("user"))
+	// The user's own configuration does not widen the sandbox.
+	config("sandbox_workspace_write.network_access", "false")
 	var roots []string
 	for _, a := range in.Places() {
 		if a.Mode == agent.Write {
@@ -70,7 +72,7 @@ func (Adapter) Args(in agent.Invocation) []string {
 			}
 		}
 	}
-	// Also when empty, so that the user's own list does not widen it.
+	// Also when empty, for the same reason.
 	config("sandbox_workspace_write.writable_roots", "["+strings.Join(roots, ",")+"]")
 	args = append(args, hookArgs(in)...)
 	if state := hookState(in); state != "" {
@@ -91,8 +93,9 @@ func (Adapter) Git(in agent.Invocation) []string {
 	return in.Git
 }
 
-// Env implements agent.Adapter.
-func (Adapter) Env(agent.Invocation) []string { return nil }
+// Env implements agent.Adapter. A configuration of rg could name programs to
+// run in a command that only reads.
+func (Adapter) Env(agent.Invocation) []string { return []string{"RIPGREP_CONFIG_PATH="} }
 
 // Usable drops the folders whose names cannot be written in the settings.
 func (Adapter) Usable(list []agent.Access) []agent.Access {

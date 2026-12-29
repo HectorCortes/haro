@@ -139,6 +139,9 @@ func (t *toml) value() any {
 	for t.i < len(t.s) && strings.IndexByte(",]} ", t.s[t.i]) < 0 {
 		t.i++
 	}
+	if word := t.s[from:t.i]; word == "true" || word == "false" {
+		return word == "true"
+	}
 	n, err := strconv.Atoi(t.s[from:t.i])
 	if err != nil {
 		fatal("unknown value: " + t.s[from:])
@@ -259,7 +262,7 @@ func (s *sim) appServer() {
 					continue
 				}
 				hash := h.hash()
-				if mode == "wronghash" {
+				if mode == "wronghash" || mode == "wrongrequest" && event == "PermissionRequest" {
 					hash = "sha256:another"
 				}
 				list = append(list, obj{"key": h.key, "eventName": strings.ToLower(event[:1]) + event[1:], "command": h.command,
@@ -345,6 +348,9 @@ func (s *sim) escalate(tool, command string) bool {
 	ran, failed, decision, reason := s.ask("PermissionRequest", tool, command)
 	if ran && !failed && decision == "allow" || !ran && s.config["approvals_reviewer"] != "user" {
 		return true
+	}
+	if !ran {
+		reason = "approval request failed"
 	}
 	fmt.Fprintf(os.Stderr, "2026-12-29T00:00:00Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: \"Rejected(\\\"%s\\\")\" }\n", reason)
 	if tool == "Bash" {

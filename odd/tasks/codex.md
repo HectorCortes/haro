@@ -37,7 +37,7 @@ Taken while writing it:
 
 - L1: "Add Codex CLI (`codex`, by OpenAI) as a fourth agent CLI of Haro. [...] `codex` must have every feature the others have [...]. Reuse the code that decides on commands for Claude Code instead of writing it again; moving it to a shared package is fine if Claude Code keeps its exact behavior."
 
-Observed with Codex 0.180.0 and a mock model (not by this step, which did not run `codex`):
+Observed with Codex 0.180.0 and a mock model (before the implementation):
 
 - `codex exec --json [options] -` and `codex exec resume --json [options] SESSION -`. The events name neither the refused command, the model nor a cost. On resume, `turn.completed` reports the usage of the whole session; its input includes the cached tokens and its output the reasoning. Stopping with SIGINT loses the usage.
 - `onFailure="block"` in a `-c` option works: with a hook that fails, takes too long or does not exist, neither a command nor a patch ran. Standard error says `Command blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure`. The hash of the hook covers it.
@@ -60,6 +60,8 @@ After the implementation, with Codex 0.180.0 and `gpt-6.2-sol`:
 - A refused request appears as a `command_execution` item with `"exit_code":null` and an empty output. The models run commands through a tool named `exec`.
 - With `commands: {allow: all}` and no `codex` section, the agent could write files with a command but not with `apply_patch`, so it could not leave its result. Both are allowed now.
 - `TestReal`, `TestRealCommandApproval`, `TestRealAnyCommand` and `TestRealInterruption` pass with the `codex` case. The hooks run outside the sandbox and write their notes.
+
+Found by the review and corrected: a shell whose option takes a value (`bash -o pipefail`) did not count as a shell alone; `wc --f=` avoided the check of `--files0-from`; a configuration of `rg` could name a program; the user's configuration could give the sandbox a network; a usage without cache writes looked complete. If only the hook of requests is skipped, a request is rejected and recorded.
 
 ## Not tried
 

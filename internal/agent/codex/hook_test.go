@@ -111,7 +111,7 @@ func TestReadingList(t *testing.T) {
 		"grep -R x .", "grep --dereference-recursive x .", "grep -f $O/secret a.txt", "grep -f$O/secret a.txt", "grep --file=$O/secret a.txt", "grep --reg=x $O/secret",
 		"rg --pre sh x", "rg --pre=sh x", "rg --hostname-bin=x y", "rg -L x", "rg --follow x", "rg -z x", "rg x $O",
 		"find . -exec rm {} +", "find . -execdir sh ';'", "find . -ok rm ';'", "find . -delete", "find . -fprint out.txt", "find . -fls x", "find -L .", "find . -follow", "find $O", "find -files0-from x",
-		"wc --files0-from=a.txt", "sed -i 's/a/b/' a.txt", "sed -n 'w out' a.txt", "sed -n 1e a.txt", "sed -n 1p -i a.txt", "sed 1p a.txt",
+		"wc --files0-from=a.txt", "wc --f=a.txt", "sed -i 's/a/b/' a.txt", "sed -n 'w out' a.txt", "sed -n 1e a.txt", "sed -n 1p -i a.txt", "sed 1p a.txt",
 		"cat a.txt > b.txt", "cat a.txt; rm a.txt", "cat $(rm a.txt)", "cat `rm a.txt`", "cat *", "cat $HOME/x", "FOO=1 cat a.txt", "/bin/cat a.txt",
 		"cat a.txt || rm a.txt", "cat a.txt & rm a.txt", "cd $O && ls", "cd out && ls", "cd src && cd .. && ls", "rm a.txt", "env", "xargs rm",
 		"bash", "sh -i", "env bash", "echo x | bash", "sudo -s",
@@ -130,7 +130,8 @@ func TestCommandPolicy(t *testing.T) {
 	f.in.AnyCommand, f.in.Forbid = true, []string{"git push *"}
 	f.check("Bash", []string{"git push && ls"}, nil)
 	f.in.Commands = nil
-	f.check("Bash", []string{"make && rm -rf x", "bash script.sh", "bash -c 'ls'"}, []string{"git push", "sh -c 'git push'", "bash", "bash -l", "bash -c bash", "nohup zsh"})
+	f.check("Bash", []string{"make && rm -rf x", "bash script.sh", "bash -c 'ls'", "bash -o pipefail script.sh", "bash -eo pipefail -c ls", "bash --version"}, []string{"git push", "sh -c 'git push'", "bash", "bash -l", "bash -c bash", "nohup zsh",
+		"bash -o pipefail", "bash -eo pipefail", "bash -O extglob", "bash +O extglob", "sh +o errexit", "bash --rcfile /dev/null", "bash --init-file x", "bash -", "bash --"})
 }
 
 func TestPatches(t *testing.T) {

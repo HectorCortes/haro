@@ -350,6 +350,18 @@ func TestCodexHooksThatDoNotWork(t *testing.T) {
 			t.Fatal("a tool ran although its hook failed")
 		}
 	})
+	t.Run("a request without an answer", func(t *testing.T) {
+		t.Parallel()
+		p := newCodex(t, "version: 1\ncommands: {allow: all}\n")
+		p.write(p.fake+"/codex-app-server", "wrongrequest")
+		p.agent("implement", does("outside touch ran.txt"))
+		id, wt, _ := p.start()
+		v := p.step("awaiting_close", id, "implement")
+		want(t, "recorded", get(v, "attempts.0.denied_permissions"), "[hook(approval request failed)]")
+		if isThere(wt + "/ran.txt") {
+			t.Fatal("a command left the sandbox without an answer from Haro")
+		}
+	})
 	t.Run("a shell patch is one edit", func(t *testing.T) {
 		t.Parallel()
 		p := newCodex(t, "version: 1\ncommands: {allow: all}\nharnesses:\n  codex:\n    allow: [apply_patch]\n")
