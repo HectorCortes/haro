@@ -529,19 +529,21 @@ type StepView struct {
 
 // StatusView is the public state of an execution.
 type StatusView struct {
-	ID          string     `json:"execution_id"`
-	Workflow    string     `json:"workflow"`
-	Status      string     `json:"status"`
-	Task        string     `json:"task,omitempty"`
-	Branch      string     `json:"branch"`
-	BaseCommit  string     `json:"base_commit"`
-	HeadCommit  string     `json:"head_commit"`
-	Worktree    string     `json:"worktree,omitempty"`
-	Uncommitted []string   `json:"uncommitted_changes,omitempty"`
-	Steps       []StepView `json:"steps"`
-	Ready       []string   `json:"ready"`
-	Next        []string   `json:"next"`
-	Warnings    []string   `json:"warnings,omitempty"`
+	ID                    string          `json:"execution_id"`
+	Workflow              string          `json:"workflow"`
+	Status                string          `json:"status"`
+	Task                  string          `json:"task,omitempty"`
+	Branch                string          `json:"branch"`
+	BaseCommit            string          `json:"base_commit"`
+	HeadCommit            string          `json:"head_commit"`
+	Worktree              string          `json:"worktree,omitempty"`
+	Uncommitted           []string        `json:"uncommitted_changes,omitempty"`
+	OutsideCommits        []OutsideCommit `json:"outside_commits,omitempty"`
+	EarlierOutsideCommits int             `json:"earlier_outside_commits,omitempty"`
+	Steps                 []StepView      `json:"steps"`
+	Ready                 []string        `json:"ready"`
+	Next                  []string        `json:"next"`
+	Warnings              []string        `json:"warnings,omitempty"`
 }
 
 // strays lists new files that are also new in the user's checkout. Some tools
@@ -638,6 +640,11 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			}
 		}
 	}
+	outside, earlier, err := s.branchOutsideCommits(ctx)
+	if err != nil {
+		v.Warnings = append(v.Warnings, fmt.Sprintf("could not list commits made outside Haro: %v", err))
+	}
+	v.OutsideCommits, v.EarlierOutsideCommits = outside, earlier
 	ready, noList := s.readyEntries()
 	for _, r := range ready {
 		v.Ready = append(v.Ready, r.st.ID)

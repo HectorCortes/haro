@@ -5,6 +5,7 @@ package gitrepo
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -21,6 +22,7 @@ type Repo struct{ Dir string }
 type Error struct {
 	Args   []string
 	Output string
+	cause  error
 }
 
 func (e *Error) Error() string {
@@ -29,6 +31,13 @@ func (e *Error) Error() string {
 		name = e.Args[1]
 	}
 	return fmt.Sprintf("git %s: %s", name, strings.TrimSpace(e.Output))
+}
+
+func (e *Error) Unwrap() error { return e.cause }
+
+func exitedWith(err error, code int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == code
 }
 
 // CleanEnv returns the environment without the variables that would point git
@@ -60,7 +69,7 @@ func (r Repo) gitInput(ctx context.Context, input string, args ...string) (strin
 		if msg == "" {
 			msg = err.Error()
 		}
-		return stdout.String(), &Error{Args: args, Output: msg}
+		return stdout.String(), &Error{Args: args, Output: msg, cause: err}
 	}
 	return stdout.String(), nil
 }
@@ -88,11 +97,20 @@ func (r Repo) ValidBranchName(ctx context.Context, name string) bool {
 
 // BranchCommit returns the commit of a local branch, or "" if it is missing.
 func (r Repo) BranchCommit(ctx context.Context, name string) string {
-	c, err := r.Commit(ctx, "refs/heads/"+name)
-	if err != nil {
-		return ""
-	}
+	c, _ := r.BranchTip(ctx, name)
 	return c
+}
+
+// BranchTip resolves a local branch, distinguishing an absent ref from a Git failure.
+func (r Repo) BranchTip(ctx context.Context, name string) (string, error) {
+	c, err := r.Commit(ctx, "refs/heads/"+name)
+	if exitedWith(err, 1) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return c, nil
 }
 
 // RemoteBranches returns the remote-tracking refs for a branch name.
@@ -304,8 +322,17 @@ func (r Repo) CurrentBranch(ctx context.Context) string {
 
 // IsAncestor reports whether old is contained in the history of commit.
 func (r Repo) IsAncestor(ctx context.Context, old, commit string) bool {
+	ok, _ := r.Ancestor(ctx, old, commit)
+	return ok
+}
+
+// Ancestor checks ancestry, distinguishing unrelated commits from a Git failure.
+func (r Repo) Ancestor(ctx context.Context, old, commit string) (bool, error) {
 	_, err := r.git(ctx, "merge-base", "--is-ancestor", old, commit)
-	return err == nil
+	if exitedWith(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // IsIgnored reports whether git ignores path.
@@ -510,6 +537,37 @@ func (r Repo) Log(ctx context.Context, from, to string) ([]LogEntry, error) {
 		if commit, subject, ok := strings.Cut(line, "\t"); ok {
 			entries = append(entries, LogEntry{commit, subject})
 		}
+	}
+	return entries, nil
+}
+
+// CommitEntry describes a commit in the first-parent history of a branch.
+type CommitEntry struct {
+	Short, Hash      string
+	Parents          []string
+	Subject, Message string
+}
+
+// Commits walks the first-parent history after from up to to, oldest first.
+func (r Repo) Commits(ctx context.Context, from, to string) ([]CommitEntry, error) {
+	if from == to {
+		return nil, nil
+	}
+	out, err := r.git(ctx, "log", "--first-parent", "--reverse", "-z", "--no-show-signature", "--no-notes", "--encoding=UTF-8",
+		"--format=%h%x00%H%x00%P%x00%s%x00%B", from+".."+to, "--")
+	if err != nil || out == "" {
+		return nil, err
+	}
+	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	const width = 5
+	if len(fields)%width != 0 {
+		return nil, fmt.Errorf("git log returned incomplete commit records")
+	}
+	entries := make([]CommitEntry, 0, len(fields)/width)
+	for i := 0; i < len(fields); i += width {
+		entries = append(entries, CommitEntry{
+			Short: fields[i], Hash: fields[i+1], Parents: strings.Fields(fields[i+2]), Subject: fields[i+3], Message: fields[i+4],
+		})
 	}
 	return entries, nil
 }
