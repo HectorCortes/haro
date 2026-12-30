@@ -9,8 +9,8 @@ steps:
     type: agent
     agents:
       - {harness: claude, model: claude-opus-5-6, effort: medium}
+      - {harness: codex, model: gpt-6.2-sol, effort: high}
       - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/design.md
     produces: [design.md]
 
@@ -18,10 +18,9 @@ steps:
     type: agent
     depends_on: [design]
     agents:
+      - {harness: codex, model: gpt-6.2-sol, effort: medium}
       - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
-      - {harness: claude, model: claude-opus-5-6, effort: medium}
     instructions: steps/implement.md
     requires: [design.md]
 
@@ -37,12 +36,10 @@ steps:
     read_only: true
     depends_on: [test]
     agents:
-      # A different model from the one that implements. The second is free, and
-      # its quota runs out after a few steps: then the next one is used.
+      # A different model from the ones that implement.
       - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
       - {harness: opencode, model: opencode/muse-ember-1.1-free}
-      - {harness: opencode, model: deepseek/deepseek-flash}
-      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/verify.md
     requires: [design.md]
     produces: [verification.md]
@@ -52,12 +49,10 @@ steps:
     read_only: true
     depends_on: [test]
     agents:
-      # Another model again. Its free quota renews every week: when it runs out,
-      # the next one is used.
+      # Another provider again.
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
       - {harness: antigravity, model: gemini-helium-low}
       - {harness: opencode, model: opencode-go/kimi-k3.1-pro, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
-      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/review.md
     requires: [design.md]
     produces: [review.md]

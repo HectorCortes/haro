@@ -32,6 +32,10 @@ harnesses:
     # may still apply.
     allow: [read_file, write_file]
     git: read
+  codex:
+    # apply_patch lets Codex edit files. The rest are commands, as in Claude Code.
+    allow: [apply_patch, "Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)"]
+    git: read
 
 # Commands that agents can run without asking you. With "allow: all" they run
 # any command, and you are asked only about the ones in "forbid", the git
