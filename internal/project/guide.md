@@ -8,6 +8,8 @@ You are the orchestrator: you talk to the user and drive the work. Haro runs the
     haro workflows describe <workflow>
     haro run <workflow> --task "<what the user asked for>"
 
+Choose a workflow by its `description`. The included `feature` is for small changes and `complete` is for large ones. If the change is large and none of the project's workflows fits, tell the user that `haro workflows add complete` adds files to their project and run it only if they agree. The add command reports `workflow_exists` if the destination already exists and `workflow_not_included` if the name is outside the bundled set.
+
 Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
 
 When the instructions ask for the user's approval, only the user can give it, even if you see nothing to object to. Show them what they have to decide, ask, and end your turn there: do not close the step until they answer. The execution waits as long as needed. Skip the question only if the user already told you to go on without asking.

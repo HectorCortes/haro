@@ -86,7 +86,11 @@ func TestFullFlow(t *testing.T) {
 func TestInitTemplateIsValidAndKeepsExistingFiles(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, "")
-	want(t, "valid", get(p.ok("workflows", "list"), "workflows.0.valid"), "true")
+	list := p.ok("workflows", "list")["workflows"].([]any)
+	want(t, "included workflows", get(list, "0.name")+" "+get(list, "1.name"), "complete feature")
+	for _, entry := range list {
+		want(t, get(entry, "name")+" valid", get(entry, "valid"), "true")
+	}
 	want(t, "steps", get(p.ok("workflows", "describe", "feature"), "steps.2.id"), "verify")
 	p.write(".haro/config.yaml", "version: 1\n")
 	want(t, "created again", get(p.ok("init"), "created"), "[]")

@@ -124,6 +124,9 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 // Close releases the engine's resources.
 func (e *Engine) Close() { e.st.Close() }
 
+// Root returns the owning project's checkout.
+func (e *Engine) Root() string { return e.root }
+
 func (e *Engine) state(elem ...string) string {
 	return filepath.Join(append([]string{e.root, ".haro", "state"}, elem...)...)
 }
