@@ -432,7 +432,7 @@ The prototype has about 550 changed lines of code, so the total with tests and d
 ## Progress
 
 1. Implemented `--since` and the upgrade to state version 10. The new end-to-end tests failed before implementation and now pass, along with the v0.6.0 transcript and stored execution checks.
-2. Pending: declare the files a workflow receives and offers.
+2. Implemented workflow input and output declarations, mandatory-input refusal and `needs`, and handling of absent optional inputs in steps and comparisons. The new end-to-end tests failed before implementation and now pass, along with the v0.6.0 transcript and stored execution checks.
 3. Pending: use a workflow as a step of another.
 4. Pending: allow groups in included workflows.
 5. Pending: show what can run at the same time and warn when a read-only step changed code.

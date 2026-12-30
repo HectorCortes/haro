@@ -98,9 +98,11 @@ type Step struct {
 
 // Workflow is a loaded definition.
 type Workflow struct {
-	Version     int    `yaml:"version" json:"version"`
-	Name        string `yaml:"-" json:"name"`
-	Description string `yaml:"description" json:"description"`
+	Version     int      `yaml:"version" json:"version"`
+	Name        string   `yaml:"-" json:"name"`
+	Description string   `yaml:"description" json:"description"`
+	Inputs      []string `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Outputs     []string `yaml:"outputs,omitempty" json:"outputs,omitempty"`
 	// Guide is the text of instructions.md, addressed to the orchestrator.
 	Guide string `yaml:"-" json:"instructions,omitempty"`
 	Steps []Step `yaml:"steps" json:"steps"`
@@ -137,8 +139,8 @@ type CompareFeedback struct {
 	Given []string `json:"given"`
 }
 
-// CompareInput is an artifact that the compared step received at its first
-// attempt.
+// CompareInput records an artifact requested by the compared step at its first
+// attempt. An empty Producer means an optional workflow input was not given.
 type CompareInput struct {
 	Name     string `json:"name"`
 	Producer string `json:"producer,omitempty"`
@@ -175,6 +177,25 @@ func (w *Workflow) All() []*Step {
 		}
 	}
 	return all
+}
+
+// MandatoryInput reports the first declared input needed to run the workflow.
+func (w *Workflow) MandatoryInput() (name, step, field string) {
+	if len(w.Inputs) == 0 {
+		return "", "", ""
+	}
+	steps := w.All()
+	for _, name := range w.Inputs {
+		for _, s := range steps {
+			if s.ForEach == name {
+				return name, s.ID, "for_each"
+			}
+			if slices.Contains(s.Requires, name) {
+				return name, s.ID, "requires"
+			}
+		}
+	}
+	return "", "", ""
 }
 
 // Ancestors returns every step that id depends on, directly or not.
@@ -333,11 +354,8 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			return fmt.Errorf("steps.%s.%w", s.ID, err)
 		}
 		for _, a := range s.Produces {
-			if !filepath.IsLocal(filepath.FromSlash(a)) || filepath.ToSlash(filepath.Clean(a)) != a || a == "." {
-				return fmt.Errorf("steps.%s.produces: %q must be a relative path without '..'", s.ID, a)
-			}
-			if strings.EqualFold(a, ResultFile) || strings.EqualFold(a, ChangesFile) {
-				return fmt.Errorf("steps.%s.produces: %q is reserved for Haro", s.ID, a)
+			if err := validateArtifactName(a); err != nil {
+				return fmt.Errorf("steps.%s.produces: %w", s.ID, err)
 			}
 			if other := producers[a]; other != "" {
 				return fmt.Errorf("steps.%s.produces: %q is already produced by %s", s.ID, a, other)
@@ -375,15 +393,40 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			continue
 		}
 		for _, a := range s.Produces {
-			top, _, _ := strings.Cut(a, "/")
-			if g := flat.Step(top); g != nil && g.ForEach != "" {
-				return fmt.Errorf("steps.%s.produces: %q is in a folder reserved for the items of %s", s.ID, a, top)
+			if err := flat.checkGroupFolder(a); err != nil {
+				return fmt.Errorf("steps.%s.produces: %w", s.ID, err)
 			}
 		}
 	}
 	if cycle := flat.cycle(); cycle != nil {
 		return fmt.Errorf("steps: dependency cycle: %s", strings.Join(cycle, " -> "))
 	}
+	for _, contract := range []struct {
+		field string
+		names []string
+	}{{"inputs", w.Inputs}, {"outputs", w.Outputs}} {
+		if err := validateContractNames(contract.names); err != nil {
+			return fmt.Errorf("%s: %w", contract.field, err)
+		}
+	}
+	for _, a := range w.Inputs {
+		if err := flat.checkGroupFolder(a); err != nil {
+			return fmt.Errorf("inputs: %w", err)
+		}
+		if from := producers[a]; from != "" {
+			return fmt.Errorf("inputs: %q is also produced by %s", a, from)
+		}
+	}
+	for _, a := range w.Outputs {
+		from := producers[a]
+		if from == "" {
+			return fmt.Errorf("outputs: no step produces %q", a)
+		}
+		if group := groups[from]; group != "" {
+			return fmt.Errorf("outputs: %q is produced once for each item of %s, so it cannot be an output", a, group)
+		}
+	}
+	usedInputs := map[string]bool{}
 	for _, s := range flat.Steps {
 		ancestors := flat.Ancestors(s.ID)
 		field, names := "requires", slices.Concat(s.Requires, s.Uses)
@@ -399,6 +442,10 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			}
 			from := producers[a]
 			if from == "" {
+				if slices.Contains(w.Inputs, a) {
+					usedInputs[a] = true
+					continue
+				}
 				return fmt.Errorf("steps.%s.%s: no step produces %q", s.ID, field, a)
 			}
 			if groups[from] != "" && groups[from] != groups[s.ID] {
@@ -408,6 +455,43 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 				return fmt.Errorf("steps.%s.%s: %q comes from %s, which is not in depends_on", s.ID, field, a, from)
 			}
 		}
+	}
+	for _, a := range w.Inputs {
+		if !usedInputs[a] {
+			return fmt.Errorf("inputs: no step uses %q", a)
+		}
+	}
+	return nil
+}
+
+func validateArtifactName(name string) error {
+	if !filepath.IsLocal(filepath.FromSlash(name)) || filepath.ToSlash(filepath.Clean(name)) != name || name == "." {
+		return fmt.Errorf("%q must be a relative path without '..'", name)
+	}
+	if strings.EqualFold(name, ResultFile) || strings.EqualFold(name, ChangesFile) {
+		return fmt.Errorf("%q is reserved for Haro", name)
+	}
+	return nil
+}
+
+func validateContractNames(names []string) error {
+	seen := map[string]bool{}
+	for _, a := range names {
+		if err := validateArtifactName(a); err != nil {
+			return err
+		}
+		if seen[a] {
+			return fmt.Errorf("%q is repeated", a)
+		}
+		seen[a] = true
+	}
+	return nil
+}
+
+func (w *Workflow) checkGroupFolder(name string) error {
+	top, _, _ := strings.Cut(name, "/")
+	if g := w.Step(top); g != nil && g.ForEach != "" {
+		return fmt.Errorf("%q is in a folder reserved for the items of %s", name, top)
 	}
 	return nil
 }

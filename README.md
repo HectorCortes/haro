@@ -100,6 +100,14 @@ Every agent step also ends with a result that Haro asks for, checks and records:
 
 Agents can review the work without git. Haro leaves `.haro/artifacts/changes.diff` from the execution's starting commit to the commit the agent works on, including commits made outside Haro. In “Changes so far,” Haro lists those commits as unchecked and asks the agent to check them against the task, report anything that looks wrong, and wait for the task or feedback to ask before reverting or rewriting one. The list includes commits made independently by an agent. A writing session continuing after an approval receives the list and a refreshed diff when there are outside commits. A read-only session continues in its existing copy. Comparisons keep their original diff behavior and omit the list.
 
+### Workflow inputs and outputs
+
+Declare external files in `inputs` at the top of `workflow.yaml`. Each must be used by a step, and no step in the workflow may produce it. An input used only in `uses` is optional. When the workflow runs on its own, Haro tells the agent that the file was not given and removes any stale copy before a step that uses it. Commands must check whether the file exists. To give a standalone review a specification, pass it as the task with `haro run reviews --task-file docs/spec.md`.
+
+An input used in `requires` or `for_each` is mandatory, including when a step inside a group requires it. `haro workflows list` shows the first mandatory input in `needs`. An attempt to run that workflow on its own returns `workflow_needs_inputs` before creating an execution.
+
+Declare files the workflow offers in `outputs`. Each must be produced by a step outside a group. Haro validates the list, and it has no effect on a standalone run. `haro workflows describe` shows both lists when declared and nonempty. Haro v0.6.0 rejects workflow files with either field.
+
 ### Repeating steps for each item of a list
 
 A group repeats its steps for each item of a list that an earlier step produces, for example to implement and test the tasks of a specification one by one:

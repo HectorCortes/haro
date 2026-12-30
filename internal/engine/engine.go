@@ -167,6 +167,7 @@ type WorkflowSummary struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Valid       bool   `json:"valid"`
+	Needs       string `json:"needs,omitempty"`
 	Error       string `json:"error,omitempty"`
 }
 
@@ -178,7 +179,8 @@ func (e *Engine) Workflows() ([]WorkflowSummary, error) {
 		if w, err := e.Workflow(name); err != nil {
 			list = append(list, WorkflowSummary{Name: name, Error: err.Error()})
 		} else {
-			list = append(list, WorkflowSummary{Name: name, Description: w.Description, Valid: true})
+			need, _, _ := w.MandatoryInput()
+			list = append(list, WorkflowSummary{Name: name, Description: w.Description, Valid: true, Needs: need})
 		}
 	}
 	return list, err

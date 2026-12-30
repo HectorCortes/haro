@@ -15,6 +15,7 @@
 > Updated on 2026-12-30: `haro run --since <ref>` lets agents review work already committed before the execution. Opening the project state upgrades it to version 10, which Haro v0.6.0 cannot open.
 > Updated on 2026-12-30: account quota is available by CLI on demand and in usage summaries when an agent step ends.
 > Updated on 2026-12-30. `haro doctor` checks project readiness before work starts.
+> Updated on 2026-12-30. Workflows can declare the files they receive and offer.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -49,6 +50,7 @@ A user asks their agent to take a task through design, implementation and verifi
 
 17. The percentage of account quota used, with reset times and the age of the figure, by agent CLI. `haro quota` checks all supported CLIs without making an agent request. With `show_usage: true`, a step's usage summary includes quota for each CLI its attempts used, within a short time limit. Claude Code figures come from recent attempt evidence for the project. Antigravity is checked on demand because it takes several seconds. OpenCode figures cover the Go plan and require a key explicitly supplied in Haro's environment. Unknown or expired figures come with a reason and have no percentage.
 18. `haro doctor` reports readiness as JSON without changing project files or Haro state. It checks Git, the repository and commit identity, Haro configuration, workflow definitions, and CLI availability, versions and sign-in when known. It identifies steps without usable agents, steps left with an alternative, and steps that use unconfigured harnesses. Errors cause exit code 1. Warnings allow work to start. The checks are time-limited and make no agent requests.
+19. Workflow definitions can declare `inputs` and `outputs`. An input named only in `uses` is optional. When it is absent Haro removes a stale copy before the step runs and tells the agent. An input in `requires` or `for_each` is mandatory, so the workflow is valid but Haro refuses to run it on its own before creating an execution. The workflow list shows its first mandatory input as `needs`. Outputs name files produced outside groups and are validated when the workflow is loaded.
 
 ## Branches
 
@@ -115,3 +117,4 @@ The [constitution](../v2/haro-constitucion.md), the [technical specification](..
 - They include the background service, approval of any permission during a run, composition and path coordination, which this version defers.
 - They do not require a result branch or a commit per step.
 - The technical specification has no per-step model, skills or worktree preparation, and no command to close an agent step.
+- A workflow that declares `inputs` or `outputs` can run on its own if it has no mandatory inputs. The acceptance contract treats workflows with these declarations as only includable.

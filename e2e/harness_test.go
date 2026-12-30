@@ -178,6 +178,8 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 	p.env = append(p.env, "PATH="+p.bins+":"+os.Getenv("PATH"), "FAKE="+p.fake, "AGYSIM="+agySim, "CODEXSIM="+codexSim, "HOME="+base, "XDG_STATE_HOME="+base+"/data",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.invalid")
 	p.git("init", "-q", "-b", "main")
+	// Git would change files of the project at any time, while a test reads them.
+	p.git("config", "maintenance.auto", "false")
 	p.write("app.txt", "base\n")
 	p.initWith(initBin)
 	if workflow != "" {

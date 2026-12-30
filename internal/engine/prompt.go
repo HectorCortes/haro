@@ -239,6 +239,8 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	for _, in := range inputs {
 		text := string(in.data)
 		switch {
+		case in.notGiven:
+			text = "(not given: this workflow runs without this file. Do the step from the task and the rest of this text.)"
 		case in.skipped != nil:
 			text = fmt.Sprintf("(not available: the step %s, which produces it, was skipped: %s)", in.skipped.ID, in.skipped.Reason)
 		case !utf8.Valid(in.data):
