@@ -37,8 +37,9 @@ jobs:
       - name: Tests (race detector)
         run: go test ./... -race
 
-  # The agent CLIs are simulated, as in build-and-test. In Windows the
-  # end-to-end tests are not built: the simulated CLIs are shell scripts, and TestWindows runs a whole flow instead.
+  # The agent CLIs are simulated, as in build-and-test. On Windows most
+  # end-to-end tests are not built, because those CLIs are shell scripts:
+  # TestWindows runs a whole workflow instead.
   other-systems:
     strategy:
       fail-fast: false
