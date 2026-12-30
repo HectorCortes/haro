@@ -10,7 +10,7 @@ steps:
     type: agent
     agents:
       - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
-      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/explore.md
     produces: [exploration.md]
@@ -20,8 +20,8 @@ steps:
     depends_on: [explore]
     agents:
       - {harness: claude, model: claude-opus-5-6, effort: medium}
+      - {harness: codex, model: gpt-6.2-sol, effort: high}
       - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/specify.md
     requires: [exploration.md]
     produces: [spec.md, tasks.json]
@@ -33,8 +33,8 @@ steps:
       - id: implement
         type: agent
         agents:
+          - {harness: codex, model: gpt-6.2-sol, effort: medium}
           - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
-          - {harness: opencode, model: deepseek/deepseek-flash}
           - {harness: claude, model: claude-sonnet-5-6, effort: medium}
         instructions: steps/implement.md
         requires: [spec.md]
@@ -50,11 +50,10 @@ steps:
     read_only: true
     depends_on: [task]
     agents:
-      # A different model from the one that implements.
+      # A different model from the ones that implement.
       - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
       - {harness: opencode, model: opencode/muse-ember-1.1-free}
-      - {harness: opencode, model: deepseek/deepseek-flash}
-      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/verify.md
     requires: [spec.md]
     produces: [verification.md]
@@ -64,9 +63,9 @@ steps:
     read_only: true
     depends_on: [verify]
     agents:
+      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
       - {harness: antigravity, model: gemini-helium-low}
       - {harness: opencode, model: opencode-go/kimi-k3.1-pro, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
     instructions: steps/risk.md
     requires: [spec.md]
     produces: [risk.md]
@@ -77,8 +76,8 @@ steps:
     depends_on: [verify]
     agents:
       - {harness: opencode, model: opencode-go/hy4, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
     instructions: steps/reliability.md
     requires: [spec.md]
     produces: [reliability.md]
@@ -89,8 +88,8 @@ steps:
     depends_on: [verify]
     agents:
       - {harness: opencode, model: opencode-go/glm-5.3-flash}
-      - {harness: opencode, model: deepseek/deepseek-flash}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
     instructions: steps/resilience.md
     requires: [spec.md]
     produces: [resilience.md]
@@ -101,8 +100,8 @@ steps:
     depends_on: [verify]
     agents:
       - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
-      - {harness: opencode, model: deepseek/deepseek-flash}
       - {harness: claude, model: claude-haiku-5-5}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
     instructions: steps/readability.md
     requires: [spec.md]
     produces: [readability.md]
@@ -111,8 +110,8 @@ steps:
     type: agent
     depends_on: [risk, reliability, resilience, readability]
     agents:
+      - {harness: codex, model: gpt-6.2-sol, effort: medium}
       - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
-      - {harness: opencode, model: deepseek/deepseek-flash}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/fix.md
     requires: [spec.md]
@@ -126,8 +125,7 @@ steps:
     agents:
       - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
       - {harness: opencode, model: opencode/muse-ember-1.1-free}
-      - {harness: claude, model: claude-sonnet-5-6, effort: medium}
-      - {harness: opencode, model: deepseek/deepseek-flash}
+      - {harness: codex, model: gpt-6-luna, effort: medium}
     instructions: steps/check.md
     requires: [spec.md, correction.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]
