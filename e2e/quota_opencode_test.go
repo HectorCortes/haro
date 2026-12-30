@@ -81,7 +81,8 @@ func quotaProxy(t *testing.T, p *proj, handler http.Handler) {
 		<-sent
 	}))
 	t.Cleanup(proxy.Close)
-	p.env = append(p.env, "HTTPS_PROXY="+proxy.URL, "NO_PROXY=", "SSL_CERT_FILE="+certFile)
+	// In macOS, a module that declares a Go before 1.27 ignores SSL_CERT_FILE by default.
+	p.env = append(p.env, "HTTPS_PROXY="+proxy.URL, "NO_PROXY=", "SSL_CERT_FILE="+certFile, "GODEBUG=x509sslcertoverrideplatform=1")
 }
 
 func TestQuotaOpenCodeGo(t *testing.T) {
