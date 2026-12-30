@@ -152,7 +152,7 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 	p.write("app.txt", "base\n")
 	p.initWith(initBin)
 	if workflow != "" {
-		if err := os.RemoveAll(filepath.Join(p.dir, ".haro/workflows/feature")); err != nil {
+		if err := os.RemoveAll(filepath.Join(p.dir, ".haro/workflows")); err != nil {
 			t.Fatal(err)
 		}
 		p.write(".haro/workflows/flow/workflow.yaml", workflow)

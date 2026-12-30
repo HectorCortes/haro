@@ -1,1 +1,0 @@
-Correct the defects of the review reports that are real, all in this step, and nothing else. Run the tests of the project. Leave in correction.md, for each defect, how you solved it or why you discarded it.
