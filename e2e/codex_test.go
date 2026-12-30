@@ -185,7 +185,11 @@ func TestCodexFolderApprovals(t *testing.T) {
 
 func TestCodexScratchAndDeclaredFolder(t *testing.T) {
 	t.Parallel()
-	docs := filepath.Join(filepath.Dir(t.TempDir()), "docs")
+	temp, err := filepath.EvalSymlinks(filepath.Dir(t.TempDir())) // a link in macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := filepath.Join(temp, "docs")
 	if err := os.MkdirAll(docs, 0o755); err != nil {
 		t.Fatal(err)
 	}
