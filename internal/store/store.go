@@ -489,6 +489,25 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
 }
 
+// QuotaAttempt locates the evidence and times of a recent attempt.
+type QuotaAttempt struct {
+	Execution string
+	Step      string
+	Number    int
+	StartedAt string
+	EndedAt   string
+}
+
+// QuotaAttempts returns the latest attempts of a harness, including running ones.
+func (s *Store) QuotaAttempts(ctx context.Context, harness string) ([]QuotaAttempt, error) {
+	return query(ctx, s, func(scan func(...any) error) (QuotaAttempt, error) {
+		var a QuotaAttempt
+		err := scan(&a.Execution, &a.Step, &a.Number, &a.StartedAt, &a.EndedAt)
+		return a, err
+	}, `SELECT execution_id,step_id,number,started_at,ended_at FROM attempts
+		WHERE harness=? ORDER BY rtrim(started_at,'Z') DESC LIMIT 20`, harness)
+}
+
 // Approvals returns what the user approved for an execution, oldest first.
 func (s *Store) Approvals(ctx context.Context, execution string) ([]Approval, error) {
 	places, err := query(ctx, s, func(scan func(...any) error) (Approval, error) {

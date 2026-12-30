@@ -269,6 +269,27 @@ func (s *sim) appServer() {
 					"source": "sessionFlags", "enabled": mode != "disabled", "currentHash": hash, "trustStatus": "untrusted"})
 			}
 			emit(obj{"id": request.ID, "result": obj{"data": []obj{{"cwd": "x", "hooks": list, "warnings": []string{}}}}})
+		case "account/rateLimits/read":
+			if err := os.WriteFile(filepath.Join(os.Getenv("FAKE"), "codex-quota-asked"), nil, 0o600); err != nil {
+				fatal(err.Error())
+			}
+			switch mode {
+			case "quota-silent":
+				continue
+			case "quota-signed-out":
+				emit(obj{"id": request.ID, "error": obj{"message": "codex account authentication required to read rate limits: private@example.invalid"}})
+				continue
+			}
+			primary := obj{"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 4071081600}
+			secondary := obj{"usedPercent": 14, "windowDurationMins": 10080, "resetsAt": 4071081600}
+			other := obj{"usedPercent": 48.06, "windowDurationMins": 300, "resetsAt": 4071081600}
+			emit(obj{"id": request.ID, "result": obj{
+				"accountId": "account-123", "email": "private@example.invalid",
+				"rateLimitsByLimitId": obj{
+					"codex": obj{"primary": primary, "secondary": secondary},
+					"other": obj{"primary": other},
+				},
+			}})
 		}
 	}
 }

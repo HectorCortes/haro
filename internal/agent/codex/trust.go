@@ -7,7 +7,6 @@ package codex
 // that nothing runs only because a hook did not.
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,53 +62,21 @@ func (Adapter) Inspect(in agent.Invocation) []string { return append(hookArgs(in
 
 // Talk implements agent.Conversation: it asks for the hash of the hooks.
 func (Adapter) Talk(in agent.Invocation, r io.Reader, w io.Writer) ([]byte, error) {
-	lines := bufio.NewScanner(r)
-	lines.Buffer(nil, 10<<20)
-	send := func(message map[string]any) error {
-		data, _ := json.Marshal(message)
-		_, err := w.Write(append(data, '\n'))
-		return err
-	}
-	// ask sends a request and returns the result of its answer.
-	ask := func(id int, method string, params any) (json.RawMessage, error) {
-		if err := send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
-			return nil, fmt.Errorf("codex app-server did not take %s: %w", method, err)
-		}
-		for lines.Scan() {
-			var message struct {
-				ID     *int            `json:"id"`
-				Method string          `json:"method"`
-				Result json.RawMessage `json:"result"`
-				Error  json.RawMessage `json:"error"`
-			}
-			if json.Unmarshal(lines.Bytes(), &message) != nil || message.ID == nil || *message.ID != id || message.Method != "" {
-				continue
-			}
-			if message.Error != nil {
-				return nil, fmt.Errorf("codex app-server refused %s: %s", method, message.Error)
-			}
-			return message.Result, nil
-		}
-		return nil, fmt.Errorf("codex app-server did not answer %s", method)
-	}
-
+	rpc := newClient(r, w)
 	var t trusted
-	result, err := ask(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "haro", "title": "Haro", "version": "1"}})
+	userAgent, err := rpc.initialize()
 	if err != nil {
 		return nil, err
 	}
-	var first struct {
-		UserAgent string `json:"userAgent"`
-	}
-	_ = json.Unmarshal(result, &first)
-	t.UserAgent = first.UserAgent
+	t.UserAgent = userAgent
 	if err := checkVersion(t.UserAgent); err != nil {
 		return nil, err
 	}
-	if err := send(map[string]any{"method": "initialized"}); err != nil {
+	if err := rpc.send(map[string]any{"method": "initialized"}); err != nil {
 		return nil, err
 	}
-	if result, err = ask(2, "hooks/list", map[string]any{"cwds": []string{in.Worktree}}); err != nil {
+	result, err := rpc.ask(2, "hooks/list", map[string]any{"cwds": []string{in.Worktree}})
+	if err != nil {
 		return nil, err
 	}
 	var list any

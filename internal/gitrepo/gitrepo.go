@@ -31,7 +31,7 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("git %s: %s", name, strings.TrimSpace(e.Output))
 }
 
-// CleanEnv returns the environment without the variables that would point git
+// CleanEnv leaves out Haro's private keys and variables that would point git
 // at another repository, for example when Haro is called from a git hook.
 func CleanEnv() []string {
 	var env []string
@@ -39,7 +39,9 @@ func CleanEnv() []string {
 		switch name, _, _ := strings.Cut(kv, "="); name {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY":
 		default:
-			env = append(env, kv)
+			if !strings.HasPrefix(strings.ToUpper(name), "HARO_KEY_") {
+				env = append(env, kv)
+			}
 		}
 	}
 	return env

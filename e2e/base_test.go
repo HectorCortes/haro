@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"flag"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +25,7 @@ func TestSameAnswersAsAnotherBuild(t *testing.T) {
 	if *baseBin == "" {
 		t.Skip("set -base")
 	}
-	// haro help changed with parallel steps; every other answer must be the same.
+	// Help lists new commands. Compare the existing fields in other answers.
 	withoutHelp := func(list []string) []string {
 		var out []string
 		for _, text := range list {
@@ -92,7 +93,15 @@ func transcript(t *testing.T, bin string) []string {
 		if len(out) == 0 {
 			t.Fatalf("haro %v answered nothing", args)
 		}
-		all = append(all, tidy(strings.Join(args, " ")+"\n"+string(out)))
+		comparable := out
+		var answer obj
+		if json.Unmarshal(out, &answer) == nil {
+			if usage, ok := answer["usage"].(obj); ok {
+				delete(usage, "quota")
+				comparable, _ = json.MarshalIndent(answer, "", "  ")
+			}
+		}
+		all = append(all, tidy(strings.Join(args, " ")+"\n"+string(comparable)))
 		return string(out)
 	}
 	begin := func(workflow string) {

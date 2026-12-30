@@ -175,6 +175,17 @@ The answer to the command that ends a step then has a `usage` field, with that s
 - `input` does not include the tokens read from or written to the cache. `reasoning` appears only when the CLI reports it apart from `output`.
 - OpenCode does not say which model answered, so its entries have the one you asked for (`requested_model`). What its subagents use may not be in the figures, so attempts that start one are marked as incomplete.
 
+### Account quota
+
+`haro quota` checks all supported agent CLIs in parallel for up to ten seconds without making an agent request. In the JSON response, `used_percent` is the percentage used, from 0 to 100, and `resets_at` is the reset time when reported. `obtained_at` and `age_seconds` tell you how recent the figure is. An unknown or expired window has a reason and a message in place of the percentage. The command succeeds even when figures are unavailable.
+
+- Claude Code uses the latest quota event found in the recent attempt logs for this project. The figure cannot reflect subsequent use elsewhere or a change of account. A CLI session without a plan quota may leave the figures unknown.
+- Codex CLI reads account rate limits from its app-server. API-key usage without a plan quota may leave the figures unknown.
+- Antigravity CLI 1.6.5 or later reads account usage and converts the fraction remaining to the percentage used.
+- OpenCode offers figures for the OpenCode Go plan. Set `HARO_KEY_OPENCODE_GO` in the environment that starts Haro. If another agent starts Haro, set it where that agent starts and be aware that it can read the variable. Keep it out of `.haro/config.yaml`. Haro sends the key over HTTPS only to `opencode.ai` and leaves it out of the environment of agents and commands it runs.
+
+With `show_usage: true`, `usage.quota` in the response when an agent step ends includes the CLIs used by its attempts. Codex and OpenCode Go checks take up to two seconds. Antigravity checks take several seconds, so the summary points to `haro quota`. An OpenCode step checks quota only if an attempt requested an `opencode-go/` model. Quota only informs the user.
+
 #### Model performance
 
 `haro stats [--workflow <name>]` describes how each model performed in the stored executions, to help you choose the model for each step. It only reads the stored state: it changes no execution, runs no agent, and includes unfinished, failed, cancelled and earlier-version executions. `--workflow` filters by the stored workflow name.
