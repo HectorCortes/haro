@@ -148,3 +148,31 @@ func TestAnyCommandExceptTheForbiddenOnes(t *testing.T) {
 		p.fails("invalid_config", "status")
 	}
 }
+
+// The scratch folder of a step is deleted when it is closed, so a command that
+// uses it means nothing to another step.
+func TestACommandOfAScratchFolderIsOnlyForItsStep(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, wt, _ := p.start()
+	p.agent("design", inScratch+`DENY="sh $S/probe.sh"`+needsAccess)
+	p.step("awaiting_approval", id, "design")
+	command := "sh " + p.scratch("design") + "/probe.sh"
+	p.ok("step", "allow", id, "design")
+	p.agent("design", inScratch+design)
+	p.step("awaiting_close", id, "design")
+	contains(t, "its own step", p.decision("01-claude-design", wt, command), `"permissionDecision":"allow"`)
+	p.ok("step", "complete", id, "design")
+	p.step("awaiting_close", id, "implement", "--harness", "claude")
+	lacks(t, "another step", p.prompt("implement"), "probe.sh")
+}
+
+func TestTheAgentsReasonIsNotHiddenByAnotherDenial(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	id, _, _ := p.start()
+	p.agent("design", `D='[{"tool_name":"mcp__memory__save","tool_input":{}}]'; RESULT='{"outcome":"needs_access","summary":"I need to run make","findings":[]}'`)
+	v := p.step("failed", id, "design")
+	want(t, "reason", get(v, "reason"), "permission_denied")
+	contains(t, "message", get(v, "attempts.0.message"), "could not go on: I need to run make\n", "denied: mcp__memory__save")
+}

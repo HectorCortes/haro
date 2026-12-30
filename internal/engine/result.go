@@ -108,6 +108,9 @@ func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, 
 	}
 	if len(refused) > 0 && a.Status == succeeded && (asks || err != nil) {
 		a.Status, a.Reason, a.Message = failed, permissionDenied, deniedMessage(refused)
+		if asks { // what it was denied may not be what it needs
+			a.Message = "the agent could not go on: " + strings.TrimSpace(r.Summary) + "\n" + a.Message
+		}
 	}
 	if a.Reason == accessNeeded {
 		a.Message = "the agent needs the user's approval to " + describeAccess(a.Access)
