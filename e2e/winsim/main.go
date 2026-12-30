@@ -33,8 +33,10 @@ func main() {
 		}
 		write(filepath.Join(artifacts, "review.md"), "Reviewed\n")
 	case "long":
-		write("half.txt", "half\n")
-		time.Sleep(time.Minute)
+		if _, err := os.Stat("half.txt"); err != nil { // the first attempt is cancelled
+			write("half.txt", "half\n")
+			time.Sleep(time.Minute)
+		}
 	}
 	write(filepath.Join(artifacts, "result.json"), fmt.Sprintf(`{"outcome":"pass","summary":"%d bytes read","findings":[]}`, len(prompt)))
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"c-1"}`)

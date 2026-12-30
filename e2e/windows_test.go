@@ -99,15 +99,25 @@ func TestWindows(t *testing.T) {
 	if run["status"] != "running" {
 		t.Fatalf("long did not start: %v", run)
 	}
+	half := filepath.Join(haro("status", id)["worktree"].(string), "half.txt")
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(half); err == nil {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("long did not write its file")
+		}
+	}
 	start := time.Now()
 	haro("step", "cancel", id, "long")
 	if took := time.Since(start); took > 20*time.Second {
 		t.Fatalf("cancelling took %s", took)
 	}
-	haro("step", "skip", id, "long", "--reason", "only to cancel it")
+	haro("step", "run", id, "long", "--detach")
+	stopped("long", "awaiting_close")
+	haro("step", "complete", id, "long")
 
 	report := haro("report", id)
-	if report["status"] != "completed" || report["cost_usd"] != 1.5 {
+	if report["status"] != "completed" || report["cost_usd"] != 2.0 {
 		t.Fatalf("unexpected report: %v", report)
 	}
 	if got := git("show", report["branch"].(string)+":feature.txt"); got != "done" {
