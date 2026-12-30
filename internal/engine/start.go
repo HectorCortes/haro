@@ -20,6 +20,7 @@ import (
 	"github.com/HectorCortes/haro/internal/process"
 	"github.com/HectorCortes/haro/internal/redact"
 	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
 )
 
 const setupTimeout = 15 * time.Minute
@@ -27,8 +28,8 @@ const setupTimeout = 15 * time.Minute
 // StartOptions describes a new execution.
 type StartOptions struct {
 	Workflow, Task string
-	// Branch and Base are optional.
-	Branch, Base string
+	// Branch, Base and Since are optional.
+	Branch, Base, Since string
 }
 
 // StartView is the result of starting an execution.
@@ -43,12 +44,8 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
-	definition, err := json.Marshal(flow)
-	if err != nil {
-		return nil, err
-	}
 	id := strings.ToLower(rand.Text()[:8])
-	exec := store.Execution{ID: id, Workflow: flow.Name, Definition: string(definition), Task: o.Task, Branch: o.Branch}
+	exec := store.Execution{ID: id, Workflow: flow.Name, Task: o.Task, Branch: o.Branch}
 	if exec.Branch == "" {
 		exec.Branch = "haro/" + flow.Name + "-" + id
 	}
@@ -63,6 +60,17 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
+	if o.Since != "" {
+		flow.Since, err = e.resolveSince(ctx, o.Since, exec, isNew)
+		if err != nil {
+			return nil, err
+		}
+	}
+	definition, err := json.Marshal(flow)
+	if err != nil {
+		return nil, err
+	}
+	exec.Definition = string(definition)
 	steps := make([]string, len(flow.Steps))
 	for i, s := range flow.Steps {
 		steps[i] = s.ID
@@ -118,7 +126,7 @@ func (e *Engine) resolveBranch(ctx context.Context, exec *store.Execution, base 
 	}
 	if tip := e.repo.BranchCommit(ctx, exec.Branch); tip != "" {
 		if base != "" {
-			return false, fail("branch_exists", "branch %s already exists, so it cannot start from another base", exec.Branch)
+			return false, fail("branch_exists", "branch %s already exists, so it cannot start from another base; to show agents the work it has since %s, use --since %s", exec.Branch, base, base)
 		}
 		if err := e.branchFree(ctx, exec.Branch); err != nil {
 			return false, err
@@ -145,6 +153,27 @@ func (e *Engine) resolveBranch(ctx context.Context, exec *store.Execution, base 
 	}
 	exec.BaseCommit, exec.HeadCommit = commit, commit
 	return true, nil
+}
+
+func (e *Engine) resolveSince(ctx context.Context, ref string, exec store.Execution, isNew bool) (*workflow.Since, error) {
+	start := exec.BaseCommit
+	commit, err := e.repo.Commit(ctx, ref)
+	if err == nil {
+		commit, err = e.repo.MergeBase(ctx, start, commit)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fail("invalid_since", "%q is not a commit with history in common with where this execution starts", ref)
+	}
+	if commit == start {
+		if !isNew {
+			return nil, fail("nothing_since", "branch %s, at commit %.7s, has nothing that %s does not have", exec.Branch, start, ref)
+		}
+		return nil, fail("nothing_since", "the execution would start at commit %.7s, which has nothing that %s does not have; name the branch with the work with --base <branch>", start, ref)
+	}
+	return &workflow.Since{Ref: ref, Commit: commit}, nil
 }
 
 func (e *Engine) branchFree(ctx context.Context, branch string) error {

@@ -14,6 +14,8 @@ Choose a workflow by its `description`. The included `feature` is for small chan
 
 Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
 
+To review work already committed on the current branch, use `haro run <workflow> --since <ref>`, with the ref the work branched from. Haro creates a new branch from the current commit. To start the review from another branch's tip, also pass `--base <branch-with-the-work>`. Agents get the committed changes in `changes.diff` from the common ancestor Haro found at start, which `status` and `report` show in `since`.
+
 When the instructions ask for the user's approval, only the user can give it, even if you see nothing to object to. Show them what they have to decide, ask, and end your turn there: do not close the step until they answer. The execution waits as long as needed. Skip the question only if the user already told you to go on without asking.
 
 ## Each step

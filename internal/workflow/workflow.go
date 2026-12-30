@@ -107,6 +107,14 @@ type Workflow struct {
 	// Compare is set only in the stored definition of a comparison. A
 	// workflow.yaml cannot use it.
 	Compare *Comparison `yaml:"-" json:"compare,omitempty"`
+	// Since is set only in stored executions started with --since and their comparisons.
+	Since *Since `yaml:"-" json:"since,omitempty"`
+}
+
+// Since records the ref and the common ancestor selected when the execution began.
+type Since struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
 }
 
 // Comparison describes how a stored agent step was compared with other models.

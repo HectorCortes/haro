@@ -154,7 +154,7 @@ func (e *Engine) Compare(ctx context.Context, originalID, stepID string, agentTe
 	if err != nil {
 		return nil, err
 	}
-	diff, err := e.repo.Patch(ctx, s.exec.BaseCommit, startCommit)
+	diff, err := e.repo.Patch(ctx, s.diffBase(), startCommit)
 	if err != nil {
 		return nil, fail("worktree_failed", "the diff from the base commit to the start commit could not be prepared: %v", err)
 	}
@@ -446,6 +446,7 @@ func (s *session) compareAncestorFeedback(ctx context.Context, originalID, step 
 func buildComparisonFlow(original *session, def *workflow.Step, stepID string, candidates []workflow.Candidate, judge *workflow.Candidate, checks, notChecked []string, startCommit string, inputs []workflow.CompareInput, feedback string, feedbackGiven []workflow.CompareFeedback) *workflow.Workflow {
 	flow := &workflow.Workflow{Version: workflow.Version, Name: comparePrefix + original.exec.Workflow,
 		Description: "Compare " + stepID + " of " + original.exec.Workflow,
+		Since:       original.flow.Since,
 		Compare: &workflow.Comparison{Execution: original.exec.ID, Step: stepID, StartCommit: startCommit,
 			Checks: checks, NotChecked: notChecked, Inputs: inputs, Feedback: feedback, FeedbackGiven: feedbackGiven, Review: def.ReadOnly}}
 	candidateIDs := make([]string, len(candidates))
