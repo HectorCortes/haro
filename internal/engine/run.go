@@ -74,7 +74,7 @@ func newAttemptView(a store.Attempt, evidence string) AttemptView {
 	if estimated != nil {
 		v.CostUSD = plus(reported, estimated)
 		v.EstimatedCostUSD = estimated
-	} else if reported != nil && *reported != 0 {
+	} else if reported != nil {
 		v.CostUSD = reported
 	}
 	return v

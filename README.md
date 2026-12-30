@@ -30,7 +30,7 @@ chmod +x haro
 ./haro init
 ```
 
-`haro init` works offline, inside a git repository. It creates `.haro/` with a configuration, an example workflow and a skills folder, and never changes existing files.
+`haro init` works offline inside a git repository. It creates missing configuration and skills files in `.haro/`. If `.haro/workflows/` is absent or empty, it installs `feature` for small changes and `complete` for large ones. It leaves existing files alone.
 
 ## Use
 
@@ -40,6 +40,13 @@ chmod +x haro
 The agent starts the workflow, asks for your approval where the workflow says so, and gives you a branch and a report. You decide whether to merge it. Name a branch in your request if you want a specific one.
 
 ### Workflows
+
+| Included workflow | When to use it |
+| --- | --- |
+| `feature` | Small changes that need design, implementation and verification. |
+| `complete` | Large changes that need a specification, implementation by task and targeted reviews. |
+
+In a project with workflows, `haro init` adds no workflows and leaves existing ones alone. To install one explicitly, run `haro workflows add complete` or `haro workflows add feature`, then commit the new workflow folder. The command refuses to overwrite an existing path and accepts only included names.
 
 A workflow is a folder in `.haro/workflows/<name>/`:
 
@@ -122,7 +129,7 @@ The list is JSON, with 1 to 50 items and exactly these fields, all required. Har
 - If the list is made again, Haro compares the items by `id`. New and changed ones are pending, removed ones are skipped, and an identical one keeps its closed steps closed. The commits of a removed item stay in the branch.
 - In a list made again, an item that stays as it was can have only its `id`: `{"id": "t1"}`. Haro takes its title and details from the last closed list, and completes the file when the step is closed. An `id` alone that is not in that list is an error.
 
-[`docs/examples/complete`](docs/examples/complete/workflow.yaml) is a whole process to copy and adapt: explore, specify, implement task by task, verify, review from up to four points of view, correct once and check. Its verification, four reviews and check step are `read_only: true`.
+The included `complete` workflow explores the project, asks the user to approve a specification, implements each task, verifies the result, runs up to four targeted reviews, and corrects and checks any defects. Its [workflow definition](internal/project/template/workflows/complete/workflow.yaml) includes two commented command steps. Enable them with your project's test command to run tests after each task and after the correction. Verification, reviews and the final check use `read_only: true`.
 
 Haro v0.1.0 rejects a workflow with a group.
 
@@ -366,7 +373,7 @@ HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code, OpenCode, Anti
 HARO_MOCK_MODEL=1 go test ./e2e -run MockModel -v   # installed OpenCode, mock model: no account or cost
 ```
 
-CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. Tagged releases additionally publish a static binary; see [Installation](#installation).
+CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute.
 - [SECURITY.md](SECURITY.md) — how to report vulnerabilities.

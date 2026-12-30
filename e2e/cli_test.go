@@ -35,6 +35,7 @@ func TestHelpOfACommand(t *testing.T) {
 	}
 	want(t, "all of it", help("nope", "--help"), help("help"))
 	want(t, "without arguments", help("init", "--help"), "  haro init\n")
+	want(t, "add workflow", help("workflows", "add", "--help"), "  haro workflows add <workflow>                add an included workflow: complete or feature\n")
 	p.fails("unknown_command", "nope")
 	p.fails("invalid_argument", "step", "wait")
 }

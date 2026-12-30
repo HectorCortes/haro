@@ -10,6 +10,7 @@
 > Updated on 2026-12-29: a comparison can name an optional blind judge that runs twice in opposite order, keeps its opinion and defects apart from the facts, and reports agreement, tie, disagreement or missing answers without choosing; a comparison warns that agents may share memory tools, and its report says which other tools each candidate or judge used when the transcript shows it.
 > Updated on 2026-12-29: Codex CLI (`codex`, by OpenAI) is a fourth agent CLI, with the features of the others; Haro vouches only for its own hooks, stops an attempt whose actions did not pass them, and estimates its cost at list price.
 > Updated on 2026-12-29: a read-only step works on the last commit of the execution's branch, manual commits included, and warns in each attempt about the uncommitted changes of the execution's folder and about commits that left the branch's history; the diff it receives ends at the commit of its copy, and a comparison starts where the compared read-only step worked.
+> Updated on 2026-12-30. A project with no workflows starts with `feature` for small changes and `complete` for large ones. An initialized project can install an included workflow explicitly.
 > Updated on 2026-12-30: agent prompts and execution status identify commits made outside Haro, and the diff for a writing agent includes the branch commits in its worktree.
 > This document defines what the first version does. It does not define how it is built.
 
@@ -26,7 +27,7 @@ A user asks their agent to take a task through design, implementation and verifi
 
 ## Included
 
-1. Prepare a project, and list and describe its workflows.
+1. Prepare a project, and list and describe its workflows. Initialization installs `feature` and `complete` when the workflows folder is absent or empty and preserves existing files. An initialized project can install either workflow with `haro workflows add <workflow>`, which refuses existing paths and names outside the included set.
 2. Command steps and agent steps, with dependencies and artifacts.
 3. OpenCode, Claude Code, Antigravity CLI (`agy`) or Codex CLI (`codex`, 0.180.0 or later), and the model, chosen per step. They can be changed when running a step, and a step can declare ordered alternatives to use if one fails.
 4. Complete context for the agent: instructions, skills, previous artifacts and feedback. The agent receives the contents, not only file paths. “Changes so far” includes a diff up to the commit the agent works on and a bounded list of commits made outside Haro. The prompt presents the commit text as data, says Haro did not check the commits, and asks the agent to check them against the task and report findings. The task or feedback must ask before the agent reverts or rewrites one. Writing sessions that continue after approval receive the list and refreshed diff when there are outside commits. Comparisons omit the list.

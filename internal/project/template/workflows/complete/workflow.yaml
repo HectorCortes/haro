@@ -1,86 +1,111 @@
-# Copy this folder to .haro/workflows/complete and adapt the agents, the models
-# and the commands to your project.
 version: 1
-description: Explore, specify, implement task by task, verify, review, correct and check, with verify, reviews and check in read-only copies
+description: For large changes. Explore, specify, implement task by task, verify, review from up to four points of view, correct once and check.
+
+# Agents are tried in the order listed. To choose a model, add model: <model>
+# to that agent's entry. Verification and review can find more with a model
+# that did not write the code. To add Antigravity CLI or Codex CLI, append
+# {harness: antigravity} or {harness: codex} after choosing to send the project
+# to another provider.
 steps:
   - id: explore
     type: agent
-    agents: [{harness: opencode}, {harness: claude}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/explore.md
     produces: [exploration.md]
+
   - id: specify
     type: agent
     depends_on: [explore]
-    agents: [{harness: claude}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/specify.md
     requires: [exploration.md]
     produces: [spec.md, tasks.json]
+
   - id: task
     depends_on: [specify]
     for_each: tasks.json
     steps:
       - id: implement
         type: agent
-        agents: [{harness: claude}]
+        agents: [{harness: claude}, {harness: opencode}]
         instructions: steps/implement.md
         requires: [spec.md]
-      - id: test
-        type: command
-        depends_on: [implement]
-        run: npm test
+
+      # Recommended: run your project's tests after each task. Uncomment this
+      # step and set your command. Nothing else changes: the next task and
+      # verify already wait for all the steps of a task.
+      # - id: test
+      #   type: command
+      #   depends_on: [implement]
+      #   run: npm test
+
+  # Verification, reviews and the final check each run in their own copy.
   - id: verify
     type: agent
     read_only: true
     depends_on: [task]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/verify.md
     requires: [spec.md]
     produces: [verification.md]
+
   - id: risk
     type: agent
     read_only: true
     depends_on: [verify]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/risk.md
     requires: [spec.md]
     produces: [risk.md]
+
   - id: reliability
     type: agent
     read_only: true
     depends_on: [verify]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/reliability.md
     requires: [spec.md]
     produces: [reliability.md]
+
   - id: resilience
     type: agent
     read_only: true
     depends_on: [verify]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/resilience.md
     requires: [spec.md]
     produces: [resilience.md]
+
   - id: readability
     type: agent
     read_only: true
     depends_on: [verify]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/readability.md
     requires: [spec.md]
     produces: [readability.md]
+
   - id: fix
     type: agent
     depends_on: [risk, reliability, resilience, readability]
-    agents: [{harness: claude}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/fix.md
     requires: [spec.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]
     produces: [correction.md]
+
+  # Recommended: run your project's tests again after the correction. Uncomment
+  # this step, set your command, and change depends_on of check to [test_fix].
+  # - id: test_fix
+  #   type: command
+  #   depends_on: [fix]
+  #   run: npm test
+
   - id: check
     type: agent
     read_only: true
     depends_on: [fix]
-    agents: [{harness: opencode}]
+    agents: [{harness: claude}, {harness: opencode}]
     instructions: steps/check.md
     requires: [spec.md, correction.md]
     uses: [risk.md, reliability.md, resilience.md, readability.md]

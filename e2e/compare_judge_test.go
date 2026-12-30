@@ -144,7 +144,7 @@ echo PRODUCED > .haro/artifacts/changes.patch`
 grep -q START-CODE start.txt || exit 1
 grep -q DESIGN-1 .haro/artifacts/design.md || exit 1
 [ -d .haro/artifacts/comparison/a ] && [ -d .haro/artifacts/comparison/b ] || exit 1
-[ "$(ls .haro/artifacts/comparison | wc -l)" = "2" ] || exit 1
+[ "$(ls .haro/artifacts/comparison | wc -l)" -eq 2 ] || exit 1
 for d in .haro/artifacts/comparison/*; do
   test -f "$d/changes.patch" || exit 1
   grep -q feature.txt "$d/changes.patch" || exit 1
