@@ -44,6 +44,13 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
+	if name, step, field := flow.MandatoryInput(); name != "" {
+		advice := "Run a workflow that includes it"
+		if field == "requires" {
+			advice += ", or move the file to uses there so that it is optional"
+		}
+		return nil, fail("workflow_needs_inputs", "workflow %s cannot run on its own: %s needs %q, because its step %s has it in %s. %s", flow.Name, flow.Name, name, step, field, advice)
+	}
 	id := strings.ToLower(rand.Text()[:8])
 	exec := store.Execution{ID: id, Workflow: flow.Name, Task: o.Task, Branch: o.Branch}
 	if exec.Branch == "" {

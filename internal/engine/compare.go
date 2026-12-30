@@ -347,6 +347,10 @@ func (s *session) compareStartInputs(ctx context.Context, originalID string, def
 	for _, name := range slices.Concat(def.Requires, def.Uses) {
 		producer := s.flow.Producer(name)
 		if producer == nil {
+			if slices.Contains(def.Uses, name) && slices.Contains(s.flow.Inputs, name) {
+				inputs = append(inputs, workflow.CompareInput{Name: name})
+				continue
+			}
 			return nil, nil, fail("missing_artifact", "the input %s of %s has no producer in the original workflow", name, def.ID)
 		}
 		if attempt, ok := completed[producer.ID]; ok {

@@ -384,8 +384,9 @@ func (s *session) artifactAt(ctx context.Context, step string, attempt int, name
 
 // input is an artifact that a step works with.
 type input struct {
-	name string
-	data []byte
+	name     string
+	data     []byte
+	notGiven bool
 	// skipped is the step that did not produce it, or nil.
 	skipped *store.Step
 }
@@ -398,7 +399,16 @@ func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, erro
 	var list []input
 	for _, name := range slices.Concat(def.Requires, def.Uses) {
 		in := input{name: name}
-		st, _, err := s.step(s.flow.Producer(name).ID)
+		producer := s.flow.Producer(name)
+		if producer == nil {
+			if slices.Contains(def.Uses, name) && slices.Contains(s.flow.Inputs, name) {
+				in.notGiven = true
+				list = append(list, in)
+				continue
+			}
+			return nil, fail("missing_artifact", "%s has no producer", name)
+		}
+		st, _, err := s.step(producer.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -416,9 +426,12 @@ func (s *session) compareInputs() ([]input, error) {
 	var list []input
 	for _, ci := range s.flow.Compare.Inputs {
 		in := input{name: ci.Name}
-		if ci.Skipped != "" {
+		switch {
+		case ci.Producer == "":
+			in.notGiven = true
+		case ci.Skipped != "":
 			in.skipped = &store.Step{ID: ci.Producer, Reason: ci.Skipped}
-		} else {
+		default:
 			data, err := os.ReadFile(filepath.Join(s.runDir(s.exec.ID, "inputs"), filepath.FromSlash(ci.Name)))
 			if err != nil {
 				return nil, fail("missing_artifact", "the saved input %s cannot be read: %v", ci.Name, err)
@@ -450,6 +463,12 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 	}
 	for _, in := range inputs {
 		file := path.Join(artifactsDir, in.name)
+		if in.notGiven {
+			if err := removeStaleInput(root, in.name); err != nil {
+				return fail("worktree_failed", "%v", err)
+			}
+			continue
+		}
 		if in.skipped != nil { // it could have left one before it was skipped
 			if err := root.RemoveAll(file); err != nil {
 				return fail("worktree_failed", "%v", err)
@@ -468,6 +487,19 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 		if err := s.restoreJudgeResults(ctx, root); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func removeStaleInput(root *os.Root, name string) error {
+	artifacts, err := root.OpenRoot(artifactsDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = artifacts.Close() }()
+	// A stale input is one file. Keep files under a directory with the same name.
+	if err := artifacts.Remove(name); !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
