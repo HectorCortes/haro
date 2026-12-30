@@ -346,12 +346,15 @@ steps:
 	const design = "  - {id: design, type: command, produces: [design.md], run: 'true'}\n"
 	long := strings.Repeat("r", 90)
 	p.nested("long", "steps:\n  - {id: "+long+", type: command, run: 'true'}\n")
+	p.nested("plain", "steps:\n  - {id: work, type: command, run: 'true'}\n")
 	for _, tc := range []struct{ name, steps, err string }{
 		{"missing", "  - {id: check, type: workflow, workflow: nothing}", `steps.check.workflow: there is no workflow "nothing" in .haro/workflows`},
 		{"required", "  - {id: check, type: workflow}", `steps.check.workflow: required; it is the name of a folder in .haro/workflows`},
 		{"mandatory", "  - {id: check, type: workflow, workflow: reviews}", `steps.check.with: reviews cannot work without "spec.md": its step risk has it in requires; say which file it is`},
 		{"mandatory at depth", "  - {id: release, type: workflow, workflow: security}", `steps.release.with: security cannot work without "notes.md": its step assess gives it to deep as "extra.md", and there the step tests has it in requires; say which file it is`},
 		{"unknown input", "  - {id: check, type: workflow, workflow: reviews, with: {other.md: x}}", `steps.check.with: "other.md" is not in the inputs of reviews (spec.md)`},
+		{"no inputs", "  - {id: check, type: workflow, workflow: plain, with: {other.md: x}}", `steps.check.with: "other.md" is not in the inputs of plain (it has none)`},
+		{"no outputs", "  - {id: check, type: workflow, workflow: plain}\n  - {id: publish, type: command, depends_on: [check], requires: [check/x.md], run: 'true'}", `steps.publish.requires: "check/x.md" is not in the outputs of plain (it has none)`},
 		{"no producer", "  - {id: check, type: workflow, workflow: reviews, with: {spec.md: nope.md}}", `steps.check.with: no step produces "nope.md"`},
 		{"missing dependency", design + "  - {id: check, type: workflow, workflow: reviews, with: {spec.md: design.md}}", `steps.check.with: "design.md" comes from design, which is not in depends_on`},
 		{"private output", design + check + "  - {id: publish, type: command, depends_on: [check], requires: [check/tests.md], run: 'true'}", `steps.publish.requires: "check/tests.md" is not in the outputs of reviews (risk.md)`},

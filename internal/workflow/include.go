@@ -97,7 +97,7 @@ func loadChild(base *os.Root, node string, stack []string, step Step, knownHarne
 	}
 	for _, input := range slices.Sorted(maps.Keys(step.With)) {
 		if !slices.Contains(child.Inputs, input) {
-			return nil, fmt.Errorf("%s.with: %q is not in the inputs of %s (%s)", at, input, child.Name, strings.Join(child.Inputs, ", "))
+			return nil, fmt.Errorf("%s.with: %q is not in the inputs of %s (%s)", at, input, child.Name, listed(child.Inputs))
 		}
 	}
 	for _, input := range child.Inputs {
@@ -108,6 +108,14 @@ func loadChild(base *os.Root, node string, stack []string, step Step, knownHarne
 		}
 	}
 	return child, nil
+}
+
+// listed writes the names that a workflow declares, for an error.
+func listed(names []string) string {
+	if len(names) == 0 {
+		return "it has none"
+	}
+	return strings.Join(names, ", ")
 }
 
 type includedGuide struct {

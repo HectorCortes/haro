@@ -527,7 +527,7 @@ func (w *Workflow) validate(knownHarness func(string) bool, children map[string]
 				}
 				if node, _, _ := strings.Cut(a, "/"); children[node] != nil {
 					child := children[node]
-					return fmt.Errorf("steps.%s.%s: %q is not in the outputs of %s (%s)", s.ID, field, a, child.Name, strings.Join(child.Outputs, ", "))
+					return fmt.Errorf("steps.%s.%s: %q is not in the outputs of %s (%s)", s.ID, field, a, child.Name, listed(child.Outputs))
 				}
 				return fmt.Errorf("steps.%s.%s: no step produces %q", s.ID, field, a)
 			}
