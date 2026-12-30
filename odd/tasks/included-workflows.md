@@ -8,3 +8,4 @@
 - The README links to the embedded template. The v0.2.0 release notes link to their tag, where the example file was verified locally. The v0.5.1 tag also still contains the example used by its README.
 - `go build ./...`, `go vet ./...` and `go test ./...` passed.
 - Release note follow-up. Haro versions before v0.3.0 reject the bundled `complete` definition because it uses `read_only`. Real provider sessions and their permission prompts still need a release trial with user approval.
+- Both reviews passed. One found that the instructions did not say what to do with the partial files of an `implement` that failed before `specify` is reopened; they now ask the user.

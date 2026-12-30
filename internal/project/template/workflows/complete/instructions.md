@@ -4,6 +4,7 @@ Drive this workflow for the user. It is for large changes: a small one does not 
 2. For each task, run `implement` and, if the workflow has it, `test`.
    - If the test fails, reopen that `implement` with `--cascade` and its output as feedback.
    - If `implement` reports that the specification is wrong, reopen `specify` with `--cascade` and what it found, and ask for the user's approval again.
+   - If running a step answers `unclosed_changes`, the files it names are partial work of the `implement` that failed. Show them to the user and ask whether to keep them: `--accept-changes` puts them in the branch. Do not discard them on your own.
 3. Run `verify`. If it fails with `reported_failure`, check its findings in the code and reopen the `implement` of the task they belong to with `--cascade` and the findings as feedback.
 4. Run only the reviews that the change needs, and skip the others with the reason:
    - `risk`: data, credentials or permissions.
