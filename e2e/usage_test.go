@@ -124,11 +124,8 @@ func TestUsageTellsUnknownFromZero(t *testing.T) {
 			want(t, c.name+", tokens of "+path, get(v, path+".tokens"), c.tokens)
 			want(t, c.name+", incomplete of "+path, get(v, path+".incomplete"), c.incomplete)
 		}
-		reportCost := c.cost
-		if reportCost == "" {
-			reportCost = "0"
-		}
-		want(t, c.name+", report cost", get(p.ok("report", id), "cost_usd"), reportCost)
+		want(t, c.name+", report cost", get(p.ok("report", id), "cost_usd"), c.cost)
+		want(t, c.name+", cost of the attempt", get(p.ok("step", "output", id, "design"), "attempts.0.cost_usd"), c.cost)
 		want(t, c.name+", report estimate", get(p.ok("report", id), "estimated_cost_usd"), "")
 	}
 
