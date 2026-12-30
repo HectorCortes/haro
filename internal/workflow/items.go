@@ -130,11 +130,13 @@ func (g Step) repeat(s Step, it *Item) Step {
 		deps = append(deps, ItemStep(d, it.ID))
 	}
 	// What the steps of the group produce has a place for each item.
+	folder := g.ArtifactDir()
+	group := strings.ReplaceAll(g.ID, ".", "/")
 	place := func(names []string) []string {
 		names = slices.Clone(names)
 		for i, a := range names {
 			if slices.ContainsFunc(g.Steps, func(s Step) bool { return slices.Contains(s.Produces, a) }) {
-				names[i] = path.Join(g.ID, it.ID, a)
+				names[i] = path.Join(group, it.ID, strings.TrimPrefix(a, folder+"/"))
 			}
 		}
 		return names

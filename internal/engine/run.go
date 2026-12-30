@@ -1128,7 +1128,7 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 		for _, name := range steps {
 			i := slices.IndexFunc(state.Steps, func(v StepView) bool { return v.ID == name })
 			if i < 0 {
-				return nil, fail("step_not_found", "execution %s has no step %q", id, name)
+				return nil, missingStep(id, name, state.Steps, func(st StepView) string { return st.ID })
 			}
 			if chosen == nil && state.Steps[i].Status != running {
 				v := state.Steps[i]

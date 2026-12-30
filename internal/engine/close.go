@@ -443,6 +443,14 @@ func (s *session) compareInputs() ([]input, error) {
 	return list, nil
 }
 
+// artifactFolder is where the step's instructions expect to find its files.
+func (s *session) artifactFolder(def *workflow.Step) string {
+	if isCompareJudge(def) && s.flow.Compare != nil {
+		return (workflow.Step{ID: s.flow.Compare.Step}).ArtifactDir()
+	}
+	return def.ArtifactDir()
+}
+
 // restoreArtifacts puts the artifacts that a step works with in the worktree
 // exactly as they were closed, whatever later steps did to them.
 func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) error {
@@ -454,7 +462,7 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 	if err := checkArtifactsDir(root); err != nil {
 		return err
 	}
-	if err := root.MkdirAll(path.Join(artifactsDir, def.ArtifactDir()), 0o755); err != nil {
+	if err := root.MkdirAll(path.Join(artifactsDir, s.artifactFolder(def)), 0o755); err != nil {
 		return fail("worktree_failed", "%v", err)
 	}
 	inputs, err := s.inputs(ctx, def)

@@ -19,7 +19,7 @@ const (
 	scratchHome = "scratch"
 	// scratchMark ends the name of the file that Haro writes beside each
 	// scratch folder, to know that it created it. The date of the file says
-	// until when an agent may be using the folder. Step names have no dots.
+	// until when an agent may be using the folder. Included step names can contain dots.
 	scratchMark = ".haro"
 	// scratchAge is how long a folder is kept when its step is never closed.
 	scratchAge = 30 * 24 * time.Hour
@@ -161,7 +161,10 @@ func sweepScratch(project string) {
 		files, _ := os.ReadDir(dir)
 		for _, f := range files {
 			step, ok := strings.CutSuffix(f.Name(), scratchMark)
-			if info, err := f.Info(); ok && step != "" && err == nil && time.Since(info.ModTime()) > scratchAge {
+			if !ok || step == "" || !f.Type().IsRegular() {
+				continue
+			}
+			if info, err := f.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > scratchAge {
 				_ = removeScratch(dir, step)
 			}
 		}

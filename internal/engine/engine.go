@@ -50,9 +50,12 @@ type Error struct {
 	Code    string         `json:"code"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details,omitempty"`
+	cause   error
 }
 
 func (e *Error) Error() string { return e.Message }
+
+func (e *Error) Unwrap() error { return e.cause }
 
 func fail(code, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
@@ -157,7 +160,9 @@ func (e *Engine) Workflow(name string) (*workflow.Workflow, error) {
 		return nil, fail("workflow_not_found", "%v", err)
 	}
 	if err != nil {
-		return nil, fail("invalid_workflow", "workflow %s: %v", name, err)
+		failure := fail("invalid_workflow", "workflow %s: %v", name, err)
+		failure.cause = err
+		return nil, failure
 	}
 	return w, nil
 }
@@ -460,7 +465,20 @@ func (s *session) step(id string) (*store.Step, *workflow.Step, error) {
 			return &s.steps[i], s.flow.Step(id), nil
 		}
 	}
-	return nil, nil, fail("step_not_found", "execution %s has no step %q", s.exec.ID, id)
+	return nil, nil, missingStep(s.exec.ID, id, s.steps, func(st store.Step) string { return st.ID })
+}
+
+func missingStep[S any](execution, name string, steps []S, idOf func(S) string) *Error {
+	var included []string
+	for _, step := range steps {
+		if id := idOf(step); strings.HasPrefix(id, name+".") {
+			included = append(included, id)
+		}
+	}
+	if len(included) > 0 {
+		return fail("step_not_found", "%s is an included workflow; name one of its steps: %s", name, brief(included)).with("steps", included)
+	}
+	return fail("step_not_found", "execution %s has no step %q", execution, name)
 }
 
 func done(status string) bool { return status == completed || status == skipped }

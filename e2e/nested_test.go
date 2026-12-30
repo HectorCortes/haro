@@ -339,13 +339,13 @@ outputs: [risk.md]
 steps:
   - {id: risk, type: command, requires: [spec.md], produces: [risk.md], run: 'true'}
 `)
-	p.nested("complete", "steps:\n  - {id: list, type: command, produces: [tasks.json], run: 'true'}\n  - {id: task, for_each: tasks.json, depends_on: [list], steps: [{id: work, type: command, run: 'true'}]}\n")
 	p.nested("security", "inputs: [notes.md]\nsteps:\n  - {id: assess, type: workflow, workflow: deep, with: {extra.md: notes.md}}\n")
 	p.nested("deep", "inputs: [extra.md]\nsteps:\n  - {id: tests, type: command, requires: [extra.md], run: 'true'}\n")
 	const check = "  - {id: check, type: workflow, workflow: reviews, depends_on: [design], with: {spec.md: design.md}}\n"
 	const design = "  - {id: design, type: command, produces: [design.md], run: 'true'}\n"
 	long := strings.Repeat("r", 90)
 	p.nested("long", "steps:\n  - {id: "+long+", type: command, run: 'true'}\n")
+	p.nested("long-group", "inputs: [tasks.json]\nsteps:\n  - {id: task, for_each: tasks.json, steps: [{id: "+long+", type: command, run: 'true'}]}\n")
 	p.nested("plain", "steps:\n  - {id: work, type: command, run: 'true'}\n")
 	for _, tc := range []struct{ name, steps, err string }{
 		{"missing", "  - {id: check, type: workflow, workflow: nothing}", `steps.check.workflow: there is no workflow "nothing" in .haro/workflows`},
@@ -366,7 +366,7 @@ steps:
 		{"ordinary fields", "  - {id: plan, type: command, workflow: reviews, run: 'true'}", `steps.plan.type: workflow and with only apply to steps of type "workflow"`},
 		{"empty workflow field", "  - {id: plan, type: command, workflow: '', run: 'true'}", `steps.plan.type: workflow and with only apply to steps of type "workflow"`},
 		{"node inside group", design + "  - {id: task, for_each: design.md, depends_on: [design], steps: [{id: x, type: workflow, workflow: reviews}]}", `steps.x.type: a workflow cannot be included inside a group`},
-		{"group inside child", "  - {id: check, type: workflow, workflow: complete}", `steps.check.workflow: complete has a group (task), and groups are not supported in included workflows yet`},
+		{"long item step name", design + "  - {id: assess, type: workflow, workflow: long-group, depends_on: [design], with: {tasks.json: design.md}}", "steps: assess." + long + " is a name of 97 characters; with included workflows the limit is 80"},
 		{"long name", "  - {id: assess, type: workflow, workflow: long}", "steps: assess." + long + " is a name of 97 characters; with included workflows the limit is 80"},
 		{"unknown type", "  - {id: tests, type: comand}", `steps.tests.type: must be "command", "agent" or "workflow", found "comand"`},
 	} {
