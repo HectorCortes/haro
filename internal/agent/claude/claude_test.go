@@ -105,13 +105,14 @@ func TestFilesDeniedByARule(t *testing.T) {
 }
 
 func TestDenied(t *testing.T) {
+	x := filepath.ToSlash(filepath.VolumeName(t.TempDir())) + "/x/" // absolute also in Windows
 	for input, want := range map[string]string{
-		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                   "/c/a",
-		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:       "/c/n",
-		`"tool_name":"Glob","tool_input":{"pattern":"/c/**/*.go"}`:               "/c/",
-		`"tool_name":"Glob","tool_input":{"pattern":"/x/*.go","path":"/c"}`:      "/x/",
-		`"tool_name":"Grep","tool_input":{"pattern":"/c/"}`:                      "",
-		`"tool_name":"Bash","tool_input":{"command":"/c/gradlew","path":"/c/x"}`: "",
+		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                    "/c/a",
+		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:        "/c/n",
+		`"tool_name":"Glob","tool_input":{"pattern":"/c/**/*.go"}`:                "/c/",
+		`"tool_name":"Glob","tool_input":{"pattern":"` + x + `*.go","path":"/c"}`: x,
+		`"tool_name":"Grep","tool_input":{"pattern":"/c/"}`:                       "",
+		`"tool_name":"Bash","tool_input":{"command":"/c/gradlew","path":"/c/x"}`:  "",
 	} {
 		p := Adapter{}.NewParser()
 		p.Line([]byte(`{"type":"result","subtype":"success","permission_denials":[{` + input + `}]}`))

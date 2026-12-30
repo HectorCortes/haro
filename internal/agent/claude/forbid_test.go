@@ -29,7 +29,8 @@ func newHook(t *testing.T) hook {
 // decide returns what is decided about a command when any is allowed. $W, $S
 // and $O are the worktree, the scratch folder and another one.
 func (h hook) decide(git []string, approved, command string) string {
-	folders := strings.NewReplacer("$W", h.worktree, "$S", h.scratch, "$O", h.base)
+	// In a shell of Windows a path has '/', because a backslash escapes.
+	folders := strings.NewReplacer("$W", filepath.ToSlash(h.worktree), "$S", filepath.ToSlash(h.scratch), "$O", filepath.ToSlash(h.base))
 	in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, Haro: "haro", AnyCommand: true, Git: git, Forbid: []string{"git push *", "gh pr merge *", "gh repo *"}}
 	if approved != "" {
 		in.Commands = []agent.Access{{Command: folders.Replace(approved), Mode: agent.Run}}
