@@ -401,7 +401,7 @@ func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, erro
 		in := input{name: name}
 		producer := s.flow.Producer(name)
 		if producer == nil {
-			if slices.Contains(def.Uses, name) && slices.Contains(s.flow.Inputs, name) {
+			if slices.Contains(def.Uses, name) && (def.From != "" || slices.Contains(s.flow.Inputs, name)) {
 				in.notGiven = true
 				list = append(list, in)
 				continue
@@ -414,7 +414,7 @@ func (s *session) inputs(ctx context.Context, def *workflow.Step) ([]input, erro
 		}
 		if st.Status == skipped && slices.Contains(def.Uses, name) {
 			in.skipped = st
-		} else if in.data, err = s.closedArtifact(ctx, name); err != nil {
+		} else if in.data, err = s.closedArtifact(ctx, s.flow.SourceArtifact(name)); err != nil {
 			return nil, err
 		}
 		list = append(list, in)
@@ -454,7 +454,7 @@ func (s *session) restoreArtifacts(ctx context.Context, def *workflow.Step) erro
 	if err := checkArtifactsDir(root); err != nil {
 		return err
 	}
-	if err := root.MkdirAll(artifactsDir, 0o755); err != nil {
+	if err := root.MkdirAll(path.Join(artifactsDir, def.ArtifactDir()), 0o755); err != nil {
 		return fail("worktree_failed", "%v", err)
 	}
 	inputs, err := s.inputs(ctx, def)

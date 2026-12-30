@@ -1,0 +1,235 @@
+package workflow
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	maxIncludedSteps = 200
+	maxIncludedName  = 80
+)
+
+func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup bool) error {
+	// YAML omits null entries when decoding a sequence of structs.
+	syntax = slices.DeleteFunc(syntax, func(fields map[string]yaml.Node) bool { return fields == nil })
+	for i, s := range steps {
+		fields := syntax[i]
+		if s.Type == Include {
+			if inGroup {
+				return fmt.Errorf("steps.%s.type: a workflow cannot be included inside a group", s.ID)
+			}
+			for field := range fields {
+				switch field {
+				case "id", "type", "depends_on", "workflow", "with":
+				default:
+					return fmt.Errorf("steps.%s.type: a workflow step has only id, type, depends_on, workflow and with", s.ID)
+				}
+			}
+			continue
+		}
+		_, hasWorkflow := fields["workflow"]
+		_, hasWith := fields["with"]
+		if hasWorkflow || hasWith {
+			return fmt.Errorf(`steps.%s.type: workflow and with only apply to steps of type "workflow"`, s.ID)
+		}
+		if len(s.Steps) > 0 {
+			var inner []map[string]yaml.Node
+			node := fields["steps"]
+			if err := node.Decode(&inner); err != nil {
+				return fmt.Errorf("steps.%s.steps: %w", s.ID, err)
+			}
+			if err := checkIncludeFields(s.Steps, inner, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type includeError struct {
+	file string
+	node string
+	err  error
+}
+
+func (e *includeError) Error() string {
+	return fmt.Sprintf("%s, included as %s: %v", e.file, e.node, e.err)
+}
+
+type inputNeed struct {
+	reason string
+	field  string
+}
+
+func (w *Workflow) recordNeed(name string, need inputNeed) {
+	if _, exists := w.needed[name]; !exists && slices.Contains(w.Inputs, name) {
+		w.needed[name] = need
+	}
+}
+
+func loadChild(base *os.Root, node string, stack []string, step Step, knownHarness func(string) bool) (*Workflow, error) {
+	at := "steps." + step.ID
+	if start := slices.Index(stack, step.Workflow); start >= 0 {
+		return nil, fmt.Errorf("%s.workflow: cycle: %s -> %s", at, strings.Join(stack[start:], " -> "), step.Workflow)
+	}
+	if node != "" {
+		node += "."
+	}
+	child, err := load(base, step.Workflow, node+step.ID, stack, knownHarness)
+	if errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("%s.workflow: there is no workflow %q in .haro/workflows", at, step.Workflow)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range child.Steps {
+		if s.Type == Group {
+			return nil, fmt.Errorf("%s.workflow: %s has a group (%s), and groups are not supported in included workflows yet", at, child.Name, s.ID)
+		}
+	}
+	for _, input := range slices.Sorted(maps.Keys(step.With)) {
+		if !slices.Contains(child.Inputs, input) {
+			return nil, fmt.Errorf("%s.with: %q is not in the inputs of %s (%s)", at, input, child.Name, listed(child.Inputs))
+		}
+	}
+	for _, input := range child.Inputs {
+		if need, required := child.needed[input]; required {
+			if _, given := step.With[input]; !given {
+				return nil, fmt.Errorf("%s.with: %s cannot work without %q: %s; say which file it is", at, child.Name, input, need.reason)
+			}
+		}
+	}
+	return child, nil
+}
+
+// listed writes the names that a workflow declares, for an error.
+func listed(names []string) string {
+	if len(names) == 0 {
+		return "it has none"
+	}
+	return strings.Join(names, ", ")
+}
+
+type includedGuide struct {
+	name string
+	node string
+	text string
+}
+
+func (w *Workflow) expand(children map[string]*Workflow) error {
+	if len(children) == 0 {
+		return nil
+	}
+	parts := make(map[string][]Step, len(w.Steps))
+	for _, s := range w.Steps {
+		child := children[s.ID]
+		if child == nil {
+			parts[s.ID] = []Step{s}
+			continue
+		}
+		for _, leaf := range child.Steps {
+			leaf = prefixStep(s.ID, child.Name, leaf)
+			if len(leaf.ID) > maxIncludedName {
+				return fmt.Errorf("steps: %s is a name of %d characters; with included workflows the limit is %d", leaf.ID, len(leaf.ID), maxIncludedName)
+			}
+			// Expand the node's dependencies alongside the ordinary steps below.
+			if len(leaf.DependsOn) == 0 {
+				leaf.DependsOn = s.DependsOn
+			}
+			parts[s.ID] = append(parts[s.ID], leaf)
+		}
+		w.includeInputs(s, child)
+		if child.hasGuide {
+			w.includedGuides = append(w.includedGuides, includedGuide{child.Name, s.ID, child.ownGuide})
+		}
+		for _, guide := range child.includedGuides {
+			guide.node = s.ID + "." + guide.node
+			w.includedGuides = append(w.includedGuides, guide)
+		}
+	}
+	w.orderIncludes(parts)
+	var steps []Step
+	for _, s := range w.Steps {
+		for _, leaf := range parts[s.ID] {
+			var deps []string
+			for _, d := range leaf.DependsOn {
+				if children[d] == nil {
+					deps = append(deps, d)
+				} else {
+					for _, dependency := range parts[d] {
+						deps = append(deps, dependency.ID)
+					}
+				}
+			}
+			leaf.DependsOn = deps
+			steps = append(steps, leaf)
+		}
+	}
+	w.Steps = steps
+	var guide strings.Builder
+	guide.WriteString(w.ownGuide)
+	for _, part := range w.includedGuides {
+		if guide.Len() != 0 {
+			if !strings.HasSuffix(guide.String(), "\n") {
+				guide.WriteByte('\n')
+			}
+			guide.WriteByte('\n')
+		}
+		fmt.Fprintf(&guide, "# Included workflow: %s, as %s\n\nWhere this part names a step `x`, its full name is `%s.x`. Its files are in `%s/`.\n\n", part.name, part.node, part.node, strings.ReplaceAll(part.node, ".", "/"))
+		guide.WriteString(part.text)
+	}
+	w.Guide = guide.String()
+	return nil
+}
+
+func (w *Workflow) includeInputs(node Step, child *Workflow) {
+	if len(node.With)+len(child.Given) == 0 {
+		return
+	}
+	if w.Given == nil {
+		w.Given = make(map[string]string)
+	}
+	for input, source := range node.With {
+		w.Given[path.Join(node.ID, input)] = source
+	}
+	for input, source := range child.Given {
+		if mapped, ok := node.With[source]; ok {
+			w.Given[path.Join(node.ID, input)] = mapped
+		} else {
+			w.Given[path.Join(node.ID, input)] = path.Join(node.ID, source)
+		}
+	}
+}
+
+func prefixStep(node, child string, s Step) Step {
+	prefix := func(names []string, sep string) []string {
+		names = slices.Clone(names)
+		for i, name := range names {
+			names[i] = node + sep + name
+		}
+		return names
+	}
+	s.ID = node + "." + s.ID
+	if s.From == "" {
+		s.From = child
+	}
+	s.DependsOn, s.After = prefix(s.DependsOn, "."), prefix(s.After, ".")
+	s.Requires, s.Uses, s.Produces = prefix(s.Requires, "/"), prefix(s.Uses, "/"), prefix(s.Produces, "/")
+	return s
+}
+
+// ArtifactDir returns the folder of a step's artifacts relative to .haro/artifacts.
+func (s Step) ArtifactDir() string {
+	if i := strings.LastIndexByte(s.ID, '.'); i >= 0 {
+		return strings.ReplaceAll(s.ID[:i], ".", "/")
+	}
+	return ""
+}

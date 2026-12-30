@@ -108,6 +108,31 @@ An input used in `requires` or `for_each` is mandatory, including when a step in
 
 Declare files the workflow offers in `outputs`. Each must be produced by a step outside a group. Haro validates the list, and it has no effect on a standalone run. `haro workflows describe` shows both lists when declared and nonempty. Haro v0.6.0 rejects workflow files with either field.
 
+### Including a workflow as a step
+
+Use `type: workflow` and name a workflow folder under `.haro/workflows`. A node accepts `id`, `type`, `depends_on`, `workflow` and `with`. The included workflow supplies the agents, models and instructions.
+
+```yaml
+  - id: check
+    type: workflow
+    workflow: reviews
+    depends_on: [implement]
+    with: {spec.md: design.md}
+  - id: publish
+    type: command
+    depends_on: [check]
+    requires: [check/risk.md]
+    run: cat "$HARO_ARTIFACTS/check/risk.md"
+```
+
+Here `reviews` declares `spec.md` in `inputs` and `risk.md` in `outputs`. Every input that crosses into a child needs an explicit `with` mapping, even when both names match. The source can be an artifact made by a dependency, an output of an earlier child, or an input of the parent. A mandatory input anywhere below makes the input it receives from the parent mandatory there too. A missing optional input reaches the child as absent. Steps that depend on `check` wait for all of its steps and can use the outputs it declares.
+
+Run a child step by its full name, such as `check.risk`. Each inclusion has its own artifact folder, such as `.haro/artifacts/check/` or `.haro/artifacts/release/security/`. Haro tells agents where the files are and gives commands the absolute folder in `HARO_ARTIFACTS`, which points into the copy for a read-only step. Commands in the main workflow receive the absolute `.haro/artifacts/` folder. A command can override this value in `env`. The child can still run on its own if it has no mandatory inputs.
+
+Read-only children can run side by side within `max_parallel`. A child that changes code runs as a unit relative to other children, groups and ordinary steps that change code. Haro follows `depends_on` first and uses file order among the nodes it can place. `haro workflows describe` shows the resulting `after` order and joins the orchestrator instructions of included workflows. Reopening follows `depends_on`, and a later step awaiting close can be closed or repeated before the reopened work runs.
+
+A child can include other workflows. Haro rejects cycles, expansions with more than 200 steps, and included step names longer than 80 characters. A group cannot include a workflow. Groups inside included workflows are currently unsupported.
+
 ### Repeating steps for each item of a list
 
 A group repeats its steps for each item of a list that an earlier step produces, for example to implement and test the tasks of a specification one by one:

@@ -854,6 +854,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	stdout, stderr := newCapture(), newCapture()
 	if def.Type == workflow.Command {
 		cmd = process.Shell(def.Run)
+		env = append(env, "HARO_ARTIFACTS="+filepath.Join(s.active().Dir, filepath.FromSlash(path.Join(artifactsDir, def.ArtifactDir()))))
 		for k, v := range def.Env {
 			env = append(env, k+"="+v)
 		}
