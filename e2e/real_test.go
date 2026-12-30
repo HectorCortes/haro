@@ -73,7 +73,10 @@ steps:
 			p.ok("step", "cancel", id, "implement")
 			v := p.ok("usage", id)
 			t.Logf("used: %s", get(v, "total"))
-			if number(t, v, "total.cost_usd") <= 0 {
+			if number(t, v, "total.tokens.output") <= 0 {
+				t.Fatal("the tokens are missing")
+			}
+			if number(t, v, "total.cost_usd") <= 0 && !strings.Contains(agent, "-free") { // a free model costs 0
 				t.Fatal("the cost is missing")
 			}
 		})
@@ -230,7 +233,7 @@ steps:
   - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
 `, env...)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
-	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh. Write in your file whether it does what the task asks. The step fails if it does not. Do not use the shell.")
+	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh without running it. Write in your file whether it prints what the task asks when it is run with sh. The step fails if it does not. Nothing else matters, such as its file mode.")
 	// The check asks for something the task does not say, so that the first
 	// implementation fails and has to be reopened with feedback. It is outside
 	// the repository, where the agent would find it.
