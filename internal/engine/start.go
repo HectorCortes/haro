@@ -61,7 +61,7 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 		return nil, err
 	}
 	if o.Since != "" {
-		flow.Since, err = e.resolveSince(ctx, o.Since, exec.BaseCommit)
+		flow.Since, err = e.resolveSince(ctx, o.Since, exec, isNew)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +126,7 @@ func (e *Engine) resolveBranch(ctx context.Context, exec *store.Execution, base 
 	}
 	if tip := e.repo.BranchCommit(ctx, exec.Branch); tip != "" {
 		if base != "" {
-			return false, fail("branch_exists", "branch %s already exists, so it cannot start from another base; to show agents the work it has since main, use --since main", exec.Branch)
+			return false, fail("branch_exists", "branch %s already exists, so it cannot start from another base; to show agents the work it has since %s, use --since %s", exec.Branch, base, base)
 		}
 		if err := e.branchFree(ctx, exec.Branch); err != nil {
 			return false, err
@@ -155,7 +155,8 @@ func (e *Engine) resolveBranch(ctx context.Context, exec *store.Execution, base 
 	return true, nil
 }
 
-func (e *Engine) resolveSince(ctx context.Context, ref, start string) (*workflow.Since, error) {
+func (e *Engine) resolveSince(ctx context.Context, ref string, exec store.Execution, isNew bool) (*workflow.Since, error) {
+	start := exec.BaseCommit
 	commit, err := e.repo.Commit(ctx, ref)
 	if err == nil {
 		commit, err = e.repo.MergeBase(ctx, start, commit)
@@ -167,6 +168,9 @@ func (e *Engine) resolveSince(ctx context.Context, ref, start string) (*workflow
 		return nil, fail("invalid_since", "%q is not a commit with history in common with where this execution starts", ref)
 	}
 	if commit == start {
+		if !isNew {
+			return nil, fail("nothing_since", "branch %s, at commit %.7s, has nothing that %s does not have", exec.Branch, start, ref)
+		}
 		return nil, fail("nothing_since", "the execution would start at commit %.7s, which has nothing that %s does not have; name the branch with the work with --base <branch>", start, ref)
 	}
 	return &workflow.Since{Ref: ref, Commit: commit}, nil

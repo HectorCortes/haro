@@ -85,7 +85,10 @@ func TestRunSinceRefusals(t *testing.T) {
 	v := p.fails("nothing_since", "run", "flow", "--branch", "unused", "--since", "main")
 	contains(t, "nothing since", get(v, "error.message"), tip[:7], "name the branch with the work with --base <branch>")
 	v = p.fails("branch_exists", "run", "flow", "--branch", "main", "--base", "HEAD")
-	contains(t, "existing branch", get(v, "error.message"), "; to show agents the work it has since main, use --since main")
+	contains(t, "existing branch", get(v, "error.message"), "; to show agents the work it has since HEAD, use --since HEAD")
+	p.git("branch", "idle", "main")
+	v = p.fails("nothing_since", "run", "flow", "--branch", "idle", "--since", "main")
+	contains(t, "nothing on a named branch", get(v, "error.message"), "branch idle, at commit "+tip[:7]+", has nothing that main does not have")
 	want(t, "no execution", get(p.ok("status"), "executions"), "[]")
 	want(t, "no branch", p.git("branch", "--list", "unused"), "")
 }

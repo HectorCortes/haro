@@ -12,7 +12,6 @@
 > Updated on 2026-12-29: a read-only step works on the last commit of the execution's branch, manual commits included, and warns in each attempt about the uncommitted changes of the execution's folder and about commits that left the branch's history; the diff it receives ends at the commit of its copy, and a comparison starts where the compared read-only step worked.
 > Updated on 2026-12-30. A project with no workflows starts with `feature` for small changes and `complete` for large ones. An initialized project can install an included workflow explicitly.
 > Updated on 2026-12-30: agent prompts and execution status identify commits made outside Haro, and the diff for a writing agent includes the branch commits in its worktree.
-
 > Updated on 2026-12-30: `haro run --since <ref>` lets agents review work already committed before the execution. Opening the project state upgrades it to version 10, which Haro v0.6.0 cannot open.
 > Updated on 2026-12-30: account quota is available by CLI on demand and in usage summaries when an agent step ends.
 > Updated on 2026-12-30. `haro doctor` checks project readiness before work starts.
@@ -63,9 +62,9 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 | New branch | Create it from the given base, or from the current commit |
 | Existing branch | Continue on it without rewriting its history |
 | Any start with `--since <ref>` | Keep the branch and starting commit from the cases above. Agent diffs start at the common ancestor of the starting commit and the ref. |
+| Branch already checked out elsewhere | Do not start, and explain why |
 
 Haro saves the ref and the chosen ancestor as `since` in status and report, and reuses that baseline for comparisons. The report and `outside_commits` still cover work from the execution's starting commit. A ref with no common history is rejected, as is a common ancestor equal to the starting commit.
-| Branch already checked out elsewhere | Do not start, and explain why |
 
 - Before closing a step, Haro checks that the worktree is still on the agreed branch. If it is not, the step is not closed and Haro reports it.
 - A worktree is removed only when all its work is committed. It is kept if the execution failed or anything is unsaved.
