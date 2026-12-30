@@ -95,7 +95,7 @@ func (e *Engine) quota(ctx context.Context, name string, models []string, quick 
 		return agent.Quota{Reason: "not_offered", Message: "This CLI does not offer quota figures."}
 	}
 	run := func(args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
-		return e.runQuota(ctx, name, args, conversation)
+		return e.runCLI(ctx, name, e.state(), nil, args, conversation)
 	}
 	q, err := asker.AskQuota(ctx, agent.QuotaQuery{Run: run, Models: models, Quick: quick})
 	var known *agent.QuotaError
@@ -170,22 +170,27 @@ func (r quotaLog) Read(p []byte) (int, error) {
 
 var errQuotaOutput = agent.NewQuotaError("not_understood", "The CLI exceeded the quota check's output limit.")
 
-func (e *Engine) runQuota(ctx context.Context, name string, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
-	h := e.cfg.Harnesses[name]
+func (e *Engine) cliBinary(name string) string {
 	binary := e.binary(name)
 	if filepath.Base(binary) != binary && !filepath.IsAbs(binary) {
 		binary = filepath.Join(e.root, binary) // a CLI of the project: steps find it in their worktree
 	}
-	cmd := exec.Command(binary, args...)
+	return binary
+}
+
+func (e *Engine) runCLI(ctx context.Context, name, dir string, env map[string]string, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
+	cmd := exec.Command(e.cliBinary(name), args...)
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
-	tag := "HARO_QUOTA_CHECK=" + rand.Text()
-	cmd.Dir = e.state()
+	tag := "HARO_CLI_CHECK=" + rand.Text()
+	cmd.Dir = dir
 	cmd.Env = gitrepo.CleanEnv()
-	for k, v := range h.Env {
-		if !strings.HasPrefix(strings.ToUpper(k), "HARO_KEY_") {
-			cmd.Env = append(cmd.Env, k+"="+v)
+	for _, entries := range []map[string]string{e.cfg.Harnesses[name].Env, env} {
+		for k, v := range entries {
+			if !strings.HasPrefix(strings.ToUpper(k), "HARO_KEY_") {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
 		}
 	}
 	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, tag)

@@ -1,8 +1,10 @@
 # Driving Haro
 
-You are the orchestrator: you talk to the user and drive the work. Haro runs the steps, records them and keeps the work safe. Every command prints JSON; a failure prints `{"error": {"code", "message"}}` and exits with 1. The `next` field suggests the commands that make sense now.
+You are the orchestrator. You talk to the user and drive the work. Haro runs the steps, records them and keeps the work safe. Commands print JSON and normally return `{"error": {"code", "message"}}` on exit code 1. The `next` field suggests the commands that make sense now.
 
 ## Start
+
+The first time in a project, run `haro doctor`. Exit code 1 with a report means a check blocks work. Show the user what it found and how to fix it, and wait until the errors are resolved before starting. Mention warnings and proceed. Ask the user before installing a CLI, signing in, or changing configuration.
 
     haro workflows list
     haro workflows describe <workflow>
@@ -29,6 +31,7 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
   - If not, the execution stays stopped there: do not run it again on your own. If the user wants to go on, `haro step run <execution> <step> --feedback "<how to go on without it>"`, or skip the step; if they want to end it, `haro cancel <execution>`.
 - `completed`: command steps close themselves.
 - `failed`: read `reason` and `message`. For `permission_denied`, the agent needed something that cannot be approved during a run; `message` says what. Ask the user before changing any permission.
+  - Run `haro doctor` after `no_agent_available` or an `agent_failed` that points to a missing, outdated, or signed-out CLI. For usage limits, run `haro quota`.
   - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
   - `invalid_result`: the agent did not leave a valid result. Run the step again.
   - `invalid_items`: the list that later steps are repeated for is not valid; `message` says why. Run the step again.

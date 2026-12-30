@@ -185,6 +185,22 @@ type sim struct {
 }
 
 func main() {
+	switch strings.Join(os.Args[1:], " ") {
+	case "--version":
+		version := os.Getenv("DOCTOR_CODEX_VERSION")
+		if version == "" {
+			version = "0.180.0"
+		}
+		fmt.Println("codex-cli " + version)
+		return
+	case "login status":
+		if os.Getenv("DOCTOR_CODEX_AUTH") != "" {
+			fmt.Fprintln(os.Stderr, "Not logged in: private@example.invalid account-123")
+			os.Exit(1)
+		}
+		fmt.Println("Logged in: private@example.invalid account-123")
+		return
+	}
 	s := &sim{config: map[string]any{}, model: "gpt-5.6-luna"}
 	var positional []string
 	args := os.Args[1:]
@@ -269,6 +285,11 @@ func (s *sim) appServer() {
 					"source": "sessionFlags", "enabled": mode != "disabled", "currentHash": hash, "trustStatus": "untrusted"})
 			}
 			emit(obj{"id": request.ID, "result": obj{"data": []obj{{"cwd": "x", "hooks": list, "warnings": []string{}}}}})
+		case "account/read":
+			if refresh, ok := request.Params["refreshToken"].(bool); !ok || refresh {
+				fatal("a doctor check must disable token refresh")
+			}
+			emit(obj{"id": request.ID, "result": obj{"account": nil, "requiresOpenaiAuth": os.Getenv("DOCTOR_CODEX_AUTH") == "signed-out"}})
 		case "account/rateLimits/read":
 			if err := os.WriteFile(filepath.Join(os.Getenv("FAKE"), "codex-quota-asked"), nil, 0o600); err != nil {
 				fatal(err.Error())

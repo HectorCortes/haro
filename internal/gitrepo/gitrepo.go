@@ -82,6 +82,19 @@ func Root(ctx context.Context, dir string) (string, error) {
 	return filepath.FromSlash(strings.TrimRight(out, "\r\n")), err
 }
 
+// Version reports the installed git version.
+func (r Repo) Version(ctx context.Context) (string, error) {
+	out, err := r.git(ctx, "--version")
+	return strings.TrimSpace(out), err
+}
+
+// HasIdentity checks that git can identify both sides of a commit.
+func (r Repo) HasIdentity(ctx context.Context) bool {
+	_, author := r.git(ctx, "var", "GIT_AUTHOR_IDENT")
+	_, committer := r.git(ctx, "var", "GIT_COMMITTER_IDENT")
+	return author == nil && committer == nil
+}
+
 // Commit resolves ref to a commit id.
 func (r Repo) Commit(ctx context.Context, ref string) (string, error) {
 	out, err := r.git(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
