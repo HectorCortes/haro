@@ -191,7 +191,7 @@ The answer to the command that ends a step then has a `usage` field, with that s
 - Antigravity CLI 1.6.5 or later reads account usage and converts the fraction remaining to the percentage used.
 - OpenCode offers figures for the OpenCode Go plan. Set `HARO_KEY_OPENCODE_GO` in the environment that starts Haro. If another agent starts Haro, set it where that agent starts and be aware that it can read the variable. Keep it out of `.haro/config.yaml`. Haro sends the key over HTTPS only to `opencode.ai` and leaves it out of the environment of agents and commands it runs.
 
-With `show_usage: true`, `usage.quota` in the response when an agent step ends includes the CLIs used by its attempts. Codex and OpenCode Go checks take up to two seconds. Antigravity checks take several seconds, so the summary points to `haro quota`. An OpenCode step checks quota only if an attempt requested an `opencode-go/` model. Quota only informs the user.
+With `show_usage: true`, `usage.quota` in the response when an agent step ends includes the CLIs used by its attempts. Codex and OpenCode Go checks take up to two seconds. Antigravity checks take several seconds, so the summary points to `haro quota`. An OpenCode step checks quota only if an attempt requested an `opencode-go/` model or no model at all. Quota only informs the user.
 
 #### Model performance
 

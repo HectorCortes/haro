@@ -74,7 +74,9 @@ func (s *session) access(ctx context.Context, def *workflow.Step, harness string
 		add(a)
 	}
 	for _, a := range approved {
-		add(a.Access)
+		if !s.ofAnotherScratch(a.Command, def.ID) {
+			add(a.Access)
+		}
 	}
 	return s.agents[harness].Usable(list), nil
 }
@@ -152,6 +154,18 @@ func notApprovable(command string) string {
 		return "it seems to have a credential, so it cannot be approved"
 	}
 	return ""
+}
+
+// ofAnotherScratch reports whether a command uses the scratch folder of another
+// step. That folder is deleted when the step is closed, so the approval of the
+// command is only for that step.
+func (s *session) ofAnotherScratch(command, step string) bool {
+	dir, err := s.scratchDir()
+	if err != nil || command == "" {
+		return false
+	}
+	others := strings.ReplaceAll(command, filepath.Join(dir, step), "")
+	return strings.Contains(others, dir+string(filepath.Separator))
 }
 
 // denied separates what an agent was refused: the actions the project must
