@@ -85,3 +85,22 @@ Left for later: the documented `PostModelRequest` hook, which would give the usa
 With `haro run feature` (execution `5ljww6cj`), 15 attempts and at least 16.82 USD at list price, part of it covered by plans: design with Opus 5.6 (8.06), implementation with Sonnet 5.6 (3.86) after GLM-5.3 reached the length limit of an answer and DeepSeek ran out of balance, verification with DeepSeek V4.1 Flash, review with Kimi K3.1 Pro. The reviews found the five defects listed above. In the last round the plan of OpenCode Go reached its 5-hour limit, and Muse Ember and Antigravity took over: both passed.
 
 A read-only step reviews the last commit that Haro recorded, so one review repeated defects that a manual commit had already corrected. It is not part of this change.
+
+## Rehearsal of v0.5.0 on 2026-12-29
+
+A static binary built from a clone of `503db32` with a tag reports its version. The project was a small Go package.
+
+- Update: an execution started with v0.4.0 was continued with this version, and v0.4.0 could still open its state. After adding the `codex` section to the configuration, v0.4.0 answers `invalid_config`.
+- **A project configured by v0.4.0 has no `codex` section, so Codex could not edit** (`permission_denied`). The notes say what to add.
+- Codex (`gpt-5.6-luna`) implemented the function and its test. In that attempt it wrote its result once in the wrong folder, outside the worktree, although the prompt has the exact path. Haro refused it and asked, as with any CLI; the step was repeated with feedback and without approving the folder.
+- After a commit made by hand, Codex and Claude Haiku reviewed at the same time: both quoted the corrected line, and both attempts warned about an uncommitted file.
+- Comparison of the step that writes code: Codex and Claude Haiku, judged by `gpt-6.2-sol`. Tests passed in both and the two readings agreed. A judge that was also a candidate was refused. `haro stats` did not change.
+- In a new project of `haro init`, without changing its configuration, Codex designed and implemented a small task.
+- The two executions cost 0.05 and 0.14 USD, 0.13 of the total estimated at list price.
+- All 247 end-to-end tests, the unit tests, `go vet` for the three systems and `golangci-lint` pass.
+- The real tests of approvals, any command, interruption and the short runs pass with their CLIs, and the whole flow with Claude Code, OpenCode and both mixed.
+
+Two real tests failed and were corrected; the product did not change:
+
+- `TestReal/codex` failed in 3 of 6 runs because its verifier answered `fail`. The step said "Do not use the shell", which is the only way Codex has to read a file, and did not say whether the file mode mattered. In the two failures that could be read, Codex had the current code and rejected a script that was not executable, as the design asked. The first failure said that a line was missing; its evidence was deleted with the test, so its cause is not known. The five later runs were checked and all read the current code. With a clearer instruction it passed 3 of 3.
+- `TestRealCancellation/opencode` asked for a cost above 0 also with a free model, which is the default. It passes with a paid model, and now accepts a free one if it reports tokens.
