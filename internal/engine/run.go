@@ -50,6 +50,9 @@ type RunOptions struct {
 	// AcceptChanges lets the step continue on uncommitted changes that
 	// another unfinished step left.
 	AcceptChanges bool
+	// Started, when set, is told the number of the first attempt once it is
+	// recorded.
+	Started func(attempt int)
 }
 
 // AttemptView is an attempt with the location of its full evidence. Its cost
@@ -103,6 +106,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 		return nil, err
 	}
 	defer s.close()
+	s.started = o.Started
 	st, def, err := s.work(step)
 	if err != nil {
 		return nil, err
@@ -382,7 +386,16 @@ func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.C
 	}); err != nil {
 		return nil, "", err
 	}
+	s.tellStarted(a.Number)
 	return a, dir, nil
+}
+
+// tellStarted reports the first attempt of this run to who asked for it.
+func (s *session) tellStarted(attempt int) {
+	if s.started != nil {
+		s.started(attempt)
+		s.started = nil
+	}
 }
 
 func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Attempt, dir string, cause error, res *StepResult) (*StepResult, error) {
@@ -745,6 +758,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}); err != nil {
 			return nil, err
 		}
+		s.tellStarted(a.Number)
 	}
 	if def.ReadOnly && started == nil {
 		s.close()

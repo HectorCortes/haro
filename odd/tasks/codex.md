@@ -104,3 +104,12 @@ Two real tests failed and were corrected; the product did not change:
 
 - `TestReal/codex` failed in 3 of 6 runs because its verifier answered `fail`. The step said "Do not use the shell", which is the only way Codex has to read a file, and did not say whether the file mode mattered. In the two failures that could be read, Codex had the current code and rejected a script that was not executable, as the design asked. The first failure said that a line was missing; its evidence was deleted with the test, so its cause is not known. The five later runs were checked and all read the current code. With a clearer instruction it passed 3 of 3.
 - `TestRealCancellation/opencode` asked for a cost above 0 also with a free model, which is the default. It passes with a paid model, and now accepts a free one if it reports tokens.
+
+### v0.5.0 was not released
+
+The tag `v0.5.0` was pushed on 2026-12-30 and its release workflow failed in `TestParallelSixStartsOfOneStep`: of six processes that started one step at the same time, five answered that they had. The run was not repeated until it passed.
+
+- Cause: `step run --detach` runs the step in another process and took any new attempt of the step as its own. Only one attempt ran. The fault is as old as parallel steps (v0.3.0); CI had not hit it.
+- Fix: the process that runs the step writes the number of its attempt in a file, `--started-file`, which only `--detach` uses, and the one that waits reads only that.
+- The test now holds the execution for a second, so the six compete. Without the fix it failed 5 of 5 times; with it, it passed 15 of 15.
+- The tag stays where it is, because tags are public Go module versions. v0.5.1 replaces it.

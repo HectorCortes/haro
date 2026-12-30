@@ -191,6 +191,7 @@ type session struct {
 	reusedCopy   bool
 	copyWarning  string
 	copyOutcomes map[string]copyOutcome
+	started      func(attempt int) // RunOptions.Started, until it is called
 }
 
 // active returns the folder a step is working in.

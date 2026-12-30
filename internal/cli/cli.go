@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"slices"
@@ -224,7 +225,7 @@ func (a *App) init(ctx context.Context) (any, error) {
 }
 
 func (a *App) commands(all []string) []command {
-	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow string
+	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow, startedFile string
 	var compareAgents, compareJudge stringList
 	var accept bool
 	var opts engine.RunOptions
@@ -289,6 +290,7 @@ func (a *App) commands(all []string) []command {
 			fs.StringVar(&opts.Effort, "effort", "", "")
 			fs.BoolVar(&opts.AcceptChanges, "accept-changes", false, "")
 			fs.BoolVar(&detach, "detach", false, "")
+			fs.StringVar(&startedFile, "started-file", "", "") // only for detach
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			text, err := a.text("feedback", feedback, feedbackFile)
 			if err != nil {
@@ -297,6 +299,9 @@ func (a *App) commands(all []string) []command {
 			opts.Feedback = text
 			if detach {
 				return a.detach(ctx, e, p[0], p[1], opts)
+			}
+			if startedFile != "" {
+				opts.Started = func(attempt int) { writeStarted(startedFile, attempt) }
 			}
 			return e.RunStep(ctx, p[0], p[1], opts)
 		}},
@@ -418,10 +423,10 @@ func (a *App) text(name, value, file string) (string, error) {
 const detachWait = 20 * time.Minute
 
 // detach runs the step in a process that outlives this one, and returns when
-// the attempt has started or the run has ended.
+// its attempt has started or the run has ended. Another process can start the
+// same step meanwhile, so the run itself says which attempt is its own.
 func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o engine.RunOptions) (any, error) {
-	before, err := e.StepOutput(ctx, id, step)
-	if err != nil {
+	if _, err := e.StepOutput(ctx, id, step); err != nil {
 		return nil, err
 	}
 	self, err := os.Executable()
@@ -433,7 +438,10 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 		return nil, err
 	}
 	defer func() { _ = log.Close(); _ = os.Remove(log.Name()) }()
-	args := []string{"step", "run", id, step, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-",
+	started := log.Name() + ".started"
+	_ = os.Remove(started)
+	defer func() { _ = os.Remove(started) }()
+	args := []string{"step", "run", id, step, "--started-file", started, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-",
 		fmt.Sprintf("--accept-changes=%t", o.AcceptChanges)}
 	cmd := exec.Command(self, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = a.Dir, log, log
@@ -459,16 +467,34 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 			return nil, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-		now, err := e.StepOutput(ctx, id, step)
+		data, err := os.ReadFile(started)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		attempts, err := e.StepOutput(ctx, id, step)
 		if err != nil {
 			return nil, err
 		}
-		if len(now) > len(before) {
-			return map[string]any{"step": step, "status": "running", "attempt": now[len(now)-1],
-				"next": []string{fmt.Sprintf("haro step wait %s %s", id, step)}}, nil
+		for _, attempt := range attempts {
+			if fmt.Sprint(attempt.Number) == string(data) {
+				return map[string]any{"step": step, "status": "running", "attempt": attempt,
+					"next": []string{fmt.Sprintf("haro step wait %s %s", id, step)}}, nil
+			}
 		}
+		return nil, fmt.Errorf("the detached run started an unknown attempt: %q", data)
 	}
 	return nil, &engine.Error{Code: "start_timeout", Message: "the step did not start in " + detachWait.String()}
+}
+
+// writeStarted leaves the number of the attempt for the process that waits in
+// detach. That process never sees half a number. If the file cannot be written,
+// it answers when the run ends.
+func writeStarted(path string, attempt int) {
+	if err := os.WriteFile(path+".new", []byte(fmt.Sprint(attempt)), 0o600); err == nil {
+		_ = os.Rename(path+".new", path)
+	}
 }
 
 // finishedRun returns what a detached run printed.
