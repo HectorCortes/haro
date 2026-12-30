@@ -364,7 +364,7 @@ HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code, OpenCode, Anti
 HARO_MOCK_MODEL=1 go test ./e2e -run MockModel -v   # installed OpenCode, mock model: no account or cost
 ```
 
-CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. Tagged releases additionally publish a static binary; see [Installation](#installation).
+CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute.
 - [SECURITY.md](SECURITY.md) — how to report vulnerabilities.
