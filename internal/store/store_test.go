@@ -9,8 +9,8 @@ import (
 )
 
 func TestStateOfPreviousVersionsIsKept(t *testing.T) {
-	if schemaVersion <= 8 {
-		t.Fatalf("schemaVersion is %d; this test needs one above 8", schemaVersion)
+	if schemaVersion <= 9 {
+		t.Fatalf("schemaVersion is %d; this test needs one above 9", schemaVersion)
 	}
 	for name, downgrade := range map[string]string{
 		"1": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
@@ -21,9 +21,10 @@ func TestStateOfPreviousVersionsIsKept(t *testing.T) {
 		"6": "PRAGMA user_version = 6;",
 		"7": "PRAGMA user_version = 7;",
 		"8": "PRAGMA user_version = 8;",
+		"9": "PRAGMA user_version = 9;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if name != "7" && name != "8" {
+			if name != "7" && name != "8" && name != "9" {
 				downgrade = "DROP TABLE approved_commands; " + downgrade
 			}
 			testUpgrade(t, downgrade)

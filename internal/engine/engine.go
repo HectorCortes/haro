@@ -547,6 +547,7 @@ type StatusView struct {
 	Branch                string          `json:"branch"`
 	BaseCommit            string          `json:"base_commit"`
 	HeadCommit            string          `json:"head_commit"`
+	Since                 *workflow.Since `json:"since,omitempty"`
 	Worktree              string          `json:"worktree,omitempty"`
 	Uncommitted           []string        `json:"uncommitted_changes,omitempty"`
 	OutsideCommits        []OutsideCommit `json:"outside_commits,omitempty"`
@@ -614,7 +615,7 @@ func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 
 func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
-		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
+		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Since: s.flow.Since, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
 		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}

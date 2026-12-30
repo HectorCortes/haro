@@ -43,7 +43,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro workflows list
   haro workflows describe <workflow>
   haro workflows add <workflow>                add an included workflow: complete or feature
-  haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF]
+  haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF] [--since REF]
   haro compare <execution> <step> --agent "<cli> [model] [effort]"... [--judge "<cli> [model] [effort]"]
   haro status [<execution>]
   haro steps next <execution>
@@ -250,6 +250,7 @@ func addWorkflow(root, name string) (any, error) {
 
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow, startedFile string
+	var since string
 	var compareAgents, compareJudge stringList
 	var accept bool
 	var opts engine.RunOptions
@@ -286,12 +287,13 @@ func (a *App) commands(all []string) []command {
 			fs.StringVar(&taskFile, "task-file", "", "")
 			fs.StringVar(&branch, "branch", "", "")
 			fs.StringVar(&base, "base", "", "")
+			fs.StringVar(&since, "since", "", "show agents the changes since this ref diverged from the starting commit")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			text, err := a.text("task", task, taskFile)
 			if err != nil {
 				return nil, err
 			}
-			return e.Start(ctx, engine.StartOptions{Workflow: p[0], Task: text, Branch: branch, Base: base})
+			return e.Start(ctx, engine.StartOptions{Workflow: p[0], Task: text, Branch: branch, Base: base, Since: since})
 		}},
 		{name: "compare", args: []string{"<execution>", "<step>"}, flags: func(fs *flag.FlagSet) {
 			fs.Var(&compareAgents, "agent", "")

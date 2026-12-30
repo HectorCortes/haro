@@ -579,6 +579,7 @@ type ReportView struct {
 	Branch      string             `json:"branch"`
 	BaseCommit  string             `json:"base_commit"`
 	HeadCommit  string             `json:"head_commit"`
+	Since       *workflow.Since    `json:"since,omitempty"`
 	Changes     []gitrepo.Change   `json:"changes"`
 	Commits     []gitrepo.LogEntry `json:"commits"`
 	Uncommitted []string           `json:"uncommitted_changes,omitempty"`
@@ -600,7 +601,7 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		return nil, err
 	}
 	r := &ReportView{ID: id, Workflow: state.Workflow, Status: state.Status, Branch: state.Branch, BaseCommit: state.BaseCommit,
-		HeadCommit: state.HeadCommit, Uncommitted: state.Uncommitted, Steps: []ReportStep{}, Warnings: state.Warnings}
+		HeadCommit: state.HeadCommit, Since: state.Since, Uncommitted: state.Uncommitted, Steps: []ReportStep{}, Warnings: state.Warnings}
 	comparison := isComparisonWorkflow(state.Workflow)
 	if comparison {
 		r.Changes, r.Commits = []gitrepo.Change{}, []gitrepo.LogEntry{}

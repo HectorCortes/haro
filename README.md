@@ -40,6 +40,12 @@ chmod +x haro
 
 The agent starts the workflow, asks for your approval where the workflow says so, and gives you a branch and a report. You decide whether to merge it. Name a branch in your request if you want a specific one.
 
+To review committed work on your current branch, run `haro run <workflow> --since main`. You can stay on your branch while Haro creates a new one from your current commit. Use `--base feature/x --since main` to start a new branch from another branch, or `--branch feature/x --since main` to work directly on `feature/x` if no worktree has it checked out.
+
+With `--since`, agents and comparison candidates see a `changes.diff` starting at the common ancestor chosen at execution start. Status and report show the ref and that commit in `since`. The report's changes and commits and the `outside_commits` list still start with the execution. Uncommitted changes in your checkout stay out of the diff.
+
+Opening a project's state upgrades it to version 10. Haro v0.6.0 cannot open the upgraded state. Existing executions can continue with the new version.
+
 ### Doctor
 
 `haro doctor` prints a JSON report on Git, the repository and commit identity, Haro configuration and workflows, and the agent CLIs available to each step. Each check reports `ok`, `warning`, or `error`. Fixes appear alongside warnings and errors. The report exits with code 1 when a check blocks work and 0 otherwise. An unavailable CLI blocks work only when a step has no usable alternative.

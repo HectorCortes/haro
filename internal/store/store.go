@@ -19,7 +19,7 @@ import (
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
-const schemaVersion = 9
+const schemaVersion = 10
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
@@ -31,6 +31,7 @@ var upgrades = [schemaVersion]string{
 	6: approvedCommands,
 	7: "", // no table changes; read_only is part of the workflow definition
 	8: "", // no table changes; comparisons are executions with their own definition
+	9: "", // no table changes; the --since baseline is stored in the workflow definition
 }
 
 const approvals = `

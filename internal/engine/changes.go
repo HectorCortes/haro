@@ -14,6 +14,13 @@ import (
 
 const maxUncommitted = 200
 
+func (s *session) diffBase() string {
+	if s.flow.Since != nil {
+		return s.flow.Since.Commit
+	}
+	return s.exec.BaseCommit
+}
+
 // changesSoFar prepares a diff and describes the changes visible to the agent.
 // For a read-only step the diff ends at the commit of its copy. A continuing
 // writing session receives this section only when there are outside commits.
@@ -44,7 +51,7 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continui
 		if continuing && len(outside) == 0 {
 			return "", nil
 		}
-		if diff, err = s.active().Patch(ctx, s.exec.BaseCommit, end); err != nil {
+		if diff, err = s.active().Patch(ctx, s.diffBase(), end); err != nil {
 			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 		}
 	}
@@ -59,6 +66,9 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continui
 	if diff != "" {
 		file := filepath.Join(s.active().Dir, filepath.FromSlash(artifactsDir), workflow.ChangesFile)
 		included := "everything earlier steps changed"
+		if since := s.flow.Since; since != nil {
+			included = "the work done since " + since.Ref + ", from before this execution, and of " + included
+		}
 		if len(outside) > 0 {
 			included += ", and of the commits below,"
 		}

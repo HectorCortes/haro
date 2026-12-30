@@ -350,6 +350,12 @@ func (r Repo) Ancestor(ctx context.Context, old, commit string) (bool, error) {
 	return err == nil, err
 }
 
+// MergeBase returns a best common ancestor of two resolved commits.
+func (r Repo) MergeBase(ctx context.Context, a, b string) (string, error) {
+	out, err := r.git(ctx, "merge-base", a, b)
+	return strings.TrimSpace(out), err
+}
+
 // IsIgnored reports whether git ignores path.
 func (r Repo) IsIgnored(ctx context.Context, path string) bool {
 	_, err := r.git(ctx, "check-ignore", "--quiet", "--", path)
