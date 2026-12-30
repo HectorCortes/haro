@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os/exec"
@@ -19,7 +20,8 @@ func (Adapter) Examine(q agent.CLIQuery) (agent.Condition, error) {
 		var status struct {
 			LoggedIn *bool `json:"loggedIn"`
 		}
-		if json.Unmarshal(out, &status) == nil {
+		// After a failure, what it wrote to its error output follows the answer.
+		if json.NewDecoder(bytes.NewReader(out)).Decode(&status) == nil {
 			c.SignedIn = status.LoggedIn
 		}
 	}

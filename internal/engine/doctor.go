@@ -62,9 +62,13 @@ func Doctor(ctx context.Context, dir string, agents map[string]agent.Adapter) (*
 	if knowSteps {
 		checks = append(checks, e.doctorSteps(flows, byName)...)
 	}
+	// The steps of an invalid workflow are not known, and could name any CLI.
+	knowAll := knowSteps && !slices.ContainsFunc(checks, func(c DoctorCheck) bool {
+		return c.Check == "workflows" && c.Status == doctorError
+	})
 	for _, cli := range clis {
 		check := cli.check
-		if knowSteps && !cli.used && check.Status != doctorOK {
+		if knowAll && !cli.used && check.Status != doctorOK {
 			check.Status, check.Do = doctorOK, ""
 			check.Found += "; no workflow step names it"
 		}

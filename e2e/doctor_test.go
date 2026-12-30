@@ -97,6 +97,9 @@ func TestDoctorAlternatives(t *testing.T) {
 			data = strings.ReplaceAll(data, "{harness: claude}, ", "")
 			p.write(path, strings.ReplaceAll(data, "{harness: claude, model: m1, effort: high}, ", ""))
 			doctorCheck(t, p.ok("doctor"), "cli", "claude", "ok")
+			p.write(".haro/workflows/broken/workflow.yaml", "version: [") // it could name Claude Code
+			report, _ = p.haro("doctor")
+			doctorCheck(t, report, "cli", "claude", "warning")
 		})
 	}
 }

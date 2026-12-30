@@ -19,6 +19,7 @@ func TestExamineAuth(t *testing.T) {
 		{version: "2.1.316"},
 		{version: "2.1.317", output: `{"loggedIn":true,"email":"private@example.invalid"}`, wantAuth: true, known: true, signedIn: true},
 		{version: "2.1.358", output: `{"loggedIn":false}`, wantAuth: true, known: true},
+		{version: "2.1.358", output: "{\"loggedIn\":false}\na warning", wantAuth: true, known: true},
 		{version: "2.1.358", output: `{"email":"private@example.invalid"}`, wantAuth: true},
 		{version: "2.1.358", err: context.DeadlineExceeded, wantAuth: true},
 	} {
