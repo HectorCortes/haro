@@ -37,6 +37,30 @@ jobs:
       - name: Tests (race detector)
         run: go test ./... -race
 
+  # The agent CLIs are simulated, as in build-and-test. In Windows the
+  # end-to-end tests are not built, because the simulated CLIs are shell scripts.
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Build
+        run: go build ./...
+
+      - name: Tests
+        run: go test ./...
+
   lint:
     runs-on: ubuntu-latest
     steps:
