@@ -40,7 +40,13 @@ func TestSameAnswersAsAnotherBuild(t *testing.T) {
 		t.Fatalf("%d answers, and %d before", len(now), len(before))
 	}
 	for i := range now {
-		if now[i] != before[i] {
+		expected := before[i]
+		if strings.HasPrefix(expected, "workflows list\n") || strings.HasPrefix(expected, "workflows describe bad\n") {
+			// v0.6.0 predates workflow steps. This diagnostic is the only
+			// accepted difference in the existing answers and prompts.
+			expected = strings.Replace(expected, `steps.a.type: must be \"command\" or \"agent\", found \"\"`, `steps.a.type: must be \"command\", \"agent\" or \"workflow\", found \"\"`, 1)
+		}
+		if now[i] != expected {
 			t.Errorf("before:\n%s\nnow:\n%s", before[i], now[i])
 		}
 	}

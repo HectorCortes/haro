@@ -51,6 +51,7 @@ A user asks their agent to take a task through design, implementation and verifi
 17. The percentage of account quota used, with reset times and the age of the figure, by agent CLI. `haro quota` checks all supported CLIs without making an agent request. With `show_usage: true`, a step's usage summary includes quota for each CLI its attempts used, within a short time limit. Claude Code figures come from recent attempt evidence for the project. Antigravity is checked on demand because it takes several seconds. OpenCode figures cover the Go plan and require a key explicitly supplied in Haro's environment. Unknown or expired figures come with a reason and have no percentage.
 18. `haro doctor` reports readiness as JSON without changing project files or Haro state. It checks Git, the repository and commit identity, Haro configuration, workflow definitions, and CLI availability, versions and sign-in when known. It identifies steps without usable agents, steps left with an alternative, and steps that use unconfigured harnesses. Errors cause exit code 1. Warnings allow work to start. The checks are time-limited and make no agent requests.
 19. Workflow definitions can declare `inputs` and `outputs`. An input named only in `uses` is optional. When it is absent Haro removes a stale copy before the step runs and tells the agent. An input in `requires` or `for_each` is mandatory, so the workflow is valid but Haro refuses to run it on its own before creating an execution. The workflow list shows its first mandatory input as `needs`. Outputs name files produced outside groups and are validated when the workflow is loaded.
+20. A step of `type: workflow` includes another project workflow, with further inclusions allowed. The execution uses full step names, separate artifact folders, explicit `with` mappings for inputs, declared outputs and joined orchestrator instructions. Haro validates cycles, contracts and expansion limits before creating an execution. Read-only steps can overlap under the usual limits. Included workflows that change the project run in dependency and file order relative to other writing nodes, groups and ordinary steps. A later step awaiting close can be closed or repeated before reopened work goes ahead. Groups inside an included workflow and inclusions inside a group are unsupported.
 
 ## Branches
 
@@ -90,7 +91,6 @@ Haro saves the ref and the chosen ancestor as `since` in status and report, and 
 - Gemini CLI and other agent CLIs.
 - Approval of other permissions during a run, such as tools that are not commands.
 - A background service.
-- Workflow composition: using one workflow inside another.
 - Coordination between parallel executions.
 
 ## Out of scope
@@ -114,7 +114,8 @@ All of the following hold in a real repository, using the real agent CLIs and no
 
 The [constitution](../v2/haro-constitucion.md), the [technical specification](../v2/haro-especificacion-tecnica.md) and the [acceptance contract](../../deltas-acceptance.md) were written for a wider scope. They describe a later design, and this document prevails for the first version. The known differences are:
 
-- They include the background service, approval of any permission during a run, composition and path coordination, which this version defers.
+- They include the background service, approval of any permission during a run and path coordination, which this version defers.
 - They do not require a result branch or a commit per step.
 - The technical specification has no per-step model, skills or worktree preparation, and no command to close an agent step.
 - A workflow that declares `inputs` or `outputs` can run on its own if it has no mandatory inputs. The acceptance contract treats workflows with these declarations as only includable.
+- A workflow step maps its child's inputs with `with`; the acceptance contract calls the mapping `bindings`. Reopening follows `depends_on` across inclusions.

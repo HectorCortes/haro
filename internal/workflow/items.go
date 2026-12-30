@@ -112,7 +112,8 @@ func (w *Workflow) Repeat(created []Repetition) {
 			s := g.repeat(g.Steps[i], c.Item)
 			if !c.Removed {
 				if len(g.Steps[i].DependsOn) == 0 {
-					s.After = slices.DeleteFunc(slices.Clone(steps[at].Repeated), func(id string) bool { return strings.HasSuffix(id, ItemStep("", c.Item.ID)) })
+					earlier := slices.DeleteFunc(slices.Clone(steps[at].Repeated), func(id string) bool { return strings.HasSuffix(id, ItemStep("", c.Item.ID)) })
+					s.After = slices.Concat(s.After, earlier)
 				}
 				steps[at].Repeated = append(steps[at].Repeated, s.ID)
 			}
@@ -139,6 +140,7 @@ func (g Step) repeat(s Step, it *Item) Step {
 		return names
 	}
 	s.ID, s.Group, s.Item, s.DependsOn = ItemStep(s.ID, it.ID), g.ID, it, append(deps, g.DependsOn...)
+	s.After = slices.Concat(s.After, g.After)
 	s.Requires, s.Uses, s.Produces = place(s.Requires), place(s.Uses), place(s.Produces)
 	return s
 }

@@ -70,6 +70,19 @@ func (p *proj) item(id, item string) {
 	p.step("completed", id, "test@"+item)
 }
 
+func TestNestedOrderRepeatOpenItem(t *testing.T) {
+	t.Parallel()
+	p := newItems(t, "t1", "t2")
+	id, _, _ := p.start()
+	p.closed(id, "specify")
+	p.item(id, "t1")
+	p.step("awaiting_close", id, "implement@t2")
+	p.ok("step", "reopen", id, "implement@t1", "--feedback", "fix first", "--cascade")
+	p.step("awaiting_close", id, "implement@t2", "--feedback", "finish second")
+	p.ok("step", "complete", id, "implement@t2")
+	contains(t, "earlier item can run again", get(p.ok("status", id), "ready"), "implement@t1")
+}
+
 // states lists the status of every step, in order.
 func (p *proj) states(id string) string {
 	p.t.Helper()

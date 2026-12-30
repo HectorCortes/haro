@@ -32,6 +32,7 @@ const (
 const (
 	Command = "command"
 	Agent   = "agent"
+	Include = "workflow"
 	// Group repeats its steps for each item of a list. The file does not say
 	// this type: a group is what has for_each.
 	Group = "group"
@@ -76,19 +77,22 @@ type Step struct {
 	Folders []agent.Access `yaml:"folders" json:"folders,omitempty"`
 	// ForEach names the artifact with the list of a group, and Steps are the
 	// ones repeated for each of its items.
-	ForEach string `yaml:"for_each" json:"for_each,omitempty"`
-	Steps   []Step `yaml:"steps" json:"steps,omitempty"`
+	ForEach  string            `yaml:"for_each" json:"for_each,omitempty"`
+	Steps    []Step            `yaml:"steps" json:"steps,omitempty"`
+	Workflow string            `yaml:"workflow" json:"workflow,omitempty"`
+	With     map[string]string `yaml:"with" json:"with,omitempty"`
+	From     string            `yaml:"-" json:"from,omitempty"`
 
 	// Contents loaded with the definition, so an execution never depends on
 	// files that can change while it runs.
 	InstructionsText string  `yaml:"-" json:"instructions_text,omitempty"`
 	Skills           []Skill `yaml:"-" json:"skills,omitempty"`
 
-	// Set by Repeat in the steps of an item: their group, the item and the
-	// steps of earlier items that go first, although nothing depends on them.
-	Group string   `yaml:"-" json:"-"`
-	Item  *Item    `yaml:"-" json:"-"`
-	After []string `yaml:"-" json:"-"`
+	// Set by Repeat in the steps of an item: their group and the item.
+	Group string `yaml:"-" json:"-"`
+	Item  *Item  `yaml:"-" json:"-"`
+	// After orders included workflows and items without creating dependencies.
+	After []string `yaml:"-" json:"after,omitempty"`
 	// Set by Repeat in a group: the steps of the items in its list.
 	Repeated []string `yaml:"-" json:"-"`
 	// Compare is set only in the stored definition of a comparison. A
@@ -98,14 +102,19 @@ type Step struct {
 
 // Workflow is a loaded definition.
 type Workflow struct {
-	Version     int      `yaml:"version" json:"version"`
-	Name        string   `yaml:"-" json:"name"`
-	Description string   `yaml:"description" json:"description"`
-	Inputs      []string `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	Outputs     []string `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	Version     int               `yaml:"version" json:"version"`
+	Name        string            `yaml:"-" json:"name"`
+	Description string            `yaml:"description" json:"description"`
+	Inputs      []string          `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Outputs     []string          `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	Given       map[string]string `yaml:"-" json:"given,omitempty"`
+	needed      map[string]inputNeed
 	// Guide is the text of instructions.md, addressed to the orchestrator.
-	Guide string `yaml:"-" json:"instructions,omitempty"`
-	Steps []Step `yaml:"steps" json:"steps"`
+	Guide          string `yaml:"-" json:"instructions,omitempty"`
+	ownGuide       string
+	hasGuide       bool
+	includedGuides []includedGuide
+	Steps          []Step `yaml:"steps" json:"steps"`
 	// Compare is set only in the stored definition of a comparison. A
 	// workflow.yaml cannot use it.
 	Compare *Comparison `yaml:"-" json:"compare,omitempty"`
@@ -180,19 +189,10 @@ func (w *Workflow) All() []*Step {
 }
 
 // MandatoryInput reports the first declared input needed to run the workflow.
-func (w *Workflow) MandatoryInput() (name, step, field string) {
-	if len(w.Inputs) == 0 {
-		return "", "", ""
-	}
-	steps := w.All()
+func (w *Workflow) MandatoryInput() (name, reason, field string) {
 	for _, name := range w.Inputs {
-		for _, s := range steps {
-			if s.ForEach == name {
-				return name, s.ID, "for_each"
-			}
-			if slices.Contains(s.Requires, name) {
-				return name, s.ID, "requires"
-			}
+		if need, ok := w.needed[name]; ok {
+			return name, need.reason, need.field
 		}
 	}
 	return "", "", ""
@@ -218,12 +218,21 @@ func (w *Workflow) Ancestors(id string) map[string]bool {
 
 // Producer returns the step that produces an artifact.
 func (w *Workflow) Producer(artifact string) *Step {
+	artifact = w.SourceArtifact(artifact)
 	for i := range w.Steps {
 		if slices.Contains(w.Steps[i].Produces, artifact) {
 			return &w.Steps[i]
 		}
 	}
 	return nil
+}
+
+// SourceArtifact returns the original name of a mapped input.
+func (w *Workflow) SourceArtifact(name string) string {
+	if source, ok := w.Given[name]; ok {
+		return source
+	}
+	return name
 }
 
 var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -261,7 +270,20 @@ func Load(root, name string, knownHarness func(string) bool) (*Workflow, error) 
 		return nil, err
 	}
 	defer func() { _ = base.Close() }()
+	return load(base, name, "", nil, knownHarness)
+}
+
+func load(base *os.Root, name, node string, stack []string, knownHarness func(string) bool) (_ *Workflow, err error) {
+	if !idPattern.MatchString(name) {
+		return nil, fmt.Errorf("%w: %q", ErrNotFound, name)
+	}
 	dir := "workflows/" + name + "/"
+	defer func() {
+		var located *includeError
+		if node != "" && err != nil && !errors.Is(err, ErrNotFound) && !errors.As(err, &located) {
+			err = &includeError{file: ".haro/" + dir + "workflow.yaml", node: node, err: err}
+		}
+	}()
 	data, err := readText(base, dir+"workflow.yaml")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %q", ErrNotFound, name)
@@ -275,13 +297,28 @@ func Load(root, name string, knownHarness func(string) bool) (*Workflow, error) 
 	if err := dec.Decode(w); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("workflow.yaml: %w", err)
 	}
+	// Validate which keys were written, including those with zero values.
+	var syntax struct {
+		Steps []map[string]yaml.Node `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &syntax); err != nil {
+		return nil, fmt.Errorf("workflow.yaml: %w", err)
+	}
+	if err := checkIncludeFields(w.Steps, syntax.Steps, false); err != nil {
+		return nil, err
+	}
 	w.Name = name
-	if err := w.validate(knownHarness); err != nil {
+	children := map[string]*Workflow{}
+	stack = append(stack, name)
+	if err := w.validate(knownHarness, children, func(s Step) (*Workflow, error) {
+		return loadChild(base, node, stack, s, knownHarness)
+	}); err != nil {
 		return nil, err
 	}
 	if w.Guide, err = readText(base, dir+"instructions.md"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	w.ownGuide, w.hasGuide = w.Guide, err == nil
 	for _, s := range w.All() {
 		if s.ForEach != "" {
 			s.Type = Group
@@ -307,6 +344,9 @@ func Load(root, name string, knownHarness func(string) bool) (*Workflow, error) 
 			s.Skills = append(s.Skills, Skill{p, text})
 		}
 	}
+	if err := w.expand(children); err != nil {
+		return nil, err
+	}
 	return w, nil
 }
 
@@ -326,7 +366,7 @@ func readText(base *os.Root, name string) (string, error) {
 	return string(data), nil
 }
 
-func (w *Workflow) validate(knownHarness func(string) bool) error {
+func (w *Workflow) validate(knownHarness func(string) bool, children map[string]*Workflow, child func(Step) (*Workflow, error)) error {
 	if w.Version != Version {
 		return fmt.Errorf("version: must be %d, found %d", Version, w.Version)
 	}
@@ -380,6 +420,11 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 		for _, d := range s.DependsOn {
 			switch {
 			case !ids[d]:
+				if outer, _, nested := strings.Cut(d, "."); nested {
+					if node := flat.Step(outer); node != nil && node.Type == Include {
+						return fmt.Errorf("steps.%s.depends_on: %q is a step of an included workflow; depend on %s", s.ID, d, outer)
+					}
+				}
 				return fmt.Errorf("steps.%s.depends_on: unknown step %q", s.ID, d)
 			case groups[d] == group:
 			case group != "":
@@ -393,13 +438,31 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			continue
 		}
 		for _, a := range s.Produces {
-			if err := flat.checkGroupFolder(a); err != nil {
+			if err := flat.checkReservedFolder(a); err != nil {
 				return fmt.Errorf("steps.%s.produces: %w", s.ID, err)
 			}
 		}
 	}
 	if cycle := flat.cycle(); cycle != nil {
 		return fmt.Errorf("steps: dependency cycle: %s", strings.Join(cycle, " -> "))
+	}
+	count := len(w.Steps)
+	for _, s := range w.Steps {
+		if s.Type != Include {
+			continue
+		}
+		included, err := child(s)
+		if err != nil {
+			return err
+		}
+		count += len(included.Steps) - 1
+		if count > maxIncludedSteps {
+			return fmt.Errorf("steps: with the included workflows there are %d; the limit is %d", count, maxIncludedSteps)
+		}
+		children[s.ID] = included
+		for _, output := range included.Outputs {
+			producers[s.ID+"/"+output] = s.ID
+		}
 	}
 	for _, contract := range []struct {
 		field string
@@ -410,7 +473,7 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 		}
 	}
 	for _, a := range w.Inputs {
-		if err := flat.checkGroupFolder(a); err != nil {
+		if err := flat.checkReservedFolder(a); err != nil {
 			return fmt.Errorf("inputs: %w", err)
 		}
 		if from := producers[a]; from != "" {
@@ -427,14 +490,27 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 		}
 	}
 	usedInputs := map[string]bool{}
+	w.needed = make(map[string]inputNeed)
 	for _, s := range flat.Steps {
 		ancestors := flat.Ancestors(s.ID)
 		field, names := "requires", slices.Concat(s.Requires, s.Uses)
 		if s.ForEach != "" {
 			field, names = "for_each", []string{s.ForEach}
 		}
+		if included := children[s.ID]; included != nil {
+			field, names = "with", nil
+			for _, input := range included.Inputs {
+				if source, ok := s.With[input]; ok {
+					names = append(names, source)
+					if need, ok := included.needed[input]; ok {
+						reason := fmt.Sprintf("its step %s gives it to %s as %q, and there the %s", s.ID, included.Name, input, strings.TrimPrefix(need.reason, "its "))
+						w.recordNeed(source, inputNeed{reason, need.field})
+					}
+				}
+			}
+		}
 		for i, a := range names {
-			if s.ForEach == "" && i >= len(s.Requires) {
+			if s.Type != Include && s.ForEach == "" && i >= len(s.Requires) {
 				field = "uses"
 				if slices.Contains(s.Requires, a) {
 					return fmt.Errorf("steps.%s.uses: %q is already in requires", s.ID, a)
@@ -444,7 +520,14 @@ func (w *Workflow) validate(knownHarness func(string) bool) error {
 			if from == "" {
 				if slices.Contains(w.Inputs, a) {
 					usedInputs[a] = true
+					if field == "requires" || field == "for_each" {
+						w.recordNeed(a, inputNeed{fmt.Sprintf("its step %s has it in %s", s.ID, field), field})
+					}
 					continue
+				}
+				if node, _, _ := strings.Cut(a, "/"); children[node] != nil {
+					child := children[node]
+					return fmt.Errorf("steps.%s.%s: %q is not in the outputs of %s (%s)", s.ID, field, a, child.Name, strings.Join(child.Outputs, ", "))
 				}
 				return fmt.Errorf("steps.%s.%s: no step produces %q", s.ID, field, a)
 			}
@@ -488,15 +571,26 @@ func validateContractNames(names []string) error {
 	return nil
 }
 
-func (w *Workflow) checkGroupFolder(name string) error {
+func (w *Workflow) checkReservedFolder(name string) error {
 	top, _, _ := strings.Cut(name, "/")
-	if g := w.Step(top); g != nil && g.ForEach != "" {
-		return fmt.Errorf("%q is in a folder reserved for the items of %s", name, top)
+	if s := w.Step(top); s != nil {
+		if s.ForEach != "" {
+			return fmt.Errorf("%q is in a folder reserved for the items of %s", name, top)
+		}
+		if s.Type == Include {
+			return fmt.Errorf("%q is in a folder reserved for the files of %s", name, top)
+		}
 	}
 	return nil
 }
 
 func (s Step) validate(knownHarness func(string) bool) error {
+	if s.Type == Include {
+		if s.Workflow == "" {
+			return errors.New("workflow: required; it is the name of a folder in .haro/workflows")
+		}
+		return nil
+	}
 	if s.ForEach != "" || len(s.Steps) > 0 {
 		if s.ForEach == "" || len(s.Steps) == 0 {
 			return errors.New("for_each: a group needs for_each and steps")
@@ -541,7 +635,7 @@ func (s Step) validate(knownHarness func(string) bool) error {
 			}
 		}
 	default:
-		return fmt.Errorf("type: must be %q or %q, found %q", Command, Agent, s.Type)
+		return fmt.Errorf("type: must be %q, %q or %q, found %q", Command, Agent, Include, s.Type)
 	}
 	return nil
 }

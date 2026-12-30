@@ -466,10 +466,14 @@ func (s *session) step(id string) (*store.Step, *workflow.Step, error) {
 func done(status string) bool { return status == completed || status == skipped }
 
 // blockers returns the steps that must be done before this one and are not: its
-// dependencies and, to start an item, the ones of earlier items.
+// dependencies and, unless it is awaiting close, the steps ordered before it.
 func (s *session) blockers(def *workflow.Step) []string {
+	deps := def.DependsOn
+	if st, _, err := s.step(def.ID); err != nil || st.Status != awaitingClose {
+		deps = slices.Concat(deps, def.After)
+	}
 	var list []string
-	for _, d := range slices.Concat(def.DependsOn, def.After) {
+	for _, d := range deps {
 		if st, _, err := s.step(d); err != nil || !done(s.stateOf(*st)) {
 			list = append(list, d)
 		}
