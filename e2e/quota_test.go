@@ -5,6 +5,8 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -63,6 +65,12 @@ func TestQuotaErrorsKeepOtherAnswers(t *testing.T) {
 	v := p.ok("quota")
 	want(t, "old Antigravity", get(v, "clis.0.reason"), "unsupported_version")
 	want(t, "missing executable", get(v, "clis.2.reason"), "not_installed")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  antigravity:\n    binary: ./tools/agy\n")
+	p.write("tools/agy", "#!/bin/sh\nexec '"+p.bins+"/agy' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(p.dir, "tools/agy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want(t, "a CLI of the project", get(p.ok("quota"), "clis.0.reason"), "unsupported_version")
 	if isThere(p.fake + "/agy-quota-asked") {
 		t.Fatal("usage was invoked with an old version")
 	}

@@ -18,7 +18,7 @@ const quotaKey = "HARO_KEY_OPENCODE_GO"
 
 func (Adapter) AskQuota(ctx context.Context, q agent.QuotaQuery) (agent.Quota, error) {
 	if q.Models != nil && !slices.ContainsFunc(q.Models, func(model string) bool {
-		return strings.HasPrefix(model, "opencode-go/")
+		return model == "" || strings.HasPrefix(model, "opencode-go/") // without a model, OpenCode chooses it
 	}) {
 		return agent.Quota{}, agent.NewQuotaError("other_provider", "Haro can only read quota for the OpenCode Go provider.")
 	}

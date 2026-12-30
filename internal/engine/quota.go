@@ -172,7 +172,11 @@ var errQuotaOutput = agent.NewQuotaError("not_understood", "The CLI exceeded the
 
 func (e *Engine) runQuota(ctx context.Context, name string, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
 	h := e.cfg.Harnesses[name]
-	cmd := exec.Command(e.binary(name), args...)
+	binary := e.binary(name)
+	if filepath.Base(binary) != binary && !filepath.IsAbs(binary) {
+		binary = filepath.Join(e.root, binary) // a CLI of the project: steps find it in their worktree
+	}
+	cmd := exec.Command(binary, args...)
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
