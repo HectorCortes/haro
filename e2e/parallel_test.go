@@ -11,6 +11,8 @@ import (
 	syncpkg "sync"
 	"testing"
 	"time"
+
+	"github.com/HectorCortes/haro/internal/lock"
 )
 
 func newParallel(t *testing.T, flow, config string) (*proj, string) {
@@ -360,6 +362,12 @@ steps:
 i=0; while [ ! -f "$SYNC/release" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done
 echo R > .haro/artifacts/review.md`)
 	id, _, _ := p.start()
+	// With the execution busy, the six wait and then compete for the start.
+	busy, held, err := lock.Try(filepath.Join(p.dir, ".haro", "state", "runs", id, "lock"))
+	if err != nil || !held {
+		t.Fatalf("holding the execution: %v, %v", held, err)
+	}
+	time.AfterFunc(time.Second, busy.Release)
 	var wg syncpkg.WaitGroup
 	ok := make([]bool, 6)
 	for i := range ok {
