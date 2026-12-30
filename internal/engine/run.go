@@ -74,7 +74,7 @@ func newAttemptView(a store.Attempt, evidence string) AttemptView {
 	if estimated != nil {
 		v.CostUSD = plus(reported, estimated)
 		v.EstimatedCostUSD = estimated
-	} else if reported != nil && *reported != 0 {
+	} else if reported != nil {
 		v.CostUSD = reported
 	}
 	return v
@@ -709,7 +709,14 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		in = s.invocation(c, access, scratch)
 		if before != nil {
 			in.Session = before.SessionID
-			prompt = s.continuation(before, in, feedback)
+			var changes string
+			if !def.ReadOnly {
+				changes, err = s.changesSoFar(record, def, true)
+				if err != nil {
+					return nil, err
+				}
+			}
+			prompt = s.continuation(before, in, feedback, changes)
 		} else if prompt, err = s.prompt(record, def, c.Harness, in, feedback, previous); err != nil {
 			return nil, err
 		}

@@ -1,5 +1,5 @@
 version: 1
-description: Design, implement and verify a change.
+description: For small changes. Design, implement and verify a change.
 
 steps:
   - id: design

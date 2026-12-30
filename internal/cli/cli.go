@@ -41,6 +41,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro guide                                   how an orchestrator drives haro
   haro workflows list
   haro workflows describe <workflow>
+  haro workflows add <workflow>                add an included workflow: complete or feature
   haro run <workflow> [--task T | --task-file F] [--branch B] [--base REF]
   haro compare <execution> <step> --agent "<cli> [model] [effort]"... [--judge "<cli> [model] [effort]"]
   haro status [<execution>]
@@ -225,6 +226,21 @@ func (a *App) init(ctx context.Context) (any, error) {
 		"next": []string{"review .haro/config.yaml, especially the permissions", "commit .haro", "haro guide"}}, nil
 }
 
+func addWorkflow(root, name string) (any, error) {
+	dir := ".haro/workflows/" + name
+	created, err := project.AddWorkflow(root, name)
+	switch {
+	case errors.Is(err, project.ErrNotIncluded):
+		return nil, &engine.Error{Code: "workflow_not_included", Message: fmt.Sprintf("%q is not included in Haro; these are: %s", name, strings.Join(project.Included(), ", "))}
+	case errors.Is(err, project.ErrExists):
+		return nil, &engine.Error{Code: "workflow_exists", Message: dir + " already exists and was not changed"}
+	case err != nil:
+		return nil, err
+	}
+	return map[string]any{"workflow": name, "project": root, "created": created,
+		"next": []string{"review " + dir + "/workflow.yaml: its agents, and the commented steps for the tests of the project", "commit " + dir, "haro workflows describe " + name}}, nil
+}
+
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow, startedFile string
 	var compareAgents, compareJudge stringList
@@ -251,6 +267,9 @@ func (a *App) commands(all []string) []command {
 				s.InstructionsText, s.Skills = "", nil
 			}
 			return w, nil
+		}},
+		{name: "workflows add", args: []string{"<workflow>"}, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
+			return addWorkflow(e.Root(), p[0])
 		}},
 		{name: "run", args: []string{"<workflow>"}, flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&task, "task", "", "")

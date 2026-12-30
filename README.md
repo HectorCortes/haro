@@ -30,7 +30,7 @@ chmod +x haro
 ./haro init
 ```
 
-`haro init` works offline, inside a git repository. It creates `.haro/` with a configuration, an example workflow and a skills folder, and never changes existing files.
+`haro init` works offline inside a git repository. It creates missing configuration and skills files in `.haro/`. If `.haro/workflows/` is absent or empty, it installs `feature` for small changes and `complete` for large ones. It leaves existing files alone.
 
 ## Use
 
@@ -40,6 +40,13 @@ chmod +x haro
 The agent starts the workflow, asks for your approval where the workflow says so, and gives you a branch and a report. You decide whether to merge it. Name a branch in your request if you want a specific one.
 
 ### Workflows
+
+| Included workflow | When to use it |
+| --- | --- |
+| `feature` | Small changes that need design, implementation and verification. |
+| `complete` | Large changes that need a specification, implementation by task and targeted reviews. |
+
+In a project with workflows, `haro init` adds no workflows and leaves existing ones alone. To install one explicitly, run `haro workflows add complete` or `haro workflows add feature`, then commit the new workflow folder. The command refuses to overwrite an existing path and accepts only included names.
 
 A workflow is a folder in `.haro/workflows/<name>/`:
 
@@ -78,7 +85,7 @@ Files in `produces` are written to `.haro/artifacts/` in the worktree. They are 
 
 Every agent step also ends with a result that Haro asks for, checks and records: `outcome` (`pass` or `fail`), `summary` and `findings`. You do not configure it. A step whose result is `fail`, missing or invalid cannot be closed, so a failed verification stops the workflow until it is fixed, repeated, or skipped with a reason. See it with `haro status` and `haro report`. The agent writes it to `.haro/artifacts/result.json`, so it needs permission to write files.
 
-Agents do not need git to review the work: Haro leaves the diff of everything earlier steps changed in `.haro/artifacts/changes.diff` and tells them to read it.
+Agents can review the work without git. Haro leaves `.haro/artifacts/changes.diff` from the execution's starting commit to the commit the agent works on, including commits made outside Haro. In “Changes so far,” Haro lists those commits as unchecked and asks the agent to check them against the task, report anything that looks wrong, and wait for the task or feedback to ask before reverting or rewriting one. The list includes commits made independently by an agent. A writing session continuing after an approval receives the list and a refreshed diff when there are outside commits. A read-only session continues in its existing copy. Comparisons keep their original diff behavior and omit the list.
 
 ### Repeating steps for each item of a list
 
@@ -122,7 +129,7 @@ The list is JSON, with 1 to 50 items and exactly these fields, all required. Har
 - If the list is made again, Haro compares the items by `id`. New and changed ones are pending, removed ones are skipped, and an identical one keeps its closed steps closed. The commits of a removed item stay in the branch.
 - In a list made again, an item that stays as it was can have only its `id`: `{"id": "t1"}`. Haro takes its title and details from the last closed list, and completes the file when the step is closed. An `id` alone that is not in that list is an error.
 
-[`docs/examples/complete`](docs/examples/complete/workflow.yaml) is a whole process to copy and adapt: explore, specify, implement task by task, verify, review from up to four points of view, correct once and check. Its verification, four reviews and check step are `read_only: true`.
+The included `complete` workflow explores the project, asks the user to approve a specification, implements each task, verifies the result, runs up to four targeted reviews, and corrects and checks any defects. Its [workflow definition](internal/project/template/workflows/complete/workflow.yaml) includes two commented command steps. Enable them with your project's test command to run tests after each task and after the correction. Verification, reviews and the final check use `read_only: true`.
 
 Haro v0.1.0 rejects a workflow with a group.
 
@@ -321,6 +328,8 @@ Haro runs `codex exec --json` with the prompt on standard input, the `workspace-
 ### What to expect
 
 - Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.
+- `haro status` and step responses show `outside_commits` when the branch has commits made outside Haro since the execution started. Each entry has the short hash, subject, and up to 20 changed paths. The list shows the newest 20 in branch order, with `earlier_outside_commits` counting older entries and `more_files` counting omitted paths. Haro redacts credentials and bounds quoted subjects and paths to 200 bytes. It shows a merge as one entry with paths changed against its first parent. A fast-forward exposes the commits it adds to the branch's first-parent history. With an existing branch, its starting tip is the baseline, so earlier work is outside the range. The list is informational and needs no approval. It is available after completion while the branch exists.
+- Haro identifies its commits using the `Haro-Execution`, `Haro-Step` and `Haro-Attempt` lines it adds to a close commit, plus the matching hash in a stored `step_completed` event, including from another execution of the project. The first commit with matching lines for an attempt of this execution also counts as Haro's, covering a close that has committed before recording its event. This is a heuristic. Adding the lines by hand can hide a commit, removing them in a hook can make a Haro commit look external, and adding unrelated lines such as `Change-Id` is fine. An amend of an unrecorded close can still count as Haro's. A later cherry-pick of a Haro commit or a manual revert appears as an outside commit. If a rebase or amend drops a recorded commit from the branch's history, writing steps report `history_rewritten`. Status and read-only steps use the last recorded commit for their list. Edits to history after that recorded commit show the new hashes.
 - The file tools of an agent work only in the execution's folder and in its scratch folder. When a step needs another one, your own checkout included, it stops as `awaiting_approval` and the agent that drives Haro asks you. If you agree, the agent continues where it stopped. The approval covers that folder, to read or to write, for that execution only, and the report lists it. Haro cannot tell who approved: it trusts the agent that drives it.
 - Each agent step also has a scratch folder, where the agent can create files and sample projects without asking: `~/.local/state/haro/scratch/<project>/<execution>/<step>`, next to `worktrees/`. It is not an approval, and nothing in it reaches the branch. It is kept while the step can continue or repeat, and deleted when the step is closed or skipped, so look at it before. If neither happens, for example because you cancelled the execution, a later agent step of the same project deletes it 30 days after its last use. Those of a checkout that you deleted or moved stay: delete them yourself.
 - The same happens when a step cannot go on without a command that is not allowed: you see the exact command and decide. If you agree, the agent continues and can run that text, and no other, for the rest of the execution; if not, the execution stays stopped until you say how to go on. The text is fixed, but not what it runs: after you approve `sh build.sh`, the agent can still change `build.sh`. Commands that your own settings forbid are never asked for, nor those that seem to hold a credential or have invisible characters.
@@ -375,7 +384,7 @@ HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code, OpenCode, Anti
 HARO_MOCK_MODEL=1 go test ./e2e -run MockModel -v   # installed OpenCode, mock model: no account or cost
 ```
 
-CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. Tagged releases additionally publish a static binary; see [Installation](#installation).
+CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute.
 - [SECURITY.md](SECURITY.md) — how to report vulnerabilities.

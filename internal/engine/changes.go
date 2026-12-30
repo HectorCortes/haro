@@ -14,13 +14,13 @@ import (
 
 const maxUncommitted = 200
 
-// changesSoFar leaves in the worktree a diff of what earlier steps changed and
-// returns how to use it, or "" when nothing has changed. Agents can therefore
-// review the work with any CLI and without permission to run git. For a
-// read-only step the diff ends at the commit of its copy, also when the copy
-// was kept on an older commit.
-func (s *session) changesSoFar(ctx context.Context, def *workflow.Step) (string, error) {
+// changesSoFar prepares a diff and describes the changes visible to the agent.
+// For a read-only step the diff ends at the commit of its copy. A continuing
+// writing session receives this section only when there are outside commits.
+func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continuing bool) (string, error) {
 	var diff string
+	var outside []OutsideCommit
+	var earlier int
 	if s.flow != nil && s.flow.Compare != nil {
 		data, err := os.ReadFile(s.runDir(s.exec.ID, "changes.diff"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -29,12 +29,21 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step) (string,
 		diff = string(data)
 	} else {
 		end := s.exec.HeadCommit
+		var err error
 		if def.ReadOnly {
 			if commit, marked := s.copyCommit(def.ID); marked {
 				end = commit
 			}
+		} else if end, err = s.wt.Commit(ctx, "HEAD"); err != nil {
+			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 		}
-		var err error
+		outside, earlier, err = s.outsideCommits(ctx, end)
+		if err != nil {
+			return "", fail("worktree_failed", "the branch commits for the agent could not be read: %v", err)
+		}
+		if continuing && len(outside) == 0 {
+			return "", nil
+		}
 		if diff, err = s.active().Patch(ctx, s.exec.BaseCommit, end); err != nil {
 			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 		}
@@ -49,7 +58,14 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step) (string,
 	var parts []string
 	if diff != "" {
 		file := filepath.Join(s.active().Dir, filepath.FromSlash(artifactsDir), workflow.ChangesFile)
-		parts = append(parts, fmt.Sprintf("The diff of everything earlier steps changed is in %s. Read that file instead of running git.", file))
+		included := "everything earlier steps changed"
+		if len(outside) > 0 {
+			included += ", and of the commits below,"
+		}
+		parts = append(parts, fmt.Sprintf("The diff of %s is in %s. Read that file instead of running git.", included, file))
+	}
+	if len(outside) > 0 {
+		parts = append(parts, outsideCommitText(outside, earlier))
 	}
 	if len(pending) > 0 {
 		list := pending

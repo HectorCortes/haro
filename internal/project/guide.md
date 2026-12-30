@@ -8,6 +8,8 @@ You are the orchestrator: you talk to the user and drive the work. Haro runs the
     haro workflows describe <workflow>
     haro run <workflow> --task "<what the user asked for>"
 
+Choose a workflow by its `description`. The included `feature` is for small changes and `complete` is for large ones. If the change is large and none of the project's workflows fits, tell the user that `haro workflows add complete` adds files to their project and run it only if they agree. The add command reports `workflow_exists` if the destination already exists and `workflow_not_included` if the name is outside the bundled set.
+
 Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
 
 When the instructions ask for the user's approval, only the user can give it, even if you see nothing to object to. Show them what they have to decide, ask, and end your turn there: do not close the step until they answer. The execution waits as long as needed. Skip the question only if the user already told you to go on without asking.
@@ -103,6 +105,8 @@ For long texts use `--task-file`, `--feedback-file` or `-` to read standard inpu
     haro usage <execution>
     haro quota
     haro stats [--workflow <name>]
+
+`outside_commits` in status and step responses lists unchecked commits made by a person or by an agent on its own. The list is informational and requires no approval. Show the user any unexpected commit or commit an agent flags in its findings. The user can keep it, ask a step to undo it through feedback, or undo it with a new commit. Deleting it from history is only safe for the execution while no later step has closed over it. Once a recorded commit leaves the branch's history, a writing step reports `history_rewritten`.
 
 `haro usage` has the cost, tokens and time per step and per model, at any moment. `haro stats` reads all stored executions of the project and shows, per workflow and step, how models ended, closed their rounds (including rework and reviewer corrections), and what each accepted piece of work cost and took; counts have no score or recommendation. `reported_failure` is its own outcome, not a failure of the model, and open attempts are not yet accepted work. Unknown figures are absent, never zero, and `estimated_cost_usd` stays apart from `cost_usd`; see the README for the figures and their limits.
 

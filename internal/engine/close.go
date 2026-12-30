@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
@@ -621,7 +620,7 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		}
 	}
 	var total, estimated *float64
-	usedPricer := false
+	usedAgent := false
 	for _, v := range state.Steps {
 		step := ReportStep{StepView: v}
 		if step.History, err = e.StepOutput(ctx, id, v.ID); err != nil {
@@ -629,9 +628,7 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		}
 		for i := range step.History {
 			h := &step.History[i]
-			if _, ok := e.agents[h.Harness].(agent.Pricer); ok {
-				usedPricer = true
-			}
+			usedAgent = usedAgent || h.Harness != ""
 			total = plus(total, h.CostUSD)
 			estimated = plus(estimated, h.EstimatedCostUSD)
 			h.Output = "" // available with 'haro step output'
@@ -643,7 +640,7 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		}
 		r.Steps = append(r.Steps, step)
 	}
-	if !usedPricer && total == nil {
+	if !usedAgent { // commands cost nothing; the unknown cost of an agent is absent
 		zero := 0.0
 		total = &zero
 	}

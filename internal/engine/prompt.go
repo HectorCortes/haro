@@ -54,7 +54,7 @@ const (
 )
 
 // continuation is what an agent that stopped to ask for access receives.
-func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedback string) string {
+func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedback, changes string) string {
 	var approved, refused []agent.Access
 	for _, a := range before.Access {
 		if covered(in.Granted(), a) {
@@ -76,6 +76,9 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 	text += commandsText(in, "\n\n")
 	if feedback != "" {
 		text += "\n\nThe user also says:\n\n" + feedback
+	}
+	if changes != "" {
+		text += "\n\n# Changes so far\n\n" + changes
 	}
 	still := "Your earlier files are still in the worktree."
 	if s.stepWT.Dir != "" {
@@ -243,7 +246,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		}
 		asked("Artifact: "+in.name, text)
 	}
-	if changes, err := s.changesSoFar(ctx, def); err != nil {
+	if changes, err := s.changesSoFar(ctx, def, false); err != nil {
 		return "", err
 	} else if changes != "" {
 		asked("Changes so far", changes)
