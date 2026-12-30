@@ -47,6 +47,18 @@ func TestMain(m *testing.M) {
 // AGY_TOOL, AGY_SLEEP and AGY_NO_MODEL come from the same step script. The Codex
 // fake calls codexsim; see it for CODEX_DO and the other variables.
 const fakePrelude = `#!/bin/sh
+if [ "$1" = --version ]; then
+  case NAME in
+    claude) echo "${DOCTOR_CLAUDE_VERSION:-2.1.358} (Claude Code)"; exit 0;;
+    opencode) echo 1.19.6; exit 0;;
+  esac
+fi
+if [ NAME = claude ] && [ "$1" = auth ] && [ "$2" = status ]; then
+  [ "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1 ] || exit 2
+  touch "$FAKE/claude-auth-asked"
+  echo '{"loggedIn":'${DOCTOR_CLAUDE_AUTH:-true}',"email":"private@example.invalid","accountId":"account-123"}'
+  [ "$DOCTOR_CLAUDE_AUTH" != false ]; exit
+fi
 if [ "$1" = debug ]; then # what OpenCode prints about an agent
   [ -f "$FAKE/rules.json" ] || exit 1
   cat "$FAKE/rules.json"; exit 0
@@ -104,6 +116,7 @@ CODEX_DO="$CODEX_DO" CODEX_SANDBOX="$CODEX_SANDBOX" CODEX_HOOK="$CODEX_HOOK" COD
 
 // codex app-server is not a run of an agent: it is not recorded.
 const codexServer = `#!/bin/sh
+case "$1" in --version|login) exec "$CODEXSIM" "$@";; esac
 for a; do [ "$a" = app-server ] && exec "$CODEXSIM" "$@"; done
 `
 
@@ -146,7 +159,7 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 	}
 	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "codex": fakeCodex, "opencode": fakeOpenCode} {
 		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
-		script = strings.ReplaceAll(script, "-NAME-", "-"+name+"-") + body
+		script = strings.NewReplacer("-NAME-", "-"+name+"-", "case NAME in", "case "+name+" in", "[ NAME = claude ]", "[ "+name+" = claude ]").Replace(script) + body
 		if name == "codex" {
 			script = codexServer + strings.TrimPrefix(script, "#!/bin/sh\n")
 		}

@@ -35,9 +35,16 @@ chmod +x haro
 ## Use
 
 1. Run `haro init`, review the permissions in `.haro/config.yaml`, and commit `.haro/`.
-2. Tell your agent: "Run `haro guide` and use Haro to do this task: ...".
+2. Run `haro doctor` to check the project before starting.
+3. Tell your agent to run `haro guide` and use Haro for your task.
 
 The agent starts the workflow, asks for your approval where the workflow says so, and gives you a branch and a report. You decide whether to merge it. Name a branch in your request if you want a specific one.
+
+### Doctor
+
+`haro doctor` prints a JSON report on Git, the repository and commit identity, Haro configuration and workflows, and the agent CLIs available to each step. Each check reports `ok`, `warning`, or `error`. Fixes appear alongside warnings and errors. The report exits with code 1 when a check blocks work and 0 otherwise. An unavailable CLI blocks work only when a step has no usable alternative.
+
+Doctor checks sign-in through Codex CLI and Claude Code 2.1.317 or later where they can confirm it. Other CLIs report sign-in as unknown. Doctor changes no Haro state or project files, makes no agent requests and uses no quota.
 
 ### Workflows
 

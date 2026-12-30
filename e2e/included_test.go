@@ -210,7 +210,9 @@ test -f "$FAKE/release" || exit 1
 			}
 			p.fails("too_many_running", "step", "run", id, "resilience")
 			p.write(filepath.Join(p.fake, "release"), "")
-			p.ok("step", "wait", id, "risk", "reliability", "--timeout", "30")
+			for _, review := range []string{"risk", "reliability"} {
+				p.ok("step", "wait", id, review, "--timeout", "30")
+			}
 			want(t, "failed review", p.status(id, "risk"), "failed")
 			contains(t, "failure reason", p.states(id), "risk:failed(reported_failure)")
 			p.ok("step", "complete", id, "reliability")

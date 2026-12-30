@@ -38,6 +38,7 @@ var agents = map[string]agent.Adapter{
 const usage = `haro runs development workflows with agent CLIs.
 
   haro init
+  haro doctor                                  check whether Haro can work in this project
   haro guide                                   how an orchestrator drives haro
   haro workflows list
   haro workflows describe <workflow>
@@ -77,8 +78,9 @@ type command struct {
 	args  []string // names of the positional arguments
 	flags func(*flag.FlagSet)
 	// reads marks commands an agent may use while it runs a step.
-	reads bool
-	run   func(context.Context, *engine.Engine, []string) (any, error)
+	reads      bool
+	standalone func(context.Context) (any, error)
+	run        func(context.Context, *engine.Engine, []string) (any, error)
 }
 
 func usageError(format string, args ...any) error {
@@ -115,6 +117,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			known = &engine.Error{Code: "internal", Message: err.Error()}
 		}
 		out, code = map[string]any{"error": known}, 1
+	} else if report, ok := out.(*engine.DoctorReport); ok && report.Status == "error" {
+		code = 1
 	}
 	enc := json.NewEncoder(a.Stdout)
 	enc.SetIndent("", "  ")
@@ -165,6 +169,9 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if c.standalone != nil {
+			return c.standalone(ctx)
 		}
 		e, err := engine.Open(ctx, a.Dir, agents)
 		if err != nil {
@@ -254,6 +261,9 @@ func (a *App) commands(all []string) []command {
 		fs.StringVar(&feedbackFile, "feedback-file", "", "")
 	}
 	return []command{
+		{name: "doctor", standalone: func(ctx context.Context) (any, error) {
+			return engine.Doctor(ctx, a.Dir, agents)
+		}},
 		{name: "workflows list", reads: true, run: func(_ context.Context, e *engine.Engine, _ []string) (any, error) {
 			list, err := e.Workflows()
 			return map[string]any{"workflows": list}, err

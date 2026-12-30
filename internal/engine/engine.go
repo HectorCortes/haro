@@ -85,21 +85,9 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 	if root, err = checkoutOf(root); err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fail("not_initialized", "this project has no .haro/config.yaml; run 'haro init'")
-	}
+	cfg, err := loadConfig(root, agents)
 	if err != nil {
-		return nil, fail("invalid_config", "%v", err)
-	}
-	for name, h := range cfg.Harnesses {
-		a := agents[name]
-		if a == nil {
-			return nil, fail("invalid_config", ".haro/config.yaml: unsupported harness %q", name)
-		}
-		if err := a.Check(agent.Invocation{Agent: h.Agent, Allow: h.Allow, Git: h.Git}); err != nil {
-			return nil, fail("invalid_config", ".haro/config.yaml: harnesses.%s: %v", name, err)
-		}
+		return nil, err
 	}
 	e := &Engine{root: root, cfg: cfg, repo: gitrepo.Repo{Dir: root}, agents: agents}
 	if err := os.MkdirAll(e.state("runs"), 0o700); err != nil {
@@ -119,6 +107,26 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 		return nil, err
 	}
 	return e, nil
+}
+
+func loadConfig(root string, agents map[string]agent.Adapter) (*config.Config, error) {
+	cfg, err := config.Load(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fail("not_initialized", "this project has no .haro/config.yaml; run 'haro init'")
+	}
+	if err != nil {
+		return nil, fail("invalid_config", "%v", err)
+	}
+	for name, h := range cfg.Harnesses {
+		a := agents[name]
+		if a == nil {
+			return nil, fail("invalid_config", ".haro/config.yaml: unsupported harness %q", name)
+		}
+		if err := a.Check(agent.Invocation{Agent: h.Agent, Allow: h.Allow, Git: h.Git}); err != nil {
+			return nil, fail("invalid_config", ".haro/config.yaml: harnesses.%s: %v", name, err)
+		}
+	}
+	return cfg, nil
 }
 
 // Close releases the engine's resources.
