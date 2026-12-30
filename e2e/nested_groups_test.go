@@ -56,6 +56,11 @@ steps:
 	list("t1=", "t3")
 	want(t, "reconciled list", get(p.closed(id, "check.list"), "items"), "map[added:[t3] kept:[t1] removed:[t2]]")
 	want(t, "kept work", p.status(id, "check.work@t1"), "completed")
+	for _, command := range []string{"output", "wait"} {
+		message := get(p.fails("step_not_found", "step", command, id, "check"), "error.message")
+		contains(t, "steps of the node", message, "check.work@t3")
+		lacks(t, "steps of the node", message, "@t2")
+	}
 
 	p.agent("check.work@t3", `DENY="npm test"`+needsAccess)
 	p.step("awaiting_approval", id, "check.work@t3")

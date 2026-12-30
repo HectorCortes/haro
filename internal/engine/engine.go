@@ -465,13 +465,15 @@ func (s *session) step(id string) (*store.Step, *workflow.Step, error) {
 			return &s.steps[i], s.flow.Step(id), nil
 		}
 	}
-	return nil, nil, missingStep(s.exec.ID, id, s.steps, func(st store.Step) string { return st.ID })
+	return nil, nil, missingStep(s.exec.ID, id, s.steps, func(st store.Step) (string, string) { return st.ID, st.Reason })
 }
 
-func missingStep[S any](execution, name string, steps []S, idOf func(S) string) *Error {
+// missingStep names the steps of an included workflow, without the ones of
+// items that are no longer in a list.
+func missingStep[S any](execution, name string, steps []S, of func(S) (id, reason string)) *Error {
 	var included []string
 	for _, step := range steps {
-		if id := idOf(step); strings.HasPrefix(id, name+".") {
+		if id, reason := of(step); reason != removedFromList && strings.HasPrefix(id, name+".") {
 			included = append(included, id)
 		}
 	}
