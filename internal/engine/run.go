@@ -101,6 +101,14 @@ type StepResult struct {
 // RunStep runs one attempt of a step, or several when an agent fails and the
 // step declares alternatives.
 func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*StepResult, error) {
+	res, err := e.runStep(ctx, id, step, o)
+	if err == nil && res.Reason != interrupted {
+		e.addQuota(ctx, res.Usage)
+	}
+	return res, err
+}
+
+func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*StepResult, error) {
 	s, err := e.open(ctx, id)
 	if err != nil {
 		return nil, err
@@ -593,8 +601,8 @@ func (s *session) candidates(def *workflow.Step, o RunOptions) ([]workflow.Candi
 	return available, missing, nil
 }
 
-func (s *session) binary(harness string) string {
-	return cmp.Or(s.cfg.Harnesses[harness].Binary, s.agents[harness].Binary())
+func (e *Engine) binary(harness string) string {
+	return cmp.Or(e.cfg.Harnesses[harness].Binary, e.agents[harness].Binary())
 }
 
 // giveWay reports whether the next declared agent should be tried. A missing
@@ -623,7 +631,11 @@ func lastLine(text string) string {
 }
 
 func (s *session) evidenceDir(step string, number int) string {
-	return s.runDir(s.exec.ID, "attempts", step, strconv.Itoa(number))
+	return s.attemptDir(s.exec.ID, step, number)
+}
+
+func (e *Engine) attemptDir(id, step string, number int) string {
+	return e.runDir(id, "attempts", step, strconv.Itoa(number))
 }
 
 // invocation is what the CLI of an agent needs to know, except the prompt.
@@ -973,7 +985,9 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 	conversation, talks := s.agents[harness].(agent.Conversation)
 	var err error
 	if talks {
-		in.Rules, err = talk(ctx, cmd, tag, conversation, in)
+		in.Rules, err = talk(ctx, cmd, tag, func(r io.Reader, w io.Writer) ([]byte, error) {
+			return conversation.Talk(in, r, w)
+		})
 	} else {
 		cmd.Stdout = &out
 		err = process.Run(ctx, cmd, tag, false)
@@ -995,7 +1009,7 @@ func (s *session) inspect(ctx context.Context, harness string, in agent.Invocati
 }
 
 // talk runs cmd and asks it through its standard input, then stops it.
-func talk(ctx context.Context, cmd *exec.Cmd, tag string, conversation agent.Conversation, in agent.Invocation) ([]byte, error) {
+func talk(ctx context.Context, cmd *exec.Cmd, tag string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -1017,12 +1031,12 @@ func talk(ctx context.Context, cmd *exec.Cmd, tag string, conversation agent.Con
 	}()
 	// Something that left the process group could keep the output open.
 	defer context.AfterFunc(ctx, func() { _ = answers.Close() })()
-	out, err := conversation.Talk(in, answers, stdin)
+	out, err := conversation(answers, stdin)
 	stop()
 	_ = stdin.Close()
 	runErr := <-ended
 	if err != nil && ctx.Err() == nil && runErr != nil && !errors.Is(runErr, context.Canceled) {
-		err = fmt.Errorf("%w: %v", err, runErr)
+		err = fmt.Errorf("%w: %w", err, runErr)
 	}
 	if ctx.Err() != nil {
 		err = fmt.Errorf("it did not answer in time: %w", ctx.Err())
@@ -1134,6 +1148,9 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 			}
 			if err == nil && finished {
 				v.Usage, err = e.stepUsage(ctx, state, chosen.ID)
+				if err == nil {
+					e.addQuota(ctx, v.Usage)
+				}
 			}
 			return v, err
 		}

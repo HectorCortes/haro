@@ -1143,6 +1143,14 @@ func (s *session) ran(before []store.Step) []string {
 
 // CancelStep stops a running step. Its work stays in the worktree.
 func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, error) {
+	v, err := e.cancelStep(ctx, id, step)
+	if err == nil {
+		e.addQuota(ctx, v.Usage)
+	}
+	return v, err
+}
+
+func (e *Engine) cancelStep(ctx context.Context, id, step string) (*CancelView, error) {
 	s, err := e.load(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1183,6 +1191,14 @@ func (e *Engine) CancelStep(ctx context.Context, id, step string) (*CancelView, 
 
 // Cancel stops an execution. Nothing is discarded and it can be resumed.
 func (e *Engine) Cancel(ctx context.Context, id string) (*CancelView, error) {
+	v, err := e.cancel(ctx, id)
+	if err == nil {
+		e.addQuota(ctx, v.Usage)
+	}
+	return v, err
+}
+
+func (e *Engine) cancel(ctx context.Context, id string) (*CancelView, error) {
 	s, err := e.load(ctx, id)
 	if err != nil {
 		return nil, err

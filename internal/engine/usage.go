@@ -52,7 +52,8 @@ type StepUsage struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`
 	UsageView
-	Models []ModelUsage `json:"models,omitempty"`
+	Models          []ModelUsage `json:"models,omitempty"`
+	requestedModels map[string][]string
 }
 
 // ItemUsage is what all the steps of an item used, also after it was removed
@@ -77,9 +78,10 @@ type ExecutionUsage struct {
 // UsageSummary is what the answer to a command that ends a step adds if the
 // project asks for it. Cancelling an execution has Steps instead of Step.
 type UsageSummary struct {
-	Step  *StepUsage  `json:"step,omitempty"`
-	Steps []StepUsage `json:"steps,omitempty"`
-	Total UsageView   `json:"total"`
+	Step  *StepUsage    `json:"step,omitempty"`
+	Steps []StepUsage   `json:"steps,omitempty"`
+	Total UsageView     `json:"total"`
+	Quota []agent.Quota `json:"quota,omitempty"`
 }
 
 func (u *UsageView) add(v UsageView) {
@@ -336,6 +338,12 @@ func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage,
 		step := StepUsage{ID: st.ID, Type: st.Type, Status: st.Status}
 		for _, a := range attempts {
 			v, models := attemptUsage(a)
+			if e.cfg.ShowUsage && a.Harness != "" {
+				if step.requestedModels == nil {
+					step.requestedModels = make(map[string][]string)
+				}
+				step.requestedModels[a.Harness] = append(step.requestedModels[a.Harness], a.Model)
+			}
 			step.add(v)
 			u.Total.add(v)
 			for _, m := range models {

@@ -12,6 +12,7 @@
 > Updated on 2026-12-29: a read-only step works on the last commit of the execution's branch, manual commits included, and warns in each attempt about the uncommitted changes of the execution's folder and about commits that left the branch's history; the diff it receives ends at the commit of its copy, and a comparison starts where the compared read-only step worked.
 > Updated on 2026-12-30. A project with no workflows starts with `feature` for small changes and `complete` for large ones. An initialized project can install an included workflow explicitly.
 > Updated on 2026-12-30: agent prompts and execution status identify commits made outside Haro, and the diff for a writing agent includes the branch commits in its worktree.
+> Updated on 2026-12-30: account quota is available by CLI on demand and in usage summaries when an agent step ends.
 > This document defines what the first version does. It does not define how it is built.
 
 ## Promise
@@ -44,6 +45,8 @@ A user asks their agent to take a task through design, implementation and verifi
 15. A read-only report of how each model performed in the stored executions, by workflow and step: attempts and how they ended, closed rounds and rework, reviewer corrections, and cost, tokens and time for each accepted piece of work, with unknown figures left unknown and open work counted apart. It compares only models in the same step, gives counts and no score, ranking or recommendation, and changes no execution.
 16. A comparison of one stored agent step with 2 to 5 chosen agents from the start of its first attempt: the same task, instructions, input artifacts and feedback, each in its own copy of only the start commit and with only that agent, checked by the command steps that depend only on the compared step, and reported as facts with each patch in the evidence. The report keeps every candidate, also when left out, with its harness, model or requested model, effort, usage, checks, other tools seen in its transcript, and the reason it was left out; a candidate that changed nothing has its checks end with `no_changes` instead of running on the starting code. An optional judge named by the user, never a candidate, runs twice in opposite order with the same request, inputs and every result complete, blind to candidate identities and left-out results; it writes a checked verdict with grades, reasons and defects, its opinion stays apart from the facts, agreement, tie, disagreement and missing answers are normal results, a judge's quota failure can be replaced by another non-candidate model, a review that reports `fail` counts as finished when there is a judge, and a skipped judge gives no opinion. Comparisons warn at creation that agents may use memory tools that share other work, do not block them, and report `other_tools` as used, none or unknown with names when the transcript shows them, never showing unknown as none. It creates no branch, touches no original execution, and leaves comparisons out of `haro stats`.
 
+17. The percentage of account quota used, with reset times and the age of the figure, by agent CLI. `haro quota` checks all supported CLIs without making an agent request. With `show_usage: true`, a step's usage summary includes quota for each CLI its attempts used, within a short time limit. Claude Code figures come from recent attempt evidence for the project. Antigravity is checked on demand because it takes several seconds. OpenCode figures cover the Go plan and require a key explicitly supplied in Haro's environment. Unknown or expired figures come with a reason and have no percentage.
+
 ## Branches
 
 The worktree is where the agent works. The branch is where the result is kept.
@@ -63,6 +66,7 @@ The user may name a branch in their prompt. The orchestrator passes it to Haro a
 ## Fixed rules
 
 - Haro does not judge the work or choose the path.
+- Quota is informational. It never chooses an agent or blocks a step.
 - Haro commits only to the execution's branch. It never merges, pushes, deletes branches or discards unsaved work.
 - Only read-only steps run at the same time, and never while a step that changes the project runs. Their copies, artifacts and evidence are separate; they share ports, databases and containers.
 - Work in a read-only step's copy never reaches the branch. Haro saves it as a patch in the evidence, or keeps the copy with a warning if it cannot.

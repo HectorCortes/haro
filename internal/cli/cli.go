@@ -59,6 +59,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro resume <execution>
   haro report <execution>
   haro usage <execution>                       cost, tokens and time, per step and per model
+  haro quota                                   percentage of account quota used by each CLI
   haro stats [--workflow <name>]               model reliability, work and cost per step
   haro version
 `
@@ -375,6 +376,9 @@ func (a *App) commands(all []string) []command {
 		}},
 		{name: "usage", args: []string{"<execution>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.Usage(ctx, p[0])
+		}},
+		{name: "quota", run: func(ctx context.Context, e *engine.Engine, _ []string) (any, error) {
+			return map[string]any{"clis": e.Quota(ctx)}, nil
 		}},
 		{name: "stats", flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&statsWorkflow, "workflow", "", "")

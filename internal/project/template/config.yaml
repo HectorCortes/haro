@@ -72,8 +72,8 @@ worktree:
   # Paths that must never be committed, such as files created by your tools.
   ignore: []
 
-# Uncomment to see the cost, tokens and time of each step when it ends. Haro
-# v0.1.0 rejects this setting: everyone who uses the project needs a later one.
+# Uncomment to see cost, tokens, time and account quota when a step ends.
+# Haro v0.1.0 rejects this setting: everyone needs a later version.
 # show_usage: true
 
 # List prices in USD per million tokens, to add a model or change a price for

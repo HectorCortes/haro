@@ -107,6 +107,19 @@ const codexServer = `#!/bin/sh
 for a; do [ "$a" = app-server ] && exec "$CODEXSIM" "$@"; done
 `
 
+const agyQuota = `#!/bin/sh
+case "$1" in
+  --version)
+    if [ -f "$FAKE/agy-version" ]; then cat "$FAKE/agy-version"; else echo 1.6.5; fi
+    exit 0;;
+  usage)
+    touch "$FAKE/agy-quota-asked"
+    if [ -f "$FAKE/agy-usage.sh" ]; then . "$FAKE/agy-usage.sh"; exit; fi
+    echo '{"command":{"data":{"accountId":"account-123","groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.55,"reset_time":"2099-01-04T02:33:40Z"}]},{"name":"Other Models","buckets":[{"window":"weekly","remaining_fraction":1,"reset_time":"2099-01-04T02:33:40Z"}]}]}}}'
+    exit 0;;
+esac
+`
+
 type obj = map[string]any
 
 type proj struct {
@@ -136,6 +149,9 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 		script = strings.ReplaceAll(script, "-NAME-", "-"+name+"-") + body
 		if name == "codex" {
 			script = codexServer + strings.TrimPrefix(script, "#!/bin/sh\n")
+		}
+		if name == "agy" {
+			script = agyQuota + strings.TrimPrefix(script, "#!/bin/sh\n")
 		}
 		if err := os.WriteFile(filepath.Join(p.bins, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
