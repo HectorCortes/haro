@@ -136,11 +136,11 @@ func (w *Workflow) Repeat(created []Repetition) {
 			}
 			s := g.repeat(g.Steps[i], c.Item)
 			if !c.Removed {
-				if !g.Parallel && len(g.Steps[i].DependsOn) == 0 {
+				if (!g.Parallel || g.InOrder) && len(g.Steps[i].DependsOn) == 0 {
 					earlier := slices.DeleteFunc(slices.Clone(steps[at].Repeated), func(id string) bool { return strings.HasSuffix(id, ItemStep("", c.Item.ID)) })
 					s.After = slices.Concat(s.After, earlier)
 				}
-				if g.Parallel {
+				if g.Parallel && !g.InOrder {
 					for _, earlier := range steps[at].Repeated {
 						_, id, _ := strings.Cut(earlier, "@")
 						if id != c.Item.ID && (s.Type == Command || s.Consolidator || slices.Contains(c.Item.After, id)) {
@@ -176,7 +176,10 @@ func (g Step) repeat(s Step, it *Item) Step {
 	}
 	s.ID, s.Group, s.Item, s.DependsOn = ItemStep(s.ID, it.ID), g.ID, it, append(deps, g.DependsOn...)
 	s.Parallel = g.Parallel
+	s.InOrder = g.InOrder
 	s.After = slices.Concat(s.After, g.After)
+	s.ClosesAfter = slices.Concat(s.ClosesAfter, g.ClosesAfter)
+	s.Parts = g.Parts
 	s.Requires, s.Uses, s.Produces = place(s.Requires), place(s.Uses), place(s.Produces)
 	return s
 }

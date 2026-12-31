@@ -148,17 +148,11 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if isCompareAgent(def) && st.Status == awaitingClose {
 		return nil, fail("invalid_state", "%s is finished; close it with step complete or skip it", step)
 	}
-	if blockers := s.blockers(def); len(blockers) > 0 {
-		return nil, fail("dependencies_pending", "%s depends on unfinished steps: %s", step, strings.Join(blockers, ", ")).with("steps", blockers)
+	if err := s.transitionBlocker(ctx, st, def, startStep, nil); err != nil {
+		return nil, err
 	}
 	if hasOwnLock(def) {
 		return s.runIndependentStep(ctx, st, def, o)
-	}
-	if running := s.runningSteps(); len(running) > 0 {
-		return nil, fail("steps_running", "%s cannot run while other steps are running: %s", step, strings.Join(running, ", ")).with("steps", running)
-	}
-	if open := s.openWriting(); open != nil && open.ID != step {
-		return nil, fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
 	}
 	candidates, unavailable, err := s.candidates(def, o)
 	if err != nil {
@@ -222,21 +216,6 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 // runIndependentStep takes a step's lock so it can release the execution lock.
 func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions) (*StepResult, error) {
 	step := def.ID
-	if st.Status == running {
-		names := s.runningSteps()
-		return nil, fail("steps_running", "%s is already running: %s", step, strings.Join(names, ", ")).with("steps", names)
-	}
-	if names := s.runningExclusive(); len(names) > 0 {
-		return nil, fail("steps_running", "%s cannot run while another step is running: %s", step, strings.Join(names, ", ")).with("steps", names)
-	}
-	if other := s.itemWriter(def); other != nil {
-		return nil, fail("step_open", "%s must be closed or reopened first", other.ID)
-	}
-	if !hasOwnFolder(def) {
-		if open := s.openWriting(); open != nil && open.ID != step {
-			return nil, fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
-		}
-	}
 	if running := s.runningInSlots(); usesParallelSlot(def) && len(running) >= s.cfg.MaxParallel {
 		kind := "read-only steps"
 		if isPart(def) || slices.ContainsFunc(running, func(id string) bool { return isPart(s.flow.Step(id)) }) {

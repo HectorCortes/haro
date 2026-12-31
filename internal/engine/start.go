@@ -67,8 +67,8 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
-	if group := parallelGroup(flow); group != "" {
-		if err := checkPartGitlinks(ctx, e.repo, exec.BaseCommit, group); err != nil {
+	if scope := parallelWritingScope(flow); scope.active() {
+		if err := checkPartGitlinks(ctx, e.repo, exec.BaseCommit, scope); err != nil {
 			return nil, err
 		}
 	}

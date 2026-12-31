@@ -137,7 +137,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	} else if isPart(def) {
 		operating = strings.Replace(operating, fmt.Sprintf("on branch %q", s.exec.Branch), fmt.Sprintf("on no branch; Haro joins your changes to %q when its turn comes", s.exec.Branch), 1)
 		operating = strings.Replace(operating, " Haro commits your changes when the step is closed.", "", 1)
-		operating += "\n- Other items may be being written now in other folders: you do not see their work."
+		if len(def.Parts) > 0 {
+			operating += "\n- Other included workflows may be being written now in other folders: you do not see their work."
+		} else {
+			operating += "\n- Other items may be being written now in other folders: you do not see their work."
+		}
 	}
 	if def.Parallel && def.Item != nil {
 		for _, earlier := range def.Item.After {

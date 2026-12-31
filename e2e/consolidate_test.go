@@ -49,6 +49,27 @@ func agentSolutionLine(line string) string {
 	return "sed '/^agent$/a\\\n" + line + "\n' shared.txt > shared.next; mv shared.next shared.txt"
 }
 
+func walkNext(status obj, feedback string) []string {
+	return strings.Fields(strings.ReplaceAll(get(status, "next.0"), "<text>", feedback))
+}
+
+func walkPatches(t *testing.T, p *proj, id string) string {
+	t.Helper()
+	var patches strings.Builder
+	err := filepath.WalkDir(p.run(id), func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".patch") {
+			contents, err := os.ReadFile(path)
+			patches.Write(contents)
+			return err
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return patches.String()
+}
+
 func walkConsolidation(t *testing.T, seed int) {
 	const w, w2, k, check = "implement@t2", "finish_part@t2", "consolidate@t2", "test@t2"
 	random := rand.New(rand.NewPCG(uint64(seed), 37))
@@ -110,18 +131,7 @@ func walkConsolidation(t *testing.T, seed int) {
 			return
 		}
 		history := p.git("log", "--format=", "-p", branch, "--", "shared.txt")
-		patches := ""
-		err := filepath.WalkDir(p.run(id), func(path string, entry fs.DirEntry, err error) error {
-			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".patch") {
-				contents, err := os.ReadFile(path)
-				patches += string(contents)
-				return err
-			}
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		patches := walkPatches(t, p, id)
 		for name := range written {
 			if strings.Contains(history, name) || strings.Contains(patches, name) {
 				continue
@@ -177,7 +187,7 @@ func walkConsolidation(t *testing.T, seed int) {
 	}
 	first := func(status obj) {
 		t.Helper()
-		args := strings.Fields(strings.ReplaceAll(get(status, "next.0"), "<text>", "walk"))
+		args := walkNext(status, "walk")
 		if len(args) < 5 || args[1] != "step" {
 			t.Fatalf("no actionable next: %s", dump(status))
 		}

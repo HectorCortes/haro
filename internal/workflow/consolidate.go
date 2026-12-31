@@ -13,7 +13,7 @@ import (
 )
 
 const invalidConsolidate = `consolidate: must be "ask", or have agents, instructions or both`
-const misplacedConsolidate = "consolidate: only a group with parallel: true can have it"
+const misplacedConsolidate = "consolidate: only a group or an included workflow with parallel: true can have it"
 
 // ConsolidationFolder holds the diffs given to the conflict solver.
 const ConsolidationFolder = "_consolidate"
@@ -98,36 +98,37 @@ func (c *Consolidation) validate(knownHarness func(string) bool) error {
 	return nil
 }
 
+func checkConsolidationArtifact(name string) error {
+	if slices.Contains(strings.Split(strings.ToLower(path.Clean(name)), "/"), ConsolidationFolder) {
+		return fmt.Errorf("%q uses the folder %q reserved for consolidation", name, ConsolidationFolder)
+	}
+	return nil
+}
+
 func (w *Workflow) addConsolidators(base *os.Root, dir string) error {
 	groups := 0
 	for _, group := range w.Steps {
-		if group.Parallel {
+		if group.Type == Group && group.Parallel {
 			groups++
 		}
 	}
 	if groups == 0 {
 		return nil
 	}
-	checkName := func(name string) error {
-		if slices.Contains(strings.Split(strings.ToLower(path.Clean(name)), "/"), ConsolidationFolder) {
-			return fmt.Errorf("%q uses the folder %q reserved for consolidation", name, ConsolidationFolder)
-		}
-		return nil
-	}
 	for _, name := range w.Inputs {
-		if err := checkName(name); err != nil {
+		if err := checkConsolidationArtifact(name); err != nil {
 			return fmt.Errorf("inputs: %w", err)
 		}
 	}
 	for _, step := range w.All() {
 		for _, name := range step.Produces {
-			if err := checkName(name); err != nil {
+			if err := checkConsolidationArtifact(name); err != nil {
 				return fmt.Errorf("steps.%s.produces: %w", step.ID, err)
 			}
 		}
 	}
 	for _, group := range w.Steps {
-		if !group.Parallel {
+		if group.Type != Group || !group.Parallel {
 			continue
 		}
 		name := "consolidate"
@@ -142,48 +143,113 @@ func (w *Workflow) addConsolidators(base *os.Root, dir string) error {
 	}
 	for i := range w.Steps {
 		group := &w.Steps[i]
-		if !group.Parallel {
+		if group.Type != Group || !group.Parallel {
 			continue
 		}
 		k := Step{ID: "consolidate", Type: Agent, Consolidator: true}
 		if groups > 1 {
 			k.ID += "_" + group.ID
 		}
-		last := -1
-		graph := &Workflow{Steps: group.Steps}
-		beforeWriter := map[string]bool{}
-		for j, writer := range group.Steps {
-			if writer.Type == Agent && !writer.ReadOnly {
-				last = j
-				k.DependsOn = append(k.DependsOn, writer.ID)
-				for before := range graph.Ancestors(writer.ID) {
-					beforeWriter[before] = true
-				}
-			}
+		if err := prepareConsolidator(base, dir, group.ID, group.Consolidate, &k); err != nil {
+			return err
 		}
-		if config := group.Consolidate; config != nil {
-			k.Agents, k.Instructions = config.Agents, config.Instructions
-			if k.Instructions != "" {
-				body, err := readText(base, dir+k.Instructions)
-				if err != nil {
-					return fmt.Errorf("steps.%s.consolidate.instructions: %w", group.ID, err)
-				}
-				if strings.TrimSpace(body) == "" {
-					return fmt.Errorf("steps.%s.consolidate.instructions: %s is empty", group.ID, k.Instructions)
-				}
-				k.InstructionsText = body
-			}
-		}
-		if last < 0 {
-			continue
-		}
-		for j := range group.Steps {
-			step := &group.Steps[j]
-			if !slices.Contains(k.DependsOn, step.ID) && !beforeWriter[step.ID] && (j > last || graph.Ancestors(step.ID)[group.Steps[last].ID]) {
-				step.DependsOn = append(step.DependsOn, k.ID)
-			}
-		}
-		group.Steps = slices.Insert(group.Steps, last+1, k)
+		group.Steps = insertConsolidator(group.Steps, k, partWriter, false)
 	}
 	return nil
+}
+
+func partWriter(step Step) bool {
+	return step.Type == Agent && !step.ReadOnly && !step.Consolidator
+}
+
+func prepareConsolidator(base *os.Root, dir, node string, config *Consolidation, step *Step) error {
+	if config == nil {
+		return nil
+	}
+	step.Agents, step.Instructions = config.Agents, config.Instructions
+	if step.Instructions == "" {
+		return nil
+	}
+	body, err := readText(base, dir+step.Instructions)
+	if err != nil {
+		return fmt.Errorf("steps.%s.consolidate.instructions: %w", node, err)
+	}
+	if strings.TrimSpace(body) == "" {
+		return fmt.Errorf("steps.%s.consolidate.instructions: %s is empty", node, step.Instructions)
+	}
+	step.InstructionsText = body
+	return nil
+}
+
+func insertConsolidator(steps []Step, k Step, writer func(Step) bool, include bool) []Step {
+	edges := make(map[string][]string, len(steps))
+	last := -1
+	for i, step := range steps {
+		edges[step.ID] = step.DependsOn
+		if include {
+			edges[step.ID] = slices.Concat(step.DependsOn, step.After)
+		}
+		if writer(step) {
+			last = i
+			k.DependsOn = append(k.DependsOn, step.ID)
+		}
+	}
+	if last < 0 {
+		return steps
+	}
+	ancestors := transitiveOrder(edges)
+	for i := range steps {
+		step := &steps[i]
+		if writer(*step) || slices.ContainsFunc(k.DependsOn, func(id string) bool { return ancestors[id][step.ID] }) {
+			continue
+		}
+		if i > last || ancestors[step.ID][steps[last].ID] {
+			step.DependsOn = append(slices.Clone(step.DependsOn), k.ID)
+		}
+	}
+	return slices.Insert(steps, last+1, k)
+}
+
+func (w *Workflow) includedConsolidators(base *os.Root, dir string, node Step, leaves []Step) ([]Step, error) {
+	create := func(name, unit string, steps []Step, writer func(Step) bool) ([]Step, error) {
+		if !slices.ContainsFunc(steps, writer) {
+			return steps, nil
+		}
+		if err := checkIncludedName(name); err != nil {
+			return nil, err
+		}
+		for _, leaf := range leaves {
+			if leaf.ID == name || slices.ContainsFunc(leaf.Steps, func(step Step) bool { return step.ID == name && !step.Consolidator }) {
+				return nil, fmt.Errorf("steps.%s.id: %q is the name of the step that solves the conflicts of %s; use another name", name, name, unit)
+			}
+		}
+		k := Step{ID: name, Type: Agent, Parallel: true, Consolidator: true, Parts: []string{node.ID}, From: w.Name, Consolidate: node.Consolidate}
+		if err := prepareConsolidator(base, dir, node.ID, node.Consolidate, &k); err != nil {
+			return nil, err
+		}
+		return insertConsolidator(steps, k, writer, true), nil
+	}
+	for i := range leaves {
+		leaf := &leaves[i]
+		if leaf.Type == Group && !leaf.Parallel {
+			leaf.Steps = slices.Clone(leaf.Steps)
+			name := leaf.ArtifactDir()
+			if name != "" {
+				name = strings.ReplaceAll(name, "/", ".") + "."
+			}
+			id := strings.TrimPrefix(leaf.ID, name)
+			members, err := create(name+"consolidate_"+id, leaf.ID, leaf.Steps, partWriter)
+			if err != nil {
+				return nil, err
+			}
+			leaf.Steps, leaf.InOrder = members, true
+		}
+		for j := range leaf.Steps {
+			leaf.Steps[j].Parts = leaf.Parts
+		}
+		leaf.Parallel = true
+	}
+	return create(node.ID+".consolidate", node.ID, leaves, func(step Step) bool {
+		return partWriter(step) && len(step.Parts) == 1
+	})
 }

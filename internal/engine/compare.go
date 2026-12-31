@@ -117,6 +117,8 @@ func (e *Engine) Compare(ctx context.Context, originalID, stepID string, agentTe
 		return nil, fail("invalid_argument", "step %s is a command step; compare needs an agent step", stepID)
 	case def.Item != nil || def.Group != "":
 		return nil, fail("invalid_argument", "step %s is repeated for a list and cannot be compared", stepID)
+	case def.Consolidator:
+		return nil, fail("invalid_argument", "step %s solves conflicts and cannot be compared", stepID)
 	}
 	for _, f := range def.Folders {
 		if f.Mode == agent.Write {
@@ -307,13 +309,17 @@ type compareEvent struct {
 }
 
 func compareStart(base, step string, events []store.Event) (string, map[string]int, map[string]string) {
+	return attemptStart(base, step, 0, events)
+}
+
+func attemptStart(base, step string, attempt int, events []store.Event) (string, map[string]int, map[string]string) {
 	start := base
 	completed := map[string]int{}
 	skipped := map[string]string{}
 	for _, ev := range events {
 		var d compareEvent
 		_ = json.Unmarshal(ev.Detail, &d)
-		if ev.Type == "attempt_started" && ev.Step == step {
+		if ev.Type == "attempt_started" && ev.Step == step && (attempt == 0 || d.Attempt == attempt) {
 			if d.Commit != "" {
 				// Where the copy of a read-only step started; steps of earlier
 				// versions and writing steps do not say it.
@@ -401,7 +407,14 @@ func compareChecks(flow *workflow.Workflow, step string) (checks, notChecked []s
 		if !flow.Ancestors(c.ID)[step] {
 			continue
 		}
-		if len(c.DependsOn) == 1 && c.DependsOn[0] == step && len(c.Requires) == 0 && len(c.Uses) == 0 {
+		deps := c.DependsOn
+		if len(c.Parts) > 0 {
+			deps = slices.DeleteFunc(slices.Clone(deps), func(id string) bool {
+				k := flow.Step(id)
+				return k != nil && k.Consolidator && unitOf(k) == unitOf(c)
+			})
+		}
+		if len(deps) == 1 && deps[0] == step && len(c.Requires) == 0 && len(c.Uses) == 0 {
 			checks = append(checks, c.ID)
 		} else {
 			notChecked = append(notChecked, c.ID)

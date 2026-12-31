@@ -39,14 +39,8 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if err != nil {
 		return nil, err
 	}
-	if s.exec.Cancelled {
-		return nil, s.cancelledError()
-	}
-	if st.Status != awaitingClose {
-		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
-	}
-	if k := s.consolidator(def); activeConsolidation(k) {
-		return nil, fail("step_open", "%s must be closed or reopened first", k.ID)
+	if err := s.transitionBlocker(ctx, st, def, closeStep, nil); err != nil {
+		return nil, err
 	}
 	if writer := s.conflictWriter(def); writer != nil {
 		return s.closeConsolidation(ctx, st, writer, message, acceptChanges)
@@ -62,10 +56,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
 		}
 		if isPart(def) {
-			if err := s.partCloseBlocker(def); err != nil {
-				return nil, err
-			}
-			if err := checkPartIndex(ctx, repo, def.Group, s.uncommitted()); err != nil {
+			if err := checkPartIndex(ctx, repo, s.partGitlinkScope(def), s.uncommitted()); err != nil {
 				return nil, err
 			}
 			conflict, err = s.checkPartResolution(ctx, st, acceptChanges)
@@ -387,6 +378,9 @@ func (s *session) listUndeclaredArtifacts(dir string) ([]string, error) {
 		}
 		if d.IsDir() {
 			for _, step := range s.flow.Steps {
+				if step.Consolidator && len(step.Parts) > 0 && filepath.Join(dir, filepath.FromSlash(consolidationDir(unitOf(&step).name))) == p {
+					return filepath.SkipDir
+				}
 				if step.Type == workflow.Group && filepath.Join(dir, filepath.FromSlash(consolidationDir(step.ID))) == p && slices.ContainsFunc(step.Steps, func(member workflow.Step) bool { return member.Consolidator }) {
 					return filepath.SkipDir
 				}
@@ -769,7 +763,7 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 	warnings := s.cleanScratch(ctx)
 	warnings = append(warnings, s.cleanCopies(ctx)...)
 	finished := s.status() == completed
-	if finished && parallelGroup(s.flow) != "" {
+	if finished && parallelWritingScope(s.flow).active() {
 		if err := s.cleanExecutionPartObjects(ctx); err != nil {
 			warnings = append(warnings, "could not clean the execution's snapshot refs: "+err.Error())
 		}

@@ -22,31 +22,63 @@ func isPart(def *workflow.Step) bool {
 	return def.Parallel && def.Type == workflow.Agent && !discardsChanges(def)
 }
 
-func parallelGroup(flow *workflow.Workflow) string {
+type partUnit struct{ name, item string }
+
+func unitOf(def *workflow.Step) partUnit {
+	if def.Item != nil {
+		return partUnit{def.Group, def.Item.ID}
+	}
+	if len(def.Parts) > 0 {
+		return partUnit{name: def.Parts[len(def.Parts)-1]}
+	}
+	return partUnit{}
+}
+
+func (unit partUnit) contains(def *workflow.Step) bool {
+	return unitOf(def) == unit || unit.item == "" && slices.Contains(def.Parts, unit.name)
+}
+
+type parallelScope struct {
+	group string
+	nodes []string
+}
+
+func (scope parallelScope) active() bool { return scope.group != "" || len(scope.nodes) > 0 }
+
+func parallelWritingScope(flow *workflow.Workflow) parallelScope {
+	var scope parallelScope
 	for _, def := range flow.Steps {
-		if def.Type == workflow.Group && def.Parallel {
-			return def.ID
+		for _, node := range def.Parts {
+			if !slices.Contains(scope.nodes, node) {
+				scope.nodes = append(scope.nodes, node)
+			}
+		}
+		if scope.group == "" && def.Type == workflow.Group && def.Parallel {
+			scope.group = def.ID
 		}
 	}
-	return ""
+	return scope
 }
 
-func parallelSubmodules(group string) *Error {
-	return fail("invalid_state", "this project has git submodules, and items cannot be written at the same time with them yet: remove \"parallel: true\" from %s", group)
+func parallelSubmodules(scope parallelScope) *Error {
+	if len(scope.nodes) > 0 {
+		return fail("invalid_state", "this project has git submodules, and included workflows cannot be written at the same time with them yet: remove \"parallel: true\" from %s", strings.Join(scope.nodes, ", "))
+	}
+	return fail("invalid_state", "this project has git submodules, and items cannot be written at the same time with them yet: remove \"parallel: true\" from %s", scope.group)
 }
 
-func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree, group string, exclude ...string) error {
+func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree string, scope parallelScope, exclude ...string) error {
 	paths, err := repo.Gitlinks(ctx, tree)
 	if err != nil {
 		return err
 	}
 	if slices.ContainsFunc(paths, func(name string) bool { return !partPathExcluded(name, exclude) }) {
-		return parallelSubmodules(group)
+		return parallelSubmodules(scope)
 	}
 	return nil
 }
 
-func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string, exclude []string) error {
+func checkPartIndex(ctx context.Context, repo gitrepo.Repo, scope parallelScope, exclude []string) error {
 	links, err := repo.Gitlinks(ctx, "")
 	if err != nil {
 		return err
@@ -60,7 +92,7 @@ func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string, exclud
 		return partNestedError(repo, nested)
 	}
 	if len(links) > 0 {
-		return parallelSubmodules(group)
+		return parallelSubmodules(scope)
 	}
 	return nil
 }
@@ -90,7 +122,7 @@ func usesParallelSlot(def *workflow.Step) bool {
 func (s *session) itemLeftOut(group, item string) bool {
 	return slices.ContainsFunc(s.steps, func(st store.Step) bool {
 		def := s.flow.Step(st.ID)
-		return def.Group == group && def.Item.ID == item && st.Status == skipped && isPart(def) && !def.Consolidator
+		return unitOf(def) == (partUnit{group, item}) && st.Status == skipped && isPart(def) && !def.Consolidator
 	})
 }
 
@@ -102,13 +134,22 @@ func (s *session) runningExclusive() []string {
 
 func (s *session) partCloseBlocker(def *workflow.Step) error {
 	var earlier []string
-	for _, id := range s.flow.Step(def.Group).Repeated {
-		st, other, err := s.step(id)
-		if err != nil || other.Item.ID == def.Item.ID {
-			break
-		}
-		if !done(st.Status) {
+	for _, id := range def.ClosesAfter {
+		st, _, err := s.step(id)
+		if err != nil || !done(s.stateOf(*st)) {
 			earlier = append(earlier, id)
+		}
+	}
+	unit := unitOf(def)
+	if unit.item != "" && !def.InOrder {
+		for _, id := range s.flow.Step(unit.name).Repeated {
+			st, other, err := s.step(id)
+			if err != nil || unitOf(other) == unit {
+				break
+			}
+			if !done(st.Status) {
+				earlier = append(earlier, id)
+			}
 		}
 	}
 	if len(earlier) > 0 {
@@ -124,7 +165,8 @@ func (s *session) partCloseBlocker(def *workflow.Step) error {
 }
 
 func (s *session) itemWriter(def *workflow.Step) *store.Step {
-	if !def.Parallel || def.Item == nil || discardsChanges(def) {
+	unit := unitOf(def)
+	if !def.Parallel || unit.name == "" || discardsChanges(def) {
 		return nil
 	}
 	conflict := s.conflictWriter(def)
@@ -134,8 +176,10 @@ func (s *session) itemWriter(def *workflow.Step) *store.Step {
 			continue
 		}
 		other := s.flow.Step(st.ID)
-		if other.ID != def.ID && other.Group == def.Group && !discardsChanges(other) && other.Item.ID == def.Item.ID &&
-			(st.Status == running || st.Status == awaitingClose) {
+		if other.ID == def.ID || discardsChanges(other) || st.Status != running && st.Status != awaitingClose {
+			continue
+		}
+		if unitOf(other) == unit || len(def.Parts) > 0 && len(other.Parts) > 0 && !workflow.WritersMayOverlap(*def, *other) {
 			return st
 		}
 	}
@@ -168,9 +212,10 @@ func (s *session) partJoined(ctx context.Context, step string, attempt int, requ
 }
 
 func (s *session) itemHasJoinedCommit(ctx context.Context, def *workflow.Step) (bool, error) {
+	unit := unitOf(def)
 	for _, st := range s.steps {
 		other := s.flow.Step(st.ID)
-		if other.Group == def.Group && other.Item.ID == def.Item.ID && isPart(other) {
+		if unit.contains(other) && isPart(other) {
 			joined, err := s.partJoined(ctx, st.ID, 0, true)
 			if joined || err != nil {
 				return joined, err
@@ -178,6 +223,14 @@ func (s *session) itemHasJoinedCommit(ctx context.Context, def *workflow.Step) (
 		}
 	}
 	return false, nil
+}
+
+func (s *session) childHasClosedWriter(def *workflow.Step) bool {
+	unit := unitOf(def)
+	return len(def.Parts) > 0 && unit.item == "" && slices.ContainsFunc(s.steps, func(st store.Step) bool {
+		other := s.flow.Step(st.ID)
+		return st.ID != def.ID && st.Status == completed && !other.Consolidator && isPart(other) && unit.contains(other)
+	})
 }
 
 type retiredPart struct {
@@ -725,7 +778,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		return "", fail("history_rewritten", "the execution branch no longer contains %s", s.exec.HeadCommit)
 	}
 	repo := s.active()
-	group := s.flow.Step(st.ID).Group
+	group := s.partGitlinkScope(s.flow.Step(st.ID))
 	if err := checkPartGitlinks(ctx, repo, tip, group); err != nil {
 		return "", err
 	}
@@ -812,8 +865,10 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		if err := repo.ResetPart(ctx, "--mixed", join.Original); err != nil {
 			return "", err
 		}
-		policy := s.flow.Step(group).Consolidate
-		diff3 := (s.consolidator(s.flow.Step(st.ID)) != nil || s.flow.Step(st.ID).Consolidator) && (policy == nil || !policy.Ask)
+		def := s.flow.Step(st.ID)
+		k := s.consolidator(def)
+		diff3 := def.Consolidator && !s.asksBeforeConsolidation(def) ||
+			k != nil && !s.asksBeforeConsolidation(s.flow.Step(k.ID))
 		if saved == appliedBase {
 			if err := repo.CheckoutPartTip(ctx, tip); err != nil {
 				return "", fail("commit_failed", "%v", err)
@@ -871,11 +926,18 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 	return join.Joined, nil
 }
 
-func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJoin, message, group string) error {
+func (s *session) partGitlinkScope(def *workflow.Step) parallelScope {
+	if len(def.Parts) > 0 {
+		return parallelWritingScope(s.flow)
+	}
+	return parallelScope{group: def.Group}
+}
+
+func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJoin, message string, scope parallelScope) error {
 	exclude := s.uncommitted()
 	for attempt := 0; ; attempt++ {
 		output, commitErr := repo.CommitJoined(ctx, message, join.Tip, exclude, join.ConsolidatedBy != "")
-		if err := checkPartIndex(ctx, repo, group, exclude); err != nil {
+		if err := checkPartIndex(ctx, repo, scope, exclude); err != nil {
 			return err
 		}
 		left, err := repo.Changes(ctx, exclude)
@@ -890,7 +952,7 @@ func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJo
 			if err != nil {
 				return err
 			}
-			if err := checkPartGitlinks(ctx, repo, after, group, exclude...); err != nil {
+			if err := checkPartGitlinks(ctx, repo, after, scope, exclude...); err != nil {
 				return err
 			}
 			changes, err := repo.PartPatch(ctx, join.BeforeHook, after, exclude)

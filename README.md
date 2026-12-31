@@ -131,7 +131,9 @@ Here `reviews` declares `spec.md` in `inputs` and `risk.md` in `outputs`. Every 
 
 Run a child step by its full name, such as `check.risk`. If you name the node `check` in a step command, Haro lists its steps and asks you to name one. Each inclusion has its own artifact folder, such as `.haro/artifacts/check/` or `.haro/artifacts/release/security/`. Haro tells agents where the files are and gives commands the absolute folder in `HARO_ARTIFACTS`, which points into the copy for a read-only step. Commands in the main workflow receive the absolute `.haro/artifacts/` folder. A command can override this value in `env`. The child can still run on its own if it has no mandatory inputs.
 
-Read-only children can run side by side within `max_parallel`. A child that changes code runs as a unit relative to other children, groups and ordinary steps that change code. Haro follows `depends_on` first and uses file order among the nodes it can place. `haro workflows describe` shows the resulting `after` order and joins the orchestrator instructions of included workflows. Reopening follows `depends_on`, and a later step awaiting close can be closed or repeated before the reopened work runs.
+Read-only children can run side by side within `max_parallel`. A child that changes code ordinarily runs as a unit relative to other children, groups and ordinary steps that change code. Haro follows `depends_on` first and uses file order among the nodes it can place. `haro workflows describe` shows the resulting order and joins the orchestrator instructions of included workflows. Reopening follows `depends_on`, and a later step awaiting close can be closed or repeated before the reopened work runs.
+
+Set `parallel: true` on each of two or more included workflows whose steps can overlap. Each writing agent works in a detached worktree. Haro joins its changes only after the earlier included workflows finish. A read-only step without unfinished dependencies can start on the current branch tip. Commands that change code wait for their child's turn. Within each child, a step that depends on a writer starts after that writer joins. Lists and nested includes keep their own ordering rules.
 
 A child can contain a group. Its `for_each` list can come from a step in the child or through an input mapped with `with`, including across several levels. If the group is `task`, its step `implement` for item `t1` runs as `check.implement@t1` and writes `note.md` to `.haro/artifacts/check/task/t1/note.md`.
 
@@ -203,7 +205,7 @@ Each run takes the start commit when the step starts: the tip of the branch, so 
 
 The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it.
 
-Several read-only steps can run at the same time. Start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. The `max_parallel` limit defaults to 2. A start over the limit answers `too_many_running`. Writing steps outside parallel groups run alone. Reopening a step that a running step depends on answers `steps_running`. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
+Several read-only steps can run at the same time. Start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. The `max_parallel` limit defaults to 2. A start over the limit answers `too_many_running`. Writing steps outside parallel groups and parallel included workflows run alone. Reopening a step that a running step depends on answers `steps_running`. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
 
 When `haro steps next` offers at least two read-only starts, its `note` says to start them together and gives the wait command. When a read-only step closes and discards changes, its `warning` names the files and gives the patch path. For detached commands, `haro step wait` gives the warnings of every named command that has ended. `haro report` repeats the warning of each step. The step still completes. Apply and commit the patch on the execution branch if the changes belong there. To let the step commit future changes, remove `read_only` and start a new execution. Ignore the warning for incidental files left by tests or builds.
 
@@ -213,9 +215,11 @@ When `haro steps next` offers at least two read-only starts, its `note` says to 
 
 A repeated group can set `parallel: true` alongside `for_each`. Writing agents then work in separate detached worktrees and can start before their item's turn. An item can declare `"after": ["t1"]` to wait for the listed earlier items. Only one writing step for an item runs at a time. Closures join the work in list order, and commands wait for their turn so they check the code already joined. `status` and `report` show a part's worktree, uncommitted files, and any join conflicts.
 
-Git submodules require serial groups, so remove `parallel: true` if the starting commit contains a submodule or the work adds or updates one.
+Git submodules require serial writing, so remove `parallel: true` if the starting commit contains a submodule or the work adds or updates one.
 
 When closing reports `join_conflict`, Git leaves the conflict in the writer's folder and Haro saves its original work as `changes.patch`. Run `consolidate@<item>` in turn with `--detach`. It works in that folder, sees the conflicting parts' results, feedback and diffs, and uses the writer's agents by default. A group can set `consolidate: {agents: [...], instructions: steps/consolidate.md}` and supply either field on its own. `consolidate: ask` starts with zero attempts. The generated step is skipped when Git joins the work without conflict.
+
+A parallel included workflow named `build` uses `build.consolidate` for its own writers. Its items and parallel nested includes have their own consolidation steps. Set `consolidate` on the include to configure the steps generated for that include. The instruction path is relative to the workflow containing the include. The default budget is two attempts per consolidation step, shared across the writers it serves. Once a child has joined a commit, an optional writer without an open conflict can still be skipped individually.
 
 Review `consolidation.other_files` for changes outside both parts and `consolidation.one_side` for conflicting files that match just one side. Completing the consolidator checks for remaining marks and closes both steps with one writer commit. The branch advances when that solution is accepted. If a later check fails, reopen the consolidator with `--cascade` and the check's output as feedback. It repairs the joined work in its own folder.
 
@@ -252,7 +256,7 @@ explore (agent) ---+                    +--> check (workflow) --> summary (comma
 audit (command) ---+      (agent)       +--> docs (agent)
 ```
 
-The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output. Its read-only steps `risk` and `tests` can overlap as `check.risk` and `check.tests`. The other pair is `explore` and `audit`. The `docs` step runs alone because it changes code. The `parallel` setting applies to repeated groups. Haro uses `read_only` when declared for a step and discards changes made in its copy.
+The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output. Its read-only steps `risk` and `tests` can overlap as `check.risk` and `check.tests`. The other pair is `explore` and `audit`. The `docs` step runs alone because it changes code. The `parallel` setting applies to repeated groups and included workflows. Haro uses `read_only` when declared for a step and discards changes made in its copy.
 
 ### How many run at once
 
@@ -260,7 +264,7 @@ The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output
 max_parallel: 2
 ```
 
-This is how many read-only steps and writing agents of parallel groups one execution can run at the same time, including preparation. Commands inside parallel groups are exempt. It is a whole number from 1, and 2 by default. An agent CLI takes from 0.6 to 1.2 GB, so two take from 1.2 to 2.4 GB. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing. `haro steps next` offers the others when a place is free. Each execution has its own limit.
+This is how many read-only steps and writing agents of parallel groups or parallel included workflows one execution can run at the same time, including preparation. Commands inside those groups and workflows are exempt. It is a whole number from 1, and 2 by default. An agent CLI takes from 0.6 to 1.2 GB, so two take from 1.2 to 2.4 GB. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing. `haro steps next` offers the others when a place is free. Each execution has its own limit.
 
 ### Cost, tokens and time
 
