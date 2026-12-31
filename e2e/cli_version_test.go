@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestAttemptCLIVersion(t *testing.T) {
 	for i, version := range []string{"2.1.358", "2.1.400", "", ""} {
 		want(t, "attempt version", get(history[i], "cli_version"), version)
 	}
-	pid, err := strconv.Atoi(p.read(p.fake + "/version-pid"))
+	pid, err := strconv.Atoi(strings.TrimSpace(p.read(p.fake + "/version-pid")))
 	if err != nil || pid <= 0 {
 		t.Fatalf("missing version probe PID: %v", err)
 	}

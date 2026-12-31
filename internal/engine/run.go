@@ -873,10 +873,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			env = append(env, ceiling(in))
 		}
 		binary, workDir, tag := s.binary(c.Harness), s.active().Dir, s.tag(def.ID, a.Number)
-		adapterEnv := adapter.Env(in)
-		finishVersion := probeVersion(ctx, binary, workDir, tag, append(slices.Clone(env), adapterEnv...))
+		in.Rules, err = s.inspect(ctx, c.Harness, in, env, tag)
+		// The environment and arguments can both depend on the inspected rules.
+		env = append(env, adapter.Env(in)...)
+		// Record the version even if preflight refused to start the agent.
+		finishVersion := probeVersion(ctx, binary, workDir, tag, slices.Clone(env))
 		defer func() { a.CLIVersion = finishVersion() }()
-		if in.Rules, err = s.inspect(ctx, c.Harness, in, env, s.tag(def.ID, a.Number)); err != nil {
+		if err != nil {
 			switch cause := context.Cause(ctx); {
 			case errors.Is(cause, errCancelled):
 				a.Status, a.Reason = cancelled, cancelled
@@ -889,8 +892,6 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			}
 			return nil
 		}
-		env = append(env, adapterEnv...)
-		// After inspect: the arguments can need what it answered.
 		cmd = exec.Command(binary, adapter.Args(in)...)
 		parser = adapter.NewParser()
 		follow := func() {}
@@ -978,7 +979,9 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 
 // probeVersion runs beside the agent and gives it at most one extra second.
 func probeVersion(ctx context.Context, binary, dir, tag string, env []string) func() string {
-	ctx, cancel := context.WithCancel(ctx)
+	// The agent's runner handles cancellation first. Stopping the probe earlier
+	// could kill the tagged agent before it finishes reporting usage.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan string, 1)
 	go func() {
 		out := newCapture()
