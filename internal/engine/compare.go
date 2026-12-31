@@ -345,9 +345,10 @@ func (s *session) compareStartInputs(ctx context.Context, originalID string, def
 	inputs := []workflow.CompareInput{}
 	data := map[string][]byte{}
 	for _, name := range slices.Concat(def.Requires, def.Uses) {
+		source := s.flow.SourceArtifact(name)
 		producer := s.flow.Producer(name)
 		if producer == nil {
-			if slices.Contains(def.Uses, name) && slices.Contains(s.flow.Inputs, name) {
+			if slices.Contains(def.Uses, name) && (def.From != "" || slices.Contains(s.flow.Inputs, name)) {
 				inputs = append(inputs, workflow.CompareInput{Name: name})
 				continue
 			}
@@ -360,22 +361,22 @@ func (s *session) compareStartInputs(ctx context.Context, originalID string, def
 			}
 			var sum string
 			for _, rec := range records {
-				if rec.Name == name {
+				if rec.Name == source {
 					sum = rec.SHA256
 					break
 				}
 			}
 			if sum == "" {
-				return nil, nil, fail("missing_artifact", "%s had no record of %s before the first attempt of %s", producer.ID, name, def.ID)
+				return nil, nil, fail("missing_artifact", "%s had no record of %s before the first attempt of %s", producer.ID, source, def.ID)
 			}
-			file := filepath.Join(s.runDir(originalID, "artifacts", producer.ID, strconv.Itoa(attempt)), filepath.FromSlash(name))
+			file := filepath.Join(s.runDir(originalID, "artifacts", producer.ID, strconv.Itoa(attempt)), filepath.FromSlash(source))
 			content, err := os.ReadFile(file)
 			if err != nil {
-				return nil, nil, fail("missing_artifact", "the saved input %s cannot be read: %v", name, err)
+				return nil, nil, fail("missing_artifact", "the saved input %s cannot be read: %v", source, err)
 			}
 			got := sha256.Sum256(content)
 			if hex.EncodeToString(got[:]) != sum {
-				return nil, nil, fail("artifact_changed", "the saved input %s was modified", name)
+				return nil, nil, fail("artifact_changed", "the saved input %s was modified", source)
 			}
 			data[name] = content
 			inputs = append(inputs, workflow.CompareInput{Name: name, Producer: producer.ID})

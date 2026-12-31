@@ -152,7 +152,8 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	operating += "\n- Any other file or folder outside " + place + " needs the user's approval. Only if the step cannot be done without it, try to use it once with your file tools; when it is denied, stop and report needs_access. Haro asks the user, and you continue from there. Do not look for another way."
 	operating += "\n- If a command is denied, do not try variants of it: go on without it if you can. Only if the step cannot be done without it, stop and report needs_access. Haro asks the user about that exact command, and you continue from there. Write it as you really need it."
 	operating += commandsText(in, "\n- ")
-	if folder := def.ArtifactDir(); folder != "" {
+	folder := s.artifactFolder(def)
+	if folder != "" {
 		operating += "\n- The files that the instructions of this step name are in " + filepath.Join(dir, filepath.FromSlash(path.Join(artifactsDir, folder))) + "."
 	}
 	if len(def.Produces) > 0 {
@@ -251,7 +252,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 			text = fmt.Sprintf("(binary file of %d bytes, available at %s/%s)", len(in.data), artifactsDir, in.name)
 		}
 		name := in.name
-		if folder := def.ArtifactDir(); folder != "" {
+		if folder != "" {
 			name = strings.TrimPrefix(name, folder+"/")
 		}
 		asked("Artifact: "+name, text)

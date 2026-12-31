@@ -279,9 +279,9 @@ func load(base *os.Root, name, node string, stack []string, knownHarness func(st
 	}
 	dir := "workflows/" + name + "/"
 	defer func() {
-		var located *includeError
+		var located *IncludeError
 		if node != "" && err != nil && !errors.Is(err, ErrNotFound) && !errors.As(err, &located) {
-			err = &includeError{file: ".haro/" + dir + "workflow.yaml", node: node, err: err}
+			err = &IncludeError{File: ".haro/" + dir + "workflow.yaml", node: node, err: err}
 		}
 	}()
 	data, err := readText(base, dir+"workflow.yaml")

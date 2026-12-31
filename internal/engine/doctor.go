@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os/exec"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -225,7 +226,12 @@ func (e *Engine) doctorWorkflows() (doctorWorkflows, error) {
 	for _, name := range names {
 		w, err := e.Workflow(name)
 		if err != nil {
-			result.checks = append(result.checks, DoctorCheck{Check: "workflows", Name: name, Status: doctorError, Found: err.Error(), Do: "Fix the workflow in .haro/workflows/" + name + "."})
+			folder := ".haro/workflows/" + name
+			var included *workflow.IncludeError
+			if errors.As(err, &included) {
+				folder = path.Dir(included.File)
+			}
+			result.checks = append(result.checks, DoctorCheck{Check: "workflows", Name: name, Status: doctorError, Found: err.Error(), Do: "Fix the workflow in " + folder + "."})
 			continue
 		}
 		result.valid = append(result.valid, w)
@@ -293,7 +299,7 @@ func (e *Engine) doctorSteps(flows []*workflow.Workflow, clis map[string]*doctor
 	for _, flow := range flows {
 		var blocked, alternatives, unconfigured []string
 		for _, step := range flow.All() {
-			if step.Type != workflow.Agent {
+			if step.Type != workflow.Agent || step.From != "" {
 				continue
 			}
 			var names, missingConfig []string

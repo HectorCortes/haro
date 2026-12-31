@@ -54,14 +54,15 @@ func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup boo
 	return nil
 }
 
-type includeError struct {
-	file string
+// IncludeError identifies the workflow file that could not be loaded.
+type IncludeError struct {
+	File string
 	node string
 	err  error
 }
 
-func (e *includeError) Error() string {
-	return fmt.Sprintf("%s, included as %s: %v", e.file, e.node, e.err)
+func (e *IncludeError) Error() string {
+	return fmt.Sprintf("%s, included as %s: %v", e.File, e.node, e.err)
 }
 
 type inputNeed struct {
@@ -89,11 +90,6 @@ func loadChild(base *os.Root, node string, stack []string, step Step, knownHarne
 	}
 	if err != nil {
 		return nil, err
-	}
-	for _, s := range child.Steps {
-		if s.Type == Group {
-			return nil, fmt.Errorf("%s.workflow: %s has a group (%s), and groups are not supported in included workflows yet", at, child.Name, s.ID)
-		}
 	}
 	for _, input := range slices.Sorted(maps.Keys(step.With)) {
 		if !slices.Contains(child.Inputs, input) {
@@ -137,8 +133,13 @@ func (w *Workflow) expand(children map[string]*Workflow) error {
 		}
 		for _, leaf := range child.Steps {
 			leaf = prefixStep(s.ID, child.Name, leaf)
-			if len(leaf.ID) > maxIncludedName {
-				return fmt.Errorf("steps: %s is a name of %d characters; with included workflows the limit is %d", leaf.ID, len(leaf.ID), maxIncludedName)
+			if err := checkIncludedName(leaf.ID); err != nil {
+				return err
+			}
+			for _, inner := range leaf.Steps {
+				if err := checkIncludedName(inner.ID); err != nil {
+					return err
+				}
 			}
 			// Expand the node's dependencies alongside the ordinary steps below.
 			if len(leaf.DependsOn) == 0 {
@@ -170,6 +171,9 @@ func (w *Workflow) expand(children map[string]*Workflow) error {
 				}
 			}
 			leaf.DependsOn = deps
+			if leaf.ForEach != "" {
+				leaf.ForEach = w.SourceArtifact(leaf.ForEach)
+			}
 			steps = append(steps, leaf)
 		}
 	}
@@ -223,7 +227,21 @@ func prefixStep(node, child string, s Step) Step {
 	}
 	s.DependsOn, s.After = prefix(s.DependsOn, "."), prefix(s.After, ".")
 	s.Requires, s.Uses, s.Produces = prefix(s.Requires, "/"), prefix(s.Uses, "/"), prefix(s.Produces, "/")
+	if s.ForEach != "" {
+		s.ForEach = path.Join(node, s.ForEach)
+		s.Steps = slices.Clone(s.Steps)
+		for i, inner := range s.Steps {
+			s.Steps[i] = prefixStep(node, child, inner)
+		}
+	}
 	return s
+}
+
+func checkIncludedName(id string) error {
+	if len(id) > maxIncludedName {
+		return fmt.Errorf("steps: %s is a name of %d characters; with included workflows the limit is %d", id, len(id), maxIncludedName)
+	}
+	return nil
 }
 
 // ArtifactDir returns the folder of a step's artifacts relative to .haro/artifacts.
