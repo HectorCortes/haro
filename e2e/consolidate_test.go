@@ -613,7 +613,9 @@ func TestConsolidationAttemptBudget(t *testing.T) {
 			p.fails("invalid_state", "step", "allow", id, "consolidate@t2")
 			p.step("failed", id, "consolidate@t2")
 			p.fails("attempts_used", "step", "run", id, "consolidate@t2")
-			p.ok("step", "reopen", id, "implement@t2")
+			// The failed attempts left work: rewriting the writer lists it.
+			p.fails("cascade_required", "step", "reopen", id, "implement@t2")
+			p.ok("step", "reopen", id, "implement@t2", "--cascade")
 			want(t, "consolidation waits after reopening writer", p.status(id, "consolidate@t2"), "pending")
 		})
 	}
@@ -641,4 +643,282 @@ func TestConsolidationWaitsAndSkipsCleanJoin(t *testing.T) {
 	p.step("completed", id, "test@t1")
 	p.step("awaiting_close", id, "implement@t2")
 	lacks(t, "cleanly joined item is available to its dependents", p.prompt("implement@t2"), "The part t1 was left out.")
+}
+
+// twoWritersFlow repeats two writing steps for each item of its list.
+func twoWritersFlow() string {
+	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
+	return strings.Replace(flow, "      - {id: test,",
+		"      - {id: finish_part, type: agent, agents: [{harness: claude}], instructions: steps/implement.md, depends_on: [implement]}\n      - {id: test,", 1)
+}
+
+// twoWriterProject prepares a parallel project whose items have two writers,
+// with the given work for the writers of the second item.
+func twoWriterProject(t *testing.T, implementWork, finishWork string) (*proj, string, string) {
+	t.Helper()
+	p := newProject(t, twoWritersFlow())
+	p.list(items("t1", "t2"))
+	p.writer("t1", "echo first > app.txt")
+	p.agent("finish_part@t1", "echo first-done > first.txt")
+	p.writer("t2", implementWork)
+	p.agent("finish_part@t2", finishWork)
+	id, main, _ := p.start()
+	p.closed(id, "specify")
+	return p, id, main
+}
+
+// twoWriterItem closes both writers of an item and runs its check.
+func (p *proj) twoWriterItem(id, item string) {
+	p.t.Helper()
+	p.closed(id, "implement@"+item)
+	p.closed(id, "finish_part@"+item)
+	p.step("completed", id, "test@"+item)
+}
+
+// TestConsolidationTwoWritersDecideTogether checks that the consolidation step
+// is decided from the present closes of all its writers, whatever their order.
+func TestConsolidationTwoWritersDecideTogether(t *testing.T) {
+	const k = "consolidate@t2"
+	for _, place := range []string{"first", "second", "both", "none"} {
+		for _, solver := range []string{"agent", "hand"} {
+			if place == "none" && solver == "hand" {
+				continue // nothing to solve
+			}
+			t.Run(place+" solved by "+solver, func(t *testing.T) {
+				t.Parallel()
+				implementWork, finishWork := "echo own > own.txt", "echo second-note > app.txt"
+				if place == "first" || place == "both" {
+					implementWork = "echo second > app.txt"
+				}
+				if place == "first" {
+					finishWork = "echo note > second.txt"
+				}
+				p, id, main := twoWriterProject(t, implementWork, finishWork)
+				solve := func(conflict obj, writer string) {
+					if solver == "hand" {
+						p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "by hand\n")
+						p.ok("step", "complete", id, writer, "--accept-changes")
+					} else {
+						p.agent(k, `echo solution > app.txt`)
+						p.closed(id, k)
+					}
+				}
+				if place == "first" || place == "both" {
+					// The first writer runs before the earlier item joins.
+					p.step("awaiting_close", id, "implement@t2")
+					p.twoWriterItem(id, "t1")
+					solve(p.fails("join_conflict", "step", "complete", id, "implement@t2"), "implement@t2")
+				} else {
+					p.twoWriterItem(id, "t1")
+					p.closed(id, "implement@t2")
+				}
+				if place == "second" || place == "both" {
+					p.step("awaiting_close", id, "finish_part@t2")
+					p.outsideCommit(main, "app.txt", "outside edit")
+					solve(p.fails("join_conflict", "step", "complete", id, "finish_part@t2"), "finish_part@t2")
+				} else {
+					p.closed(id, "finish_part@t2")
+				}
+				status, reason := stepState(t, p, id, k)
+				switch {
+				case place == "none":
+					want(t, "clean join", status, "skipped")
+					want(t, "no conflict", reason, "joined without a conflict")
+				case solver == "agent":
+					want(t, "consolidation completed", status, "completed")
+				default:
+					want(t, "solved by hand", status, "skipped")
+					want(t, "manual join", reason, "solved by hand")
+				}
+				p.step("completed", id, "test@t2")
+				want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+			})
+		}
+	}
+}
+
+// Writing again one writer of an item must not undo the decision about the
+// other writers' work, and rewriting the part that the consolidation solved
+// resets it, listed like any other step that has work.
+func TestConsolidationTwoWritersWorkWrittenAgain(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, _ := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
+	p.step("awaiting_close", id, "implement@t2")
+	p.twoWriterItem(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt`)
+	p.closed(id, k)
+	p.closed(id, "finish_part@t2")
+	want(t, "first writer solved", p.status(id, k), "completed")
+
+	// The other writer's work, written again.
+	p.ok("step", "reopen", id, "finish_part@t2", "--feedback", "rewrite the note")
+	p.agent("finish_part@t2", "echo revised > second.txt")
+	p.closed(id, "finish_part@t2")
+	want(t, "decision survives another writer", p.status(id, k), "completed")
+
+	// The part that the consolidation solved, written again.
+	res := p.fails("cascade_required", "step", "reopen", id, "implement@t2", "--feedback", "rewrite the work")
+	contains(t, "consolidation listed", get(res, "error.details.affected"), k)
+	r := p.ok("step", "reopen", id, "implement@t2", "--cascade", "--feedback", "rewrite the work")
+	contains(t, "consolidation in reset", get(r, "reset"), k)
+	// The second writer depends on the first: the cascade reset it too.
+	p.writer("t2", "echo revised > app.txt")
+	p.agent("finish_part@t2", "echo revised-note > second.txt")
+	p.closed(id, "implement@t2")
+	p.closed(id, "finish_part@t2")
+	state, reason := stepState(t, p, id, k)
+	want(t, "solved part rewritten", state, "skipped")
+	want(t, "clean join", reason, "joined without a conflict")
+	p.step("completed", id, "test@t2")
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+// Rewriting the first writer also rewrites the second, which depends on it, so
+// a solution of the second one is discarded and listed.
+func TestConsolidationTwoWritersCascadeRewritesSolved(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := twoWriterProject(t, "echo own > own.txt", "echo second-note > app.txt")
+	p.twoWriterItem(id, "t1")
+	p.closed(id, "implement@t2")
+	p.step("awaiting_close", id, "finish_part@t2")
+	p.outsideCommit(main, "app.txt", "outside edit")
+	p.fails("join_conflict", "step", "complete", id, "finish_part@t2")
+	p.agent(k, `echo solution > app.txt`)
+	p.closed(id, k)
+	res := p.fails("cascade_required", "step", "reopen", id, "implement@t2", "--feedback", "rewrite the work")
+	contains(t, "consolidation listed", get(res, "error.details.affected"), k)
+	r := p.ok("step", "reopen", id, "implement@t2", "--cascade", "--feedback", "rewrite the work")
+	contains(t, "consolidation in reset", get(r, "reset"), k)
+	status, _ := stepState(t, p, id, k)
+	want(t, "consolidation reset", status, "pending")
+}
+
+// A list made again with the same work keeps the decision of an item with
+// several writers, and the item still reaches its check.
+func TestConsolidationTwoWritersListMadeAgain(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, _ := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
+	p.step("awaiting_close", id, "implement@t2")
+	p.twoWriterItem(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt`)
+	p.closed(id, k)
+	p.closed(id, "finish_part@t2")
+	want(t, "first writer solved", p.status(id, k), "completed")
+	p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "remake the list")
+	p.list(items("t1=", "t2="))
+	p.closed(id, "specify")
+	want(t, "writer restored", p.status(id, "implement@t2"), "completed")
+	want(t, "second writer restored", p.status(id, "finish_part@t2"), "completed")
+	want(t, "decision kept by relist", p.status(id, k), "completed")
+	p.step("completed", id, "test@t2")
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+// The reviewer's sequence: the consolidation solves the first writer, the
+// second joins cleanly, a failed check is repaired through the consolidation,
+// and its repair is about the writer that it solved.
+func TestConsolidationTwoWritersRepairAfterCleanJoin(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
+	p.step("awaiting_close", id, "implement@t2")
+	p.twoWriterItem(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt; touch broken`)
+	p.closed(id, k)
+	p.closed(id, "finish_part@t2")
+	want(t, "consolidation stays completed", p.status(id, k), "completed")
+	p.step("failed", id, "test@t2")
+	contains(t, "repair suggested", get(p.ok("status", id), "next"), k)
+	p.ok("step", "reopen", id, k, "--cascade", "--feedback", "remove the broken file")
+	want(t, "repair about the solved writer", get(getStep(p.ok("status", id), k), "consolidation.step"), "implement@t2")
+	p.agent(k, `test -f broken || exit 3; rm broken`)
+	p.step("awaiting_close", id, k)
+	p.ok("step", "complete", id, k)
+	p.step("completed", id, "test@t2")
+	if _, err := os.Stat(filepath.Join(main, "broken")); !os.IsNotExist(err) {
+		t.Fatalf("broken file after repair: %v", err)
+	}
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+// A repair request for work that is still present survives the other writer's
+// work being written again and joining cleanly.
+func TestConsolidationTwoWritersKeepRepairOnOtherClose(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
+	p.step("awaiting_close", id, "implement@t2")
+	p.twoWriterItem(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt; touch broken`)
+	p.closed(id, k)
+	p.closed(id, "finish_part@t2")
+	p.step("failed", id, "test@t2")
+	p.ok("step", "reopen", id, k, "--cascade", "--feedback", "remove the broken file")
+	// The other writer's work is written again while the repair waits.
+	p.ok("step", "reopen", id, "finish_part@t2", "--cascade", "--feedback", "rewrite the note")
+	p.agent("finish_part@t2", "echo revised > second.txt")
+	p.closed(id, "finish_part@t2")
+	status, reason := stepState(t, p, id, k)
+	want(t, "repair request kept", status, "pending")
+	want(t, "still reopened", reason, "reopened")
+	p.agent(k, `test -f broken || exit 3; rm broken`)
+	p.step("awaiting_close", id, k)
+	contains(t, "feedback kept", p.prompt(k), "remove the broken file")
+	p.ok("step", "complete", id, k)
+	p.step("completed", id, "test@t2")
+	if _, err := os.Stat(filepath.Join(main, "broken")); !os.IsNotExist(err) {
+		t.Fatalf("broken file after repair: %v", err)
+	}
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+// Reopening a writer lists a consolidation step that awaits close on a repair,
+// like any other step whose work the reopen discards.
+func TestConsolidationReopenWriterListsAwaitingRepair(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, _ := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt; touch broken`)
+	p.closed(id, k)
+	p.step("failed", id, "test@t2")
+	p.ok("step", "reopen", id, k, "--cascade", "--feedback", "remove the broken file")
+	p.agent(k, `rm broken`)
+	p.step("awaiting_close", id, k)
+	res := p.fails("cascade_required", "step", "reopen", id, "implement@t2", "--feedback", "rewrite it")
+	contains(t, "consolidation listed", get(res, "error.details.affected"), k)
+	r := p.ok("step", "reopen", id, "implement@t2", "--cascade", "--feedback", "rewrite it")
+	contains(t, "consolidation in reset", get(r, "reset"), k)
+	status, _ := stepState(t, p, id, k)
+	want(t, "repair reset", status, "pending")
+	p.writer("t2", "rm broken; echo revised > app.txt")
+	p.item(id, "t2")
+	state, reason := stepState(t, p, id, k)
+	want(t, "consolidation skipped", state, "skipped")
+	want(t, "clean join", reason, "joined without a conflict")
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+// Closing the writer over the draft of a failed attempt explains whose draft
+// it is, and accepting it unchanged keeps the agent as its author.
+func TestConsolidationAcceptsAFailedDraft(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, `echo solution > app.txt; RESULT='{"outcome":"fail","summary":"not sure about it","findings":[]}'`)
+	p.step("failed", id, k)
+	draft := p.fails("agent_draft", "step", "complete", id, "implement@t2")
+	contains(t, "draft explained", get(draft, "error.message"), "draft", "haro step run "+id+" "+k)
+	contains(t, "files of the draft", get(draft, "error.details.files"), "app.txt")
+	p.ok("step", "complete", id, "implement@t2", "--accept-changes")
+	want(t, "writer closed", p.status(id, "implement@t2"), "completed")
+	want(t, "consolidator completed", p.status(id, k), "completed")
+	want(t, "draft on the branch", p.read(filepath.Join(main, "app.txt")), "solution\n")
+	writer := getStep(p.ok("report", id), "implement@t2")
+	want(t, "the agent wrote it", get(writer, "joined"), "consolidated")
+	want(t, "joined by", get(writer, "joined_by"), k)
+	contains(t, "trailer", p.git("-C", main, "log", "-1", "--format=%B"), "Haro-Consolidated-By: "+k)
+	p.step("completed", id, "test@t2")
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
 }

@@ -650,27 +650,127 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 	return nil
 }
 
-// A real close supersedes the previous decision and any repair of that work.
-// Restoring unchanged work from a list preserves the decision and its feedback.
-func (s *session) consolidationAfterClose(st store.Step, writer string, result *StepResult) store.Step {
+// partSolver says who closed a part the last time, from the close that Haro
+// already recorded for it.
+type partSolver struct {
+	closed bool
+	byHand bool
+	by     string
+}
+
+// solversOfItem reports, for every writer of the item, how its present close
+// was solved. The close that is being recorded comes from result; the others
+// come from the close that Haro already recorded, so a second record cannot
+// disagree with it.
+func (s *session) solversOfItem(events []store.Event, def *workflow.Step, closed string, result *StepResult) (map[string]partSolver, error) {
+	latest := map[string]int{}
+	for i, event := range events {
+		if event.Type == "step_completed" && slices.Contains(def.DependsOn, event.Step) {
+			latest[event.Step] = i
+		}
+	}
+	solvers := make(map[string]partSolver, len(def.DependsOn))
+	for _, id := range def.DependsOn {
+		solver := partSolver{}
+		if id == closed && result != nil {
+			solver.closed, solver.by, solver.byHand = true, result.consolidatedBy, result.joinedByHand
+		} else if st, _, err := s.step(id); err != nil {
+			return nil, err
+		} else {
+			solver.closed = done(st.Status)
+			if st.Status == completed {
+				if i, ok := latest[id]; ok {
+					var detail struct {
+						Joined   string `json:"joined"`
+						JoinedBy string `json:"joined_by"`
+					}
+					if err := json.Unmarshal(events[i].Detail, &detail); err != nil {
+						return nil, err
+					}
+					solver.by, solver.byHand = detail.JoinedBy, detail.Joined == "by_hand"
+				}
+			}
+		}
+		solvers[id] = solver
+	}
+	return solvers, nil
+}
+
+func (s *session) itemWritersDone(def *workflow.Step) bool {
+	for _, id := range def.DependsOn {
+		st, _, err := s.step(id)
+		if err != nil || !done(st.Status) {
+			return false
+		}
+	}
+	return true
+}
+
+// repairRequested reports whether the last change of the consolidation step was
+// a repair request that no later close of it has finished.
+func repairRequested(events []store.Event, step string) bool {
+	for _, event := range slices.Backward(events) {
+		if event.Step != step {
+			continue
+		}
+		switch event.Type {
+		case "step_reopened":
+			var detail struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(event.Detail, &detail); err != nil {
+				return false
+			}
+			return detail.Reason == reopenedConsolidation
+		case "step_completed", "step_reset", "step_skipped":
+			return false
+		}
+	}
+	return false
+}
+
+// consolidationAfterClose decides the consolidation step again from the present
+// closes of all its writers, so the result does not depend on the order in
+// which they close: completed when it solved any of them, skipped when they
+// are all closed and it solved none, and pending otherwise. A repair request
+// for work that is still present survives the close of another writer; writing
+// again the part that it solved drops it, because that close replaces the one
+// it was asked to repair.
+func (s *session) consolidationAfterClose(ctx context.Context, st store.Step, writer string, result *StepResult) (store.Step, error) {
 	if result == nil || st.Status == running {
-		return st
+		return st, nil
+	}
+	def := s.flow.Step(st.ID)
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return st, err
+	}
+	solvers, err := s.solversOfItem(events, def, writer, result)
+	if err != nil {
+		return st, err
+	}
+	if repairRequested(events, st.ID) && solvers[writer].by != st.ID {
+		for _, id := range def.DependsOn {
+			if id != writer && solvers[id].by == st.ID {
+				return st, nil // the request belongs to work that is still present
+			}
+		}
+	}
+	solved, joined, all := false, false, true
+	for _, id := range def.DependsOn {
+		solved = solved || solvers[id].by == st.ID
+		joined = joined || solvers[id].byHand
+		all = all && solvers[id].closed
 	}
 	st.Status, st.Reason, st.Feedback, st.Commit = pending, "", "", ""
-	if result.consolidatedBy == st.ID {
+	switch {
+	case solved:
 		st.Status = completed
-	} else if s.otherWritersClosed(s.flow.Step(st.ID), writer) {
+	case all:
 		st.Status, st.Reason = skipped, cleanJoin
-		if result.joinedByHand {
+		if joined {
 			st.Reason = manualJoin
 		}
 	}
-	return st
-}
-
-func (s *session) otherWritersClosed(def *workflow.Step, writer string) bool {
-	return !slices.ContainsFunc(def.DependsOn, func(id string) bool {
-		st, _, err := s.step(id)
-		return id != writer && (err != nil || !done(st.Status))
-	})
+	return st, nil
 }

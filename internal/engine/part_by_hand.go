@@ -278,6 +278,12 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 	if err != nil {
 		return nil, err
 	}
+	// A folder that the agent left as it stands holds a draft, not the user's
+	// edits: the last attempt recorded it in Seen, and nothing was accepted
+	// over it since.
+	draft := func() bool {
+		return record.Seen != "" && !record.Edited && snapshot == record.Seen
+	}
 	if !accept {
 		if snapshot != record.Marked {
 			files, err := repo.PartChangedPaths(ctx, record.Marked, snapshot)
@@ -285,6 +291,10 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 				return nil, err
 			}
 			if len(files) > 0 {
+				if k := s.consolidator(s.flow.Step(st.ID)); k != nil && draft() {
+					return nil, fail("agent_draft", "the folder of %s holds the draft that the last attempt of %s left, not the user's edits: %s. Let the agent try again with 'haro step run %s %s', or solve the conflict by hand, edit the files there and close the step with --accept-changes.",
+						st.ID, k.ID, brief(files), s.exec.ID, k.ID).with("files", files).with("worktree", repo.Dir)
+				}
 				return nil, fail("changed_by_hand", "files in the folder of %s changed after the conflict, while no agent was running: %s. If the user solved the conflict there, repeat with --accept-changes. It is only for the user's own edits.",
 					st.ID, brief(files)).with("files", files).with("worktree", repo.Dir)
 			}
@@ -312,7 +322,16 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 		_, err := s.recoverPart(ctx, st.ID)
 		return nil, err
 	}
-	record.Edited = true
+	if k := s.consolidator(s.flow.Step(st.ID)); k != nil && draft() {
+		// The user accepted the agent's draft as it stands: the agent stays
+		// the author of the solution, not the user alone.
+		record.ConsolidatedBy = k.ID
+		if record.Changes, err = compareConsolidation(ctx, repo, record, snapshot); err != nil {
+			return nil, err
+		}
+	} else {
+		record.Edited = true
+	}
 	return record, checkPartMarks(ctx, repo, record, nil)
 }
 

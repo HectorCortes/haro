@@ -254,7 +254,8 @@ func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, chang
 				}
 				note(&changes.Changed, it.ID)
 			case def.Consolidator:
-				st = s.consolidationAfterClose(st, "", nil)
+				// A list made again with the same work keeps the decision and its
+				// repair request as they were; the changed-item case above resets.
 			case st.Status == pending && st.Reason == wasClosed:
 				st.Status, st.Reason = completed, ""
 				note(&changes.Kept, it.ID)

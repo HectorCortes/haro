@@ -193,7 +193,11 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 	k := s.consolidator(s.flow.Step(st.ID))
 	var closedK store.Step
 	if k != nil {
-		closedK = s.consolidationAfterClose(*k, st.ID, res)
+		decided, err := s.consolidationAfterClose(ctx, *k, st.ID, res)
+		if err != nil {
+			return err
+		}
+		closedK = decided
 	}
 	err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
@@ -205,11 +209,13 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		tx.SaveStep(id, &closed)
 		if k != nil {
 			tx.SaveStep(id, &closedK)
-			switch closedK.Status {
-			case completed:
-				tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
-			case skipped:
-				tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
+			if closedK.Status != k.Status { // only the close that decides it
+				switch closedK.Status {
+				case completed:
+					tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
+				case skipped:
+					tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
+				}
 			}
 		}
 		tx.SaveExecution(&execution)
