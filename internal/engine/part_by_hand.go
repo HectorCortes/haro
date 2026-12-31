@@ -24,10 +24,19 @@ type partConflictRecord struct {
 	Seen                        string                `json:",omitempty"`
 	Edited                      bool                  `json:",omitempty"`
 	SavedArtifacts              bool                  `json:",omitempty"`
+	Earlier                     *partResolution       `json:",omitempty"`
 	Retry                       bool                  `json:"-"`
 	CheckedSnapshot             string                `json:"-"`
 	ConsolidatedBy              string                `json:"-"`
 	Changes                     *consolidationChanges `json:"-"`
+}
+
+// partResolution describes Original when it is an earlier solution that
+// conflicted again. Fresh edits to the new marked folder have their own author.
+type partResolution struct {
+	ConsolidatedBy string                `json:",omitempty"`
+	Edited         bool                  `json:",omitempty"`
+	Changes        *consolidationChanges `json:",omitempty"`
 }
 
 func (r *partConflictRecord) agentPatch(evidence string) string {
@@ -160,7 +169,7 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	}
 	if count != join.ConflictEvents {
 		join.ConflictEvents = count
-		if err := s.writeJoin(st.ID, join); err != nil {
+		if err := s.writeJoin(ctx, repo, st.ID, join); err != nil {
 			return err
 		}
 	}
@@ -185,6 +194,9 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	record := partConflictRecord{Files: files, Unmarked: unmarked, Marks: marks,
 		Base: base, Original: original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand,
 		SavedArtifacts: join.ConsolidatedBy != ""}
+	if join.ConsolidatedBy != "" || join.Edited {
+		record.Earlier = &partResolution{ConsolidatedBy: join.ConsolidatedBy, Edited: join.Edited, Changes: join.ConsolidationChanges}
+	}
 	if join.RetryOriginal != "" {
 		previous, err := s.readPartConflict(st.ID)
 		if err != nil {
@@ -198,7 +210,7 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	} else if err := s.saveConflictPatch(ctx, st.ID, repo, &record, join.ConsolidatedBy != ""); err != nil {
 		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
 	}
-	if err := s.writePartConflict(st.ID, &record); err != nil {
+	if err := s.writePartConflict(ctx, repo, st.ID, &record); err != nil {
 		return err
 	}
 	if err := s.saveConflictState(ctx, st, &record, &join.ConflictEvents); err != nil {
@@ -210,7 +222,13 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	return s.conflictAnswer(ctx, st, repo.Dir, &record)
 }
 
-func (s *session) writePartConflict(step string, record *partConflictRecord) error {
+func (s *session) writePartConflict(ctx context.Context, repo gitrepo.Repo, step string, record *partConflictRecord) error {
+	if err := repo.KeepPartObjects(ctx, map[string]string{
+		"base": record.Base, "original": record.Original, "tip": record.Tip,
+		"marked": record.Marked, "seen": record.Seen,
+	}); err != nil {
+		return err
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -265,8 +283,10 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 			if err != nil {
 				return nil, err
 			}
-			return nil, fail("changed_by_hand", "files in the folder of %s changed after the conflict, while no agent was running: %s. If the user solved the conflict there, repeat with --accept-changes. It is only for the user's own edits.",
-				st.ID, brief(files)).with("files", files).with("worktree", repo.Dir)
+			if len(files) > 0 {
+				return nil, fail("changed_by_hand", "files in the folder of %s changed after the conflict, while no agent was running: %s. If the user solved the conflict there, repeat with --accept-changes. It is only for the user's own edits.",
+					st.ID, brief(files)).with("files", files).with("worktree", repo.Dir)
+			}
 		}
 		generated := s.consolidator(s.flow.Step(st.ID)) != nil
 		if record.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) || record.ByHand && !generated {
@@ -278,16 +298,20 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 		if generated {
 			record.Retry = true
 			record.CheckedSnapshot = snapshot
+			if earlier := record.Earlier; earlier != nil {
+				record.ConsolidatedBy, record.Edited, record.Changes = earlier.ConsolidatedBy, earlier.Edited, earlier.Changes
+			}
 			return record, nil
 		}
 		// Journal this restoration too. An empty Tip distinguishes it from the
 		// completed conflict transition and lets recovery finish the reset.
-		if err := s.writeJoin(st.ID, partJoin{Base: record.Base, Original: record.Original, Attempt: st.Attempt}); err != nil {
+		if err := s.writeJoin(ctx, repo, st.ID, partJoin{Base: record.Base, Original: record.Original, Attempt: st.Attempt}); err != nil {
 			return nil, err
 		}
 		_, err := s.recoverPart(ctx, st.ID)
 		return nil, err
 	}
+	record.Edited = true
 	return record, checkPartMarks(ctx, repo, record, nil)
 }
 

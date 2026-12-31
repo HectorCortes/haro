@@ -371,7 +371,14 @@ func (s *session) readJoin(step string) (partJoin, error) {
 	return join, err
 }
 
-func (s *session) writeJoin(step string, join partJoin) error {
+func (s *session) writeJoin(ctx context.Context, repo gitrepo.Repo, step string, join partJoin) error {
+	if err := repo.KeepPartObjects(ctx, map[string]string{
+		"base": join.Base, "original": join.Original, "retry-base": join.RetryBase,
+		"retry-original": join.RetryOriginal, "before-hook": join.BeforeHook,
+		"after-hook": join.AfterHook, "joined": join.Joined,
+	}); err != nil {
+		return err
+	}
 	data, err := json.Marshal(join)
 	if err != nil {
 		return err
@@ -479,7 +486,7 @@ func (s *session) saveHookPatch(ctx context.Context, step string, repo gitrepo.R
 		join.HookPatch = file
 	}
 	join.AfterHook = after
-	return s.writeJoin(step, *join)
+	return s.writeJoin(ctx, repo, step, *join)
 }
 
 func writeAttemptPatch(dir, name, patch string) (string, error) {
@@ -702,7 +709,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 	if err := s.capturePartEvidence(ctx, st, repo, &evidence, record != nil); err != nil {
 		return "", err
 	}
-	if err := s.writeJoin(st.ID, join); err != nil {
+	if err := s.writeJoin(ctx, repo, st.ID, join); err != nil {
 		return "", err
 	}
 	defer func() {
@@ -737,7 +744,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		if err != nil {
 			return "", err
 		}
-		if err := s.writeJoin(st.ID, join); err != nil {
+		if err := s.writeJoin(ctx, repo, st.ID, join); err != nil {
 			return "", err
 		}
 		if err := s.commitPart(ctx, repo, join, message, group); err != nil {
@@ -771,7 +778,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		}
 		join.Warning += warning
 	}
-	if err := s.writeJoin(st.ID, join); err != nil {
+	if err := s.writeJoin(ctx, repo, st.ID, join); err != nil {
 		return "", err
 	}
 	if err := s.repo.AdvancePart(ctx, s.wt, s.exec.Branch, tip, join.Joined); err != nil {

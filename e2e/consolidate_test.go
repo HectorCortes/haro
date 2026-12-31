@@ -3,11 +3,222 @@
 package e2e
 
 import (
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
+	for _, state := range []string{"failed", "awaiting_close", "awaiting_approval", "access_approved"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			p, id, _ := parallelConflictProject(t, "")
+			const k = "consolidate@t2"
+			p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			p.agent(k, `echo solution > app.txt; touch broken`)
+			p.closed(id, k)
+			p.step("failed", id, "test@t2")
+			p.ok("step", "reopen", id, k, "--cascade", "--feedback", "remove the broken file")
+			switch state {
+			case "failed":
+				p.agent(k, `RESULT='{"outcome":"fail","summary":"repair failed","findings":[]}'`)
+				p.step(state, id, k)
+			case "awaiting_close":
+				p.agent(k, `rm broken`)
+				p.step(state, id, k)
+			default:
+				outside := p.folder("outside")
+				p.agent(k, `DENY_READ="`+outside+`/notes.txt"; RESULT='{"outcome":"needs_access","summary":"needs notes","findings":[]}'`)
+				p.step("awaiting_approval", id, k)
+				if state == "access_approved" {
+					p.ok("step", "allow", id, k, "--path", outside)
+				}
+			}
+			p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "reissue the same list")
+			p.list(items("t1=", "t2="))
+			p.closed(id, "specify")
+			want(t, "writer restored", p.status(id, "implement@t2"), "completed")
+			next := get(p.ok("status", id), "next")
+			contains(t, "repair still offered", next, k)
+			if strings.Contains(next, "step allow "+id+" "+k) {
+				p.ok("step", "allow", id, k)
+			}
+			p.agent(k, `rm broken`)
+			p.closed(id, k)
+			contains(t, "original repair feedback", p.prompt(k), "remove the broken file")
+			p.step("completed", id, "test@t2")
+			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+		})
+	}
+}
+
+func TestConsolidationSnapshotsSurviveGC(t *testing.T) {
+	for _, state := range []string{"ask", "after attempt"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			policy := ""
+			if state == "ask" {
+				policy = "\n    consolidate: ask"
+			}
+			p, id, _ := parallelConflictProject(t, policy)
+			conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			dir := get(conflict, "error.details.worktree")
+			if state == "after attempt" {
+				p.agent("consolidate@t2", `echo draft > app.txt; RESULT='{"outcome":"fail","summary":"needs another try","findings":[]}'`)
+				p.step("failed", id, "consolidate@t2")
+			}
+			p.git("-C", dir, "gc", "--prune=now")
+			contains(t, "snapshots retained in worktree refs", p.git("-C", dir, "for-each-ref", "refs/worktree/haro/"), "refs/worktree/haro/")
+			want(t, "snapshots are private to the writer worktree", p.git("for-each-ref", "refs/worktree/haro/"), "")
+			p.ok("status", id)
+			if state == "ask" {
+				p.ok("step", "allow", id, "consolidate@t2")
+			}
+			p.agent("consolidate@t2", `echo solution > app.txt`)
+			p.step("awaiting_close", id, "consolidate@t2")
+			p.git("-C", dir, "gc", "--prune=now")
+			p.ok("status", id)
+			p.ok("step", "complete", id, "consolidate@t2")
+		})
+	}
+}
+
+func TestConsolidationStatusWarnsAboutMissingSnapshot(t *testing.T) {
+	p, id, _ := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent("consolidate@t2", `echo solution > app.txt`)
+	p.step("awaiting_close", id, "consolidate@t2")
+	file := filepath.Join(p.run(id), "steps", "implement@t2.conflict")
+	var record obj
+	if err := json.Unmarshal([]byte(p.read(file)), &record); err != nil {
+		t.Fatal(err)
+	}
+	record["Seen"] = strings.Repeat("a", 40)
+	p.write(file, dump(record))
+	contains(t, "missing snapshot warning", get(p.ok("status", id), "warnings"), "snapshot", "implement@t2")
+}
+
+func TestConsolidationLegacyDefinitionStillAsks(t *testing.T) {
+	p := parallelFixture(t, "true")
+	p.writer("t1", "echo first > app.txt")
+	p.writer("t2", "echo second > app.txt")
+	id, _, _ := p.start()
+	db, err := sql.Open("sqlite", filepath.Join(p.dir, ".haro", "state", "haro.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.Exec(`UPDATE executions SET definition = json_set(
+		json_set(json_remove(definition, '$.steps[1].steps[1]'),
+			'$.steps[1].steps[1].depends_on', json_array('implement')),
+		'$.steps[1].consolidate', 'ask') WHERE id = ?`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.closed(id, "specify")
+	p.step("awaiting_close", id, "implement@t2")
+	p.item(id, "t1")
+	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	contains(t, "legacy choices", get(conflict, "error.message"), "Ask the user")
+	want(t, "no generated step", p.status(id, "consolidate@t2"), "missing")
+	p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "by hand\n")
+	p.ok("step", "complete", id, "implement@t2", "--accept-changes")
+	p.step("completed", id, "test@t2")
+}
+
+func TestConsolidationRelistDuringConflict(t *testing.T) {
+	for _, second := range []string{"t2=", "t2=Second revised"} {
+		t.Run(second, func(t *testing.T) {
+			p, id, _ := parallelConflictProject(t, "")
+			p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			if second != "t2=" {
+				p.agent("consolidate@t2", `echo draft > app.txt; RESULT='{"outcome":"fail","summary":"draft only","findings":[]}'`)
+				p.step("failed", id, "consolidate@t2")
+			}
+			p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "remake the list")
+			p.list(items("t1=", second))
+			p.closed(id, "specify")
+			p.writer("t2", "echo revised > revised.txt")
+			p.item(id, "t2")
+			want(t, "new writer joined cleanly", p.status(id, "consolidate@t2"), "skipped")
+			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+		})
+	}
+}
+
+func TestConsolidationWaitsForReopenedEarlierItem(t *testing.T) {
+	p := parallelFixture(t, "true")
+	p.list(items("t1", "t2", "t3"))
+	p.writer("t1", "echo first > app.txt")
+	p.writer("t2", "echo second > app.txt")
+	p.writer("t3", "echo third > third.txt")
+	id, _, _ := p.startParts()
+	p.step("awaiting_close", id, "implement@t2")
+	p.item(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.ok("step", "reopen", id, "implement@t1", "--cascade", "--feedback", "add a detail")
+	p.fails("dependencies_pending", "step", "run", id, "consolidate@t2")
+	p.step("awaiting_close", id, "implement@t3")
+	p.fails("not_its_turn", "step", "complete", id, "implement@t3")
+	p.writer("t1", "echo detail > first.txt")
+	p.item(id, "t1")
+	p.fails("branch_moved", "step", "run", id, "consolidate@t2")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent("consolidate@t2", "echo solution > app.txt")
+	p.closed(id, "consolidate@t2")
+	p.step("completed", id, "test@t2")
+	p.ok("step", "complete", id, "implement@t3")
+	p.step("completed", id, "test@t3")
+}
+
+func TestConsolidationBranchMovesDuringRun(t *testing.T) {
+	p, id, main := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent("consolidate@t2", `echo solution > app.txt; touch "$FAKE/solving"; while [ ! -f "$FAKE/continue" ]; do sleep 0.1; done`)
+	p.ok("step", "run", id, "consolidate@t2", "--detach")
+	waitFor(t, "agent is solving", func() bool { return isThere(filepath.Join(p.fake, "solving")) })
+	p.fails("steps_running", "step", "reopen", id, "specify", "--cascade", "--feedback", "remake the list")
+	p.outsideCommit(main, "unrelated.txt", "advanced during consolidation")
+	p.write(filepath.Join(p.fake, "continue"), "")
+	p.ok("step", "wait", id, "consolidate@t2")
+	want(t, "branch still has the first writer", p.read(filepath.Join(main, "app.txt")), "first\n")
+	p.ok("step", "complete", id, "consolidate@t2")
+	want(t, "solution", p.read(filepath.Join(main, "app.txt")), "solution\n")
+	want(t, "outside commit kept", p.read(filepath.Join(main, "unrelated.txt")), "advanced during consolidation\n")
+}
+
+func TestConsolidationKeepsAuthorAcrossRepeatedJoin(t *testing.T) {
+	for _, author := range []string{"agent", "user"} {
+		t.Run(author, func(t *testing.T) {
+			t.Parallel()
+			p, id, main := parallelConflictProject(t, "")
+			conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			p.agent("consolidate@t2", `echo solution > app.txt`)
+			p.step("awaiting_close", id, "consolidate@t2")
+			args := []string{"step", "complete", id, "consolidate@t2"}
+			if author == "user" {
+				p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "user solution\n")
+				args = append(args, "--accept-changes")
+			}
+			p.outsideCommit(main, "app.txt", "later edit")
+			p.fails("join_conflict", args...)
+			p.outsideCommit(main, "app.txt", "first")
+			p.fails("branch_moved", "step", "run", id, "consolidate@t2")
+			p.ok("step", "complete", id, "implement@t2")
+			joined := "consolidated"
+			if author == "user" {
+				joined = "by_hand"
+			}
+			writer := getStep(p.ok("report", id), "implement@t2")
+			want(t, "original author", get(writer, "joined"), joined)
+			want(t, "consolidator still completed", p.status(id, "consolidate@t2"), "completed")
+			contains(t, "original trailer", p.git("-C", main, "log", "-1", "--format=%B"), "Haro-Consolidated-By: consolidate@t2")
+		})
+	}
+}
 
 func TestConsolidationRunsInMarkedFolder(t *testing.T) {
 	p, id, main := parallelConflictProject(t, "")
@@ -111,6 +322,7 @@ func TestConsolidationRecoversClosing(t *testing.T) {
 			p.step("awaiting_close", id, "consolidate@t2")
 			args := []string{"step", "complete", id, "consolidate@t2"}
 			killPartCommand(t, p, args, phase)
+			p.git("-C", filepath.Dir(file), "gc", "--prune=now")
 			if phase == "cherry-pick --no-commit" {
 				want(t, "step awaits acceptance", p.status(id, "consolidate@t2"), "awaiting_close")
 				want(t, "solution restored", p.read(file), "solution\n")

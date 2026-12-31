@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -96,6 +97,22 @@ func (r Repo) RestoreExcludedPartEdits(ctx context.Context, base, original, tip 
 		return nil
 	}
 	_, err = r.gitInput(ctx, strings.Join(paths, "\x00")+"\x00", "--literal-pathspecs", "restore", "--source="+original, "--staged", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul")
+	return err
+}
+
+// KeepPartObjects anchors snapshots until Git removes this worktree. The
+// object name keeps a previous record valid until its replacement is published.
+func (r Repo) KeepPartObjects(ctx context.Context, objects map[string]string) error {
+	var updates strings.Builder
+	for role, object := range objects {
+		if object != "" {
+			if _, err := hex.DecodeString(object); err != nil || len(object) != 40 && len(object) != 64 {
+				return fmt.Errorf("invalid Git object for part snapshot %s", role)
+			}
+			fmt.Fprintf(&updates, "update refs/worktree/haro/%s/%s %s\n", role, object, object)
+		}
+	}
+	_, err := r.gitInput(ctx, updates.String(), "update-ref", "--stdin")
 	return err
 }
 

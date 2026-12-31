@@ -33,6 +33,31 @@ func TestParallelConsolidate(t *testing.T) {
 	}
 }
 
+func TestConsolidationRejectsUnknownCandidateField(t *testing.T) {
+	var config Consolidation
+	err := yaml.Unmarshal([]byte("agents: [{harness: claude, modle: x}]"), &config)
+	if err == nil {
+		err = config.validate(func(string) bool { return true })
+	}
+	if err == nil || !strings.Contains(err.Error(), "field modle not found") {
+		t.Fatalf("unknown agent field: %v", err)
+	}
+}
+
+func TestConsolidationReadsCandidateAlias(t *testing.T) {
+	var settings struct {
+		Consolidate Consolidation
+	}
+	err := yaml.Unmarshal([]byte("candidate: &agent {harness: claude, model: test-model}\nconsolidate: {agents: [*agent]}"), &settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Candidate{{Harness: "claude", Model: "test-model"}}
+	if settings.Consolidate.problem != "" || !slices.Equal(settings.Consolidate.Agents, want) {
+		t.Fatalf("alias did not load: %+v", settings.Consolidate)
+	}
+}
+
 func TestGeneratedConsolidatorsAndStoredAsk(t *testing.T) {
 	w := &Workflow{}
 	if err := json.Unmarshal([]byte(`{"steps":[{"id":"first","type":"group","for_each":"list.json","parallel":true,"consolidate":"ask","steps":[{"id":"writer","type":"agent"}]},{"id":"second","type":"group","for_each":"list.json","parallel":true,"steps":[{"id":"other","type":"agent"},{"id":"later","type":"agent","depends_on":["other"]},{"id":"check","type":"command","depends_on":["later"]}]}]}`), w); err != nil {

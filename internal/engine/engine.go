@@ -354,6 +354,10 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 		return nil, err
 	}
 	s.settleJoins(ctx)
+	if err := s.restoreConsolidations(ctx); err != nil {
+		l.Release()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -765,7 +769,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			}
 		}
 		if def.Consolidator {
-			view, repo, err := s.consolidationStatus(ctx, def, events)
+			view, repo, err := s.consolidationStatus(ctx, def, events, &v.Warnings)
 			if err != nil {
 				return nil, err
 			}
@@ -955,7 +959,7 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 		if st.Status == running {
 			return true
 		}
-		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID)
+		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID) || s.consolidationNeedsRestore(st)
 	})
 	if needsSettle {
 		// If the lock is free a process died: settle it before reporting. The
@@ -1298,7 +1302,11 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			}
 		}
 		tx.SaveStep(id, st)
-		tx.Event(id, step, "step_reopened", map[string]any{"feedback": feedback, "reset": view.Reset})
+		detail := map[string]any{"feedback": feedback, "reset": view.Reset}
+		if def.Consolidator {
+			detail["reason"] = st.Reason
+		}
+		tx.Event(id, step, "step_reopened", detail)
 		if resetConsolidation != nil {
 			resetConsolidation.Status, resetConsolidation.Reason, resetConsolidation.Feedback = pending, "", ""
 			tx.SaveStep(id, resetConsolidation)
@@ -1319,6 +1327,9 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		}
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := s.restoreConsolidations(ctx); err != nil {
 		return nil, err
 	}
 	view.State, err = s.view(ctx)

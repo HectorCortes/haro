@@ -57,6 +57,21 @@ func (c *Consolidation) UnmarshalYAML(node *yaml.Node) error {
 				c.problem = "consolidate.agents: at least one is required"
 				return nil
 			}
+			// Node.Decode keeps YAML aliases but does not inherit KnownFields.
+			var candidates []map[string]yaml.Node
+			if err := val.Decode(&candidates); err != nil {
+				return err
+			}
+			for _, candidate := range candidates {
+				for field := range candidate {
+					switch field {
+					case "harness", "model", "effort":
+					default:
+						c.problem = fmt.Sprintf("consolidate.agents: field %s not found in type workflow.Candidate", field)
+						return nil
+					}
+				}
+			}
 		case "instructions":
 			if val.Tag != "!!str" || strings.TrimSpace(val.Value) == "" {
 				c.problem = "consolidate.instructions: required for agent steps"

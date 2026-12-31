@@ -113,12 +113,18 @@ func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Ste
 	if err != nil {
 		return err
 	}
-	if snapshot == record.Marked && !record.Edited && record.Tip != s.repo.BranchCommit(ctx, s.exec.Branch) {
-		return fail("branch_moved", "the branch moved after the conflict of %s. Join it again first: haro step complete %s %s", writer.ID, s.exec.ID, writer.ID)
+	if record.Tip != s.repo.BranchCommit(ctx, s.exec.Branch) {
+		files, err := repo.PartChangedPaths(ctx, record.Marked, snapshot)
+		if err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			return fail("branch_moved", "the branch moved after the conflict of %s. Join it again first: haro step complete %s %s", writer.ID, s.exec.ID, writer.ID)
+		}
 	}
 	if record.Edited {
 		record.Seen = snapshot
-		return s.writePartConflict(writer.ID, record)
+		return s.writePartConflict(ctx, repo, writer.ID, record)
 	}
 	return nil
 }
@@ -167,7 +173,7 @@ func (s *session) seeConsolidationFolder(ctx context.Context, writer *store.Step
 	if err != nil {
 		return err
 	}
-	if err := s.writePartConflict(writer.ID, record); err != nil {
+	if err := s.writePartConflict(ctx, repo, writer.ID, record); err != nil {
 		return err
 	}
 	if check {
@@ -240,7 +246,7 @@ func (s *session) budgetFromEvents(def *workflow.Step, events []store.Event) (co
 	return budget, nil
 }
 
-func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, events []store.Event) (*ConsolidationView, gitrepo.Repo, error) {
+func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, events []store.Event, warnings *[]string) (*ConsolidationView, gitrepo.Repo, error) {
 	budget, err := s.budgetFromEvents(def, events)
 	if err != nil {
 		return nil, gitrepo.Repo{}, err
@@ -256,12 +262,19 @@ func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, e
 		if err != nil {
 			return nil, repo, err
 		}
-		if record != nil && record.Seen != "" {
-			changes, err := compareConsolidation(ctx, repo, record, record.Seen)
-			if err != nil {
-				return nil, repo, err
+		if record != nil {
+			if record.Seen == "" {
+				_, err = repo.PartChangedPaths(ctx, record.Original, record.Marked)
+			} else {
+				var changes *consolidationChanges
+				changes, err = compareConsolidation(ctx, repo, record, record.Seen)
+				if err == nil {
+					v.consolidationChanges = *changes
+				}
 			}
-			v.consolidationChanges = *changes
+			if err != nil {
+				*warnings = append(*warnings, fmt.Sprintf("could not read consolidation snapshots for %s: %v", writer.ID, err))
+			}
 		}
 		return v, repo, nil
 	}
@@ -637,24 +650,77 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 	return nil
 }
 
-func (s *session) skipCleanConsolidation(tx *store.Tx, st *store.Step, manual bool) {
-	k := s.consolidator(s.flow.Step(st.ID))
-	if k == nil || done(k.Status) {
-		return
+func (s *session) consolidationNeedsRestore(st store.Step) bool {
+	if st.Status != pending || (st.Reason != "" && st.Reason != joinConflict && st.Reason != manualJoin && st.Reason != wasClosed) {
+		return false
 	}
-	if manual {
-		k.Status, k.Reason = pending, manualJoin
-	}
-	ready := !slices.ContainsFunc(s.flow.Step(k.ID).DependsOn, func(id string) bool {
-		other, _, err := s.step(id)
-		return err == nil && id != st.ID && !done(other.Status)
+	def := s.flow.Step(st.ID)
+	return def.Consolidator && !slices.ContainsFunc(def.DependsOn, func(id string) bool {
+		writer, _, err := s.step(id)
+		return err != nil || !done(writer.Status)
 	})
-	if ready {
-		if k.Reason != manualJoin {
-			k.Reason = cleanJoin
+}
+
+// restoreConsolidations also runs when reopening an execution. A writer may
+// become completed when a list is restored, without going through joinPart.
+func (s *session) restoreConsolidations(ctx context.Context) error {
+	var waiting []*store.Step
+	for i := range s.steps {
+		if st := &s.steps[i]; s.consolidationNeedsRestore(*st) {
+			waiting = append(waiting, st)
 		}
-		k.Status = skipped
-		tx.Event(s.exec.ID, k.ID, "step_skipped", map[string]any{"reason": k.Reason})
 	}
-	tx.SaveStep(s.exec.ID, k)
+	if len(waiting) == 0 {
+		return nil
+	}
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return err
+	}
+	for _, st := range waiting {
+		if err := restoreConsolidation(st, events); err != nil {
+			return err
+		}
+	}
+	return s.st.Update(ctx, func(tx *store.Tx) {
+		for _, st := range waiting {
+			tx.SaveStep(s.exec.ID, st)
+			if st.Status == skipped {
+				tx.Event(s.exec.ID, st.ID, "step_skipped", map[string]any{"reason": st.Reason})
+			}
+		}
+	})
+}
+
+func restoreConsolidation(st *store.Step, events []store.Event) error {
+	if st.Reason == manualJoin {
+		st.Status = skipped
+		return nil
+	}
+	var decision *store.Event
+	for _, event := range slices.Backward(events) {
+		if event.Step != st.ID {
+			continue
+		}
+		switch event.Type {
+		case "step_reopened", "step_skipped":
+			if decision == nil {
+				decision = &event
+			}
+		case "step_completed":
+			st.Status, st.Reason, st.Feedback = completed, "", ""
+			if decision != nil && decision.Type == "step_reopened" {
+				var detail struct{ Feedback, Reason string }
+				if err := json.Unmarshal(decision.Detail, &detail); err != nil {
+					return err
+				}
+				if detail.Reason != joinConflict {
+					st.Status, st.Reason, st.Feedback = pending, reopenedConsolidation, detail.Feedback
+				}
+			}
+			return nil
+		}
+	}
+	st.Status, st.Reason, st.Feedback = skipped, cleanJoin, ""
+	return nil
 }

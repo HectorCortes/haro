@@ -210,7 +210,10 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		}
 		tx.SaveStep(id, &closed)
 		if k == nil {
-			s.skipCleanConsolidation(tx, st, res.joinedByHand)
+			if waiting := s.consolidator(s.flow.Step(st.ID)); waiting != nil && !done(waiting.Status) && res.joinedByHand {
+				waiting.Status, waiting.Reason = pending, manualJoin
+				tx.SaveStep(id, waiting)
+			}
 		} else {
 			tx.SaveStep(id, &closedK)
 			tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
@@ -238,15 +241,17 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 	if k != nil {
 		*k = closedK
 	}
-	if len(lists) == 0 {
-		return nil
+	if len(lists) > 0 {
+		if err := s.read(context.WithoutCancel(ctx)); err != nil {
+			return err
+		}
 	}
-	return s.read(context.WithoutCancel(ctx))
+	return s.restoreConsolidations(context.WithoutCancel(ctx))
 }
 
 func (res *StepResult) joinEvidence(join partJoin) {
 	res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
-	res.joinedByHand = join.ByHand && join.RetryOriginal == "" && (join.ConsolidatedBy == "" || join.Edited)
+	res.joinedByHand = join.Edited || join.ByHand && join.RetryOriginal == "" && join.ConsolidatedBy == ""
 	res.consolidatedBy, res.consolidationChanges = join.ConsolidatedBy, join.ConsolidationChanges
 }
 
@@ -291,7 +296,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	if err != nil || len(lists) == 0 {
 		return err
 	}
-	return s.read(context.WithoutCancel(ctx))
+	ctx = context.WithoutCancel(ctx)
+	if err := s.read(ctx); err != nil {
+		return err
+	}
+	return s.restoreConsolidations(ctx)
 }
 
 func discardedChangesWarning(step, branch, evidence string, changes []string) string {
@@ -738,6 +747,9 @@ func (s *session) editedCopies(dir string, before map[string]string) (string, er
 // finish removes the scratch folders of the closed steps, and the worktree once
 // everything is closed and saved.
 func (s *session) finish(ctx context.Context) (*StatusView, error) {
+	if err := s.restoreConsolidations(ctx); err != nil {
+		return nil, err
+	}
 	ctx = context.WithoutCancel(ctx)
 	warnings := s.cleanScratch(ctx)
 	warnings = append(warnings, s.cleanCopies(ctx)...)
