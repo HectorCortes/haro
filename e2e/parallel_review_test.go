@@ -5,7 +5,6 @@ package e2e
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -309,21 +308,8 @@ func TestParallelWritingKillDuringJoin(t *testing.T) {
 			if after {
 				command = "merge --ff-only"
 			}
-			git, err := exec.LookPath("git")
-			if err != nil {
-				t.Fatal(err)
-			}
-			wrapper := filepath.Join(p.bins, "git")
-			script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' %s '*) %q \"$@\" && kill -KILL \"$PPID\"; exit $?;; esac\nexec %q \"$@\"\n", command, git, git)
-			if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := p.cmd("step", "complete", id, "implement@t2").CombinedOutput(); err == nil || !strings.Contains(err.Error(), "killed") {
-				t.Fatalf("expected interrupted join, got %v: %s", err, out)
-			}
-			if err := os.Remove(wrapper); err != nil {
-				t.Fatal(err)
-			}
+			interruptPart(t, p, []string{"step", "complete", id, "implement@t2"}, command,
+				"if test \"$status\" = 0; then kill -KILL \"$PPID\"; fi")
 			if !isThere(filepath.Join(p.run(id), "steps", "implement@t2.join")) {
 				t.Fatal("join did not leave its journal")
 			}

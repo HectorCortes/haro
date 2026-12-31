@@ -77,12 +77,13 @@ type Step struct {
 	Folders []agent.Access `yaml:"folders" json:"folders,omitempty"`
 	// ForEach names the artifact with the list of a group, and Steps are the
 	// ones repeated for each of its items.
-	ForEach  string            `yaml:"for_each" json:"for_each,omitempty"`
-	Parallel bool              `yaml:"parallel" json:"parallel,omitempty"`
-	Steps    []Step            `yaml:"steps" json:"steps,omitempty"`
-	Workflow string            `yaml:"workflow" json:"workflow,omitempty"`
-	With     map[string]string `yaml:"with" json:"with,omitempty"`
-	From     string            `yaml:"-" json:"from,omitempty"`
+	ForEach     string            `yaml:"for_each" json:"for_each,omitempty"`
+	Parallel    bool              `yaml:"parallel" json:"parallel,omitempty"`
+	Consolidate consolidation     `yaml:"consolidate" json:"consolidate,omitempty"`
+	Steps       []Step            `yaml:"steps" json:"steps,omitempty"`
+	Workflow    string            `yaml:"workflow" json:"workflow,omitempty"`
+	With        map[string]string `yaml:"with" json:"with,omitempty"`
+	From        string            `yaml:"-" json:"from,omitempty"`
 
 	// Contents loaded with the definition, so an execution never depends on
 	// files that can change while it runs.
@@ -585,7 +586,26 @@ func (w *Workflow) checkReservedFolder(name string) error {
 	return nil
 }
 
+type consolidation string
+
+const invalidConsolidate = `consolidate: must be "ask"; no agent can solve conflicts yet`
+const misplacedConsolidate = "consolidate: only a group with parallel: true can have it"
+
+func (c *consolidation) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.Value != "ask" {
+		return errors.New(invalidConsolidate)
+	}
+	*c = "ask"
+	return nil
+}
+
 func (s Step) validate(knownHarness func(string) bool) error {
+	if s.Consolidate != "" && s.Consolidate != "ask" {
+		return errors.New(invalidConsolidate)
+	}
+	if s.Consolidate != "" && (s.ForEach == "" || !s.Parallel || s.Type == Include) {
+		return errors.New(misplacedConsolidate)
+	}
 	if s.Type == Include {
 		if s.Workflow == "" {
 			return errors.New("workflow: required; it is the name of a folder in .haro/workflows")
@@ -596,8 +616,8 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		if s.ForEach == "" || len(s.Steps) == 0 {
 			return errors.New("for_each: a group needs for_each and steps")
 		}
-		if !reflect.DeepEqual(s, Step{ID: s.ID, DependsOn: s.DependsOn, ForEach: s.ForEach, Parallel: s.Parallel, Steps: s.Steps}) {
-			return errors.New("for_each: a group has only id, depends_on, for_each, parallel and steps")
+		if !reflect.DeepEqual(s, Step{ID: s.ID, DependsOn: s.DependsOn, ForEach: s.ForEach, Parallel: s.Parallel, Consolidate: s.Consolidate, Steps: s.Steps}) {
+			return errors.New("for_each: a group has only id, depends_on, for_each, parallel, consolidate and steps")
 		}
 		return nil
 	}

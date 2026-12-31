@@ -22,6 +22,14 @@ func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup boo
 	syntax = slices.DeleteFunc(syntax, func(fields map[string]yaml.Node) bool { return fields == nil })
 	for i, s := range steps {
 		fields := syntax[i]
+		if _, has := fields["consolidate"]; has {
+			if s.Consolidate == "" {
+				return fmt.Errorf("steps.%s.%s", s.ID, invalidConsolidate)
+			}
+			if s.ForEach == "" || !s.Parallel || s.Type == Include {
+				return fmt.Errorf("steps.%s.%s", s.ID, misplacedConsolidate)
+			}
+		}
 		if s.Type == Include {
 			if inGroup {
 				return fmt.Errorf("steps.%s.type: a workflow cannot be included inside a group", s.ID)

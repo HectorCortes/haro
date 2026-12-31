@@ -4,7 +4,46 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+func TestParallelConsolidate(t *testing.T) {
+	for _, trial := range []struct{ fields, errorText string }{
+		{"for_each: list.json\nparallel: true\nsteps: [{id: child}]\nconsolidate: ask", ""},
+		{"for_each: list.json\nsteps: [{id: child}]\nconsolidate: ask", misplacedConsolidate},
+		{"type: command\nrun: true\nconsolidate: ask", misplacedConsolidate},
+		{"consolidate: author", invalidConsolidate},
+		{"consolidate: {agents: []}", invalidConsolidate},
+	} {
+		var step Step
+		err := yaml.Unmarshal([]byte(trial.fields), &step)
+		if err == nil {
+			err = step.validate(nil)
+		}
+		if trial.errorText == "" && err != nil || trial.errorText != "" && (err == nil || err.Error() != trial.errorText) {
+			t.Errorf("%q: got %v, want %q", trial.fields, err, trial.errorText)
+		}
+	}
+}
+
+func TestParallelWarnings(t *testing.T) {
+	w := Workflow{Steps: []Step{{
+		ID: "group", Type: Group, Parallel: true, Steps: []Step{
+			{ID: "first", Type: Agent},
+			{ID: "second", Type: Agent, DependsOn: []string{"first"}},
+			{ID: "check", Type: Agent, ReadOnly: true, DependsOn: []string{"first"}},
+		},
+	}}}
+	warnings := w.ParallelWarnings()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "after second:") {
+		t.Fatalf("unchecked writers: %v", warnings)
+	}
+	w.Steps = append(w.Steps, Step{ID: "after", Type: Command, DependsOn: []string{"group"}})
+	if warnings := w.ParallelWarnings(); len(warnings) > 0 {
+		t.Fatalf("check after group: %v", warnings)
+	}
+}
 
 func TestParallelItemOrdering(t *testing.T) {
 	const body = `{"items":[{"id":"t1","title":"First","details":"Do it"},{"id":"t2","title":"Second","details":"Do more","after":["t1"]}]}`

@@ -45,6 +45,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
 	}
+	var conflict *partConflictRecord
 	if hasOwnFolder(def) {
 		repo, err := s.stepRepo(step)
 		if err != nil {
@@ -53,6 +54,18 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 		s.stepWT = repo
 		if !exists(repo.Dir) {
 			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
+		}
+		if isPart(def) {
+			if err := s.partCloseBlocker(def); err != nil {
+				return nil, err
+			}
+			if err := checkPartIndex(ctx, repo, def.Group, s.uncommitted()); err != nil {
+				return nil, err
+			}
+			conflict, err = s.checkPartResolution(ctx, st, acceptChanges)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		if !exists(s.wt.Dir) {
@@ -65,7 +78,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 		}
 	}
 	res := &StepResult{Step: step, Attempts: []AttemptView{}}
-	if err := s.closeStep(ctx, st, def, message, res); err != nil {
+	if err := s.closeStep(ctx, st, def, message, res, conflict); err != nil {
 		return nil, err
 	}
 	return s.result(ctx, st, res)
@@ -74,25 +87,16 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 // closeStep validates and keeps the artifacts, commits the work and records
 // the step as completed, with the steps that its lists ask for. If it is cut
 // short, closing again continues safely.
-func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
+func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult, conflict *partConflictRecord) error {
 	if discardsChanges(def) {
 		return s.closeCopy(ctx, st, def, res)
 	}
-	if isPart(def) {
-		if err := s.partCloseBlocker(def); err != nil {
-			return err
-		}
-	} else {
+	if !isPart(def) {
 		if _, err := s.checkBranch(ctx); err != nil {
 			return err
 		}
 	}
 	repo := s.active()
-	if isPart(def) {
-		if err := checkPartGitlinks(ctx, repo, "", def.Group); err != nil {
-			return err
-		}
-	}
 	if conflicts, err := repo.HasConflicts(ctx); err != nil {
 		return err
 	} else if conflicts {
@@ -112,11 +116,12 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	var head string
 	previousHead := s.exec.HeadCommit
 	if isPart(def) {
-		head, err = s.joinPart(ctx, st, message)
+		head, err = s.joinPart(ctx, st, message, conflict)
 		if err == nil {
 			join, readErr := s.readJoin(st.ID)
 			previousHead, err = join.Tip, readErr
 			res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
+			res.joinedByHand = join.ByHand
 		}
 	} else {
 		if err := repo.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
@@ -139,10 +144,9 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	if isPart(def) {
-		if err := s.clearJoin(st.ID); err != nil {
-			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not remove the recorded join journal of %s: %v", st.ID, err))
+		if err := s.clearClosedPartJoin(st.ID); err != nil {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not clear the recorded join of %s: %v", st.ID, err))
 		}
-		_ = os.Remove(s.partConflictPath(st.ID))
 	}
 	return nil
 }
@@ -180,7 +184,11 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		}
 		tx.SaveStep(id, &closed)
 		tx.SaveExecution(&execution)
-		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch})
+		detail := map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch}
+		if res.joinedByHand {
+			detail["joined"] = "by_hand"
+		}
+		tx.Event(id, st.ID, "step_completed", detail)
 		if len(lists) > 0 {
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
@@ -715,6 +723,7 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 // ReportStep summarizes one step in the report.
 type ReportStep struct {
 	StepView
+	Joined    string           `json:"joined,omitempty"`
 	History   []AttemptView    `json:"history"`
 	Artifacts []store.Artifact `json:"artifacts,omitempty"`
 	// Warning repeats what a read-only step changed, for whoever missed it.
@@ -808,6 +817,21 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	if err != nil {
 		return nil, err
 	}
+	joins, err := reportJoins(r.Events)
+	if err != nil {
+		return nil, err
+	}
+	for i := range r.Steps {
+		step := &r.Steps[i]
+		if step.writingPart {
+			switch {
+			case step.Status == completed:
+				step.Joined = joins[step.ID]
+			case step.Status == skipped && step.Reason != removedFromList:
+				step.Joined = "left_out"
+			}
+		}
+	}
 	if comparison {
 		sess, err := e.load(ctx, id)
 		if err != nil {
@@ -818,4 +842,34 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 		}
 	}
 	return r, nil
+}
+
+func reportJoins(events []store.Event) (map[string]string, error) {
+	result := make(map[string]string)
+	conflict := make(map[string]int)
+	for _, event := range events {
+		if event.Type != joinConflict && event.Type != "step_completed" {
+			continue
+		}
+		var detail struct {
+			Attempt int
+			Joined  string
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return nil, err
+		}
+		switch {
+		case event.Type == joinConflict:
+			conflict[event.Step] = detail.Attempt
+			continue
+		case detail.Joined == "by_hand":
+			result[event.Step] = "by_hand"
+		case conflict[event.Step] > 0 && conflict[event.Step] < detail.Attempt:
+			result[event.Step] = "written_again"
+		default:
+			result[event.Step] = "by_git"
+		}
+		delete(conflict, event.Step)
+	}
+	return result, nil
 }

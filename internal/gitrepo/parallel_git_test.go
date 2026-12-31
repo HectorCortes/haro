@@ -5,9 +5,125 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestParallelGitMarkedSnapshot(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	repo := Repo{Dir: root}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := repo.git(ctx, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(out, "\n")
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Parallel Git Test")
+	git("config", "user.email", "parallel@example.invalid")
+	git("config", "commit.gpgsign", "false")
+	git("config", "core.autocrlf", "false")
+	git("config", "merge.conflictStyle", "diff3")
+	write(".gitattributes", "shared conflict-marker-size=11\n")
+	write(".gitignore", "deleted-by-tip\n")
+	for _, name := range []string{"shared", "deleted-by-tip", "deleted-by-part"} {
+		write(name, "<<<<< literal\nbase\n")
+	}
+	write("local-edit", "base\n")
+	write("local-deleted", "base\n")
+	git("add", "-f", ".")
+	git("commit", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	git("checkout", "--detach", base)
+	write("shared", "<<<<< literal\npart\n")
+	write("deleted-by-tip", "part\n")
+	git("rm", "deleted-by-part")
+	git("commit", "-am", "part")
+	saved := git("rev-parse", "HEAD")
+	write("local-edit", "excluded edit\n")
+	git("rm", "local-deleted")
+	original, err := repo.PartSnapshot(ctx, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("reset", "--hard", saved)
+	git("checkout", "main")
+	write("shared", "<<<<< literal\ntip\n")
+	write("deleted-by-part", "tip\n")
+	git("rm", "deleted-by-tip")
+	git("rm", "local-deleted")
+	git("commit", "-am", "tip")
+	tip := git("rev-parse", "HEAD")
+	files, err := repo.ApplyPart(ctx, tip, saved)
+	if err == nil || strings.Join(files, ",") != "deleted-by-part,deleted-by-tip,shared" {
+		t.Fatalf("conflicts = %v (%v)", files, err)
+	}
+	for _, sample := range []struct{ ref, line string }{
+		{":1:shared", "base"}, {":2:shared", "tip"}, {":3:shared", "part"},
+		{":2:deleted-by-part", "tip"}, {":3:deleted-by-tip", "part"},
+	} {
+		if got := git("show", sample.ref); !strings.Contains(got, sample.line) {
+			t.Fatalf("%s: %q", sample.ref, got)
+		}
+	}
+	marked := string(mustReadMarkedFile(t, root, "shared"))
+	for _, line := range []string{"<<<<<<<<<<<", "|||||||||||", "===========", ">>>>>>>>>>>", "<<<<< literal"} {
+		if !strings.Contains(marked, line) {
+			t.Fatalf("missing %q in %q", line, marked)
+		}
+	}
+	if got := string(mustReadMarkedFile(t, root, "deleted-by-tip")); got != "part\n" {
+		t.Fatalf("delete/modify: %q", got)
+	}
+	if got := string(mustReadMarkedFile(t, root, "deleted-by-part")); got != "tip\n" {
+		t.Fatalf("modify/delete: %q", got)
+	}
+	marks, unmarked, err := repo.PartMarks(ctx, files)
+	if err != nil || len(marks) != 1 || len(marks["shared"]) != 4 ||
+		!slices.Equal(unmarked, []string{"deleted-by-part", "deleted-by-tip"}) {
+		t.Fatalf("marks = %v, unmarked = %v (%v)", marks, unmarked, err)
+	}
+	if err := repo.RestoreExcludedPartEdits(ctx, base, original, tip, []string{"local-edit", "local-deleted"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustReadMarkedFile(t, root, "local-edit")); got != "excluded edit\n" {
+		t.Fatalf("excluded edit: %q", got)
+	}
+	snapshot, err := repo.PartSnapshot(ctx, tip, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("reset", "--mixed", snapshot)
+	git("reset", "--soft", tip)
+	if got := git("ls-files", "--unmerged"); got != "" {
+		t.Fatalf("unmerged entries: %q", got)
+	}
+	if got := git("ls-files", "--", "deleted-by-tip"); got != "deleted-by-tip" {
+		t.Fatalf("ignored delete/modify file lost from index: %q", got)
+	}
+	if got := string(mustReadMarkedFile(t, root, "shared")); got != marked {
+		t.Fatalf("reset changed markers: %q", got)
+	}
+}
+
+func mustReadMarkedFile(t *testing.T, dir, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
 
 func TestParallelGitOperations(t *testing.T) {
 	for _, trial := range []string{"restore", "unrelated", "overlap", "identical"} {

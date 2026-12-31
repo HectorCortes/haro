@@ -328,13 +328,7 @@ func (r Repo) embeddedChanges(ctx context.Context, revs ...string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	modules, _ := r.git(ctx, "config", "--file", ".gitmodules", "-z", "--get-regexp", `^submodule\..*\.path$`)
-	known := map[string]bool{}
-	for _, m := range strings.Split(modules, "\x00") {
-		if _, path, ok := strings.Cut(m, "\n"); ok {
-			known[path] = true
-		}
-	}
+	known := r.submodulePaths(ctx)
 	var found []string
 	fields := strings.Split(out, "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
@@ -343,6 +337,17 @@ func (r Repo) embeddedChanges(ctx context.Context, revs ...string) ([]string, er
 		}
 	}
 	return found, nil
+}
+
+func (r Repo) submodulePaths(ctx context.Context) map[string]bool {
+	modules, _ := r.git(ctx, "config", "--file", ".gitmodules", "-z", "--get-regexp", `^submodule\..*\.path$`)
+	known := map[string]bool{}
+	for _, m := range strings.Split(modules, "\x00") {
+		if _, path, ok := strings.Cut(m, "\n"); ok {
+			known[path] = true
+		}
+	}
+	return known
 }
 
 // CurrentBranch returns the checked-out branch, or "" on a detached HEAD.

@@ -90,16 +90,20 @@ func writeOnce(path, content string) error {
 	if data, err := os.ReadFile(path); err == nil && string(data) == content {
 		return nil
 	}
+	return writeAtomic(path, content, os.Rename)
+}
+
+func writeAtomic(path, content string, publish func(string, string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".haro-tmp-")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(f.Name()) }() // fails once renamed
+	defer func() { _ = os.Remove(f.Name()) }()
 	_, err = f.WriteString(content)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	return publish(f.Name(), path)
 }
 
 // worktree returns where the worktree of an execution is. Executions without a

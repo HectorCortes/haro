@@ -1,6 +1,49 @@
 package workflow
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// ParallelWarnings lists writers whose joined code has no dependent check.
+func (w *Workflow) ParallelWarnings() []string {
+	check := func(step Step) bool {
+		return step.Type == Command || step.Type == Agent && step.ReadOnly
+	}
+	var warnings []string
+	for _, group := range w.Steps {
+		if group.Type != Group || !group.Parallel {
+			continue
+		}
+		if slices.ContainsFunc(w.Steps, func(step Step) bool {
+			return check(step) && w.Ancestors(step.ID)[group.ID]
+		}) {
+			continue
+		}
+		edges := make(map[string][]string, len(group.Steps))
+		for _, step := range group.Steps {
+			edges[step.ID] = step.DependsOn
+		}
+		dependsOn := transitiveOrder(edges)
+		var writers []string
+		for _, writer := range group.Steps {
+			if writer.Type != Agent || writer.ReadOnly {
+				continue
+			}
+			if !slices.ContainsFunc(group.Steps, func(step Step) bool {
+				return check(step) && dependsOn[step.ID][writer.ID]
+			}) {
+				writers = append(writers, writer.ID)
+			}
+		}
+		if len(writers) > 0 {
+			warnings = append(warnings, fmt.Sprintf("no step checks the joined code of %s after %s: add a command or a read-only step that depends on them, in the group or after it",
+				group.ID, strings.Join(writers, ", ")))
+		}
+	}
+	return warnings
+}
 
 // ConcurrentStep names a step and the steps that can run with it.
 type ConcurrentStep struct {
