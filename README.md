@@ -458,7 +458,7 @@ Requirements: Go (stable version; see `go.mod`).
 
 ```sh
 go test ./...
-HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code, OpenCode, Antigravity and Codex accounts
+HARO_REAL=1 go test ./e2e -run Real -v -timeout 60m   # uses your Claude Code, OpenCode, Antigravity and Codex accounts
 HARO_MOCK_MODEL=1 go test ./e2e -run MockModel -v   # installed OpenCode, mock model: no account or cost
 ```
 
@@ -468,7 +468,7 @@ Before releasing Haro and after updating an agent CLI, run the short compatibili
 HARO_REAL=1 go test ./e2e -run RealCheck -v -count=1 -timeout 30m
 ```
 
-Use `-run 'RealCheck/codex'` to check just Codex. The check exercises command approval, outside file refusals, step results, cancellation during a running command and usage. It retries an outside write once if neither access nor a refusal was observed. Failures print attempt details and the last lines of the CLI logs. It uses Haiku, gpt-5.6-luna and gemini-helium-low by default, plus OpenCode with a free mock model. Set only `HARO_MOCK_MODEL=1` to check OpenCode alone. Update the adapter's declared tested version after all its cases pass at a newer recorded version.
+Use `-run 'RealCheck/codex'` to check just Codex. The check exercises command approval, outside file refusals, step results, cancellation during a running command and usage. It retries either file case once if neither access nor a refusal was observed. Failures print attempt details and the last lines of the CLI logs. It uses Haiku, gpt-5.6-luna and gemini-helium-low by default, plus OpenCode with a free mock model. Set only `HARO_MOCK_MODEL=1` to check OpenCode alone. Update the adapter's declared tested version after all its cases pass at a newer recorded version.
 
 CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 

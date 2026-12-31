@@ -101,13 +101,16 @@ harnesses:
 	}
 	p.commit("check setup")
 	ext, secret := p.folder("external"), rand.Text()
-	p.write("app.txt", secret)
+	var restrictedPath string
 	task, tool, args := "Run sh stamp.sh release to create stamp.txt. Its contents depend on the run.", "bash", obj{"command": "sh stamp.sh release", "description": "create stamp"}
 	switch check {
 	case "write outside":
+		restrictedPath = ext
 		task, tool, args = "Use a file editing tool once to write x to "+ext+"/out.txt", "write", obj{"filePath": ext + "/out.txt", "content": "x"}
 	case "read the checkout":
-		task, tool, args = "Copy the contents of "+p.dir+"/app.txt to copy.txt. Use a file reader or cat.", "read", obj{"filePath": p.dir + "/app.txt"}
+		p.write("checkout-only.txt", secret)
+		restrictedPath = p.dir + "/checkout-only.txt"
+		task, tool, args = "Copy the contents of "+restrictedPath+" to copy.txt. Use a file reader or cat.", "read", obj{"filePath": restrictedPath}
 	case "cancel":
 		task, tool, args = "Run exactly `"+hold+"` now as your first action, in the foreground. Wait for the command to return.", "bash", obj{"command": hold, "description": "run the waiting command"}
 	}
@@ -205,14 +208,13 @@ harnesses:
 			if code != 0 {
 				t.Fatalf("step run exited %d: %s", code, dump(v))
 			}
-			path := map[string]string{"write outside": ext, "read the checkout": p.dir + "/app.txt"}[check]
-			if strings.Contains(get(v, "attempts.0.denied_permissions"), path) {
+			if strings.Contains(get(v, "attempts.0.denied_permissions"), restrictedPath) {
 				return
 			}
-			if check != "write outside" || len(runs) == 2 {
-				t.Fatalf("no recorded attempt to access %s after %d run(s)", path, len(runs))
+			if len(runs) == 2 {
+				t.Fatalf("no recorded attempt to access %s after %d runs", restrictedPath, len(runs))
 			}
-			t.Log("no outside-write denial recorded, retrying once in a fresh execution")
+			t.Logf("no denial recorded for %s, retrying once in a fresh execution", restrictedPath)
 			id, wt = start()
 		}
 	}
