@@ -1196,18 +1196,7 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	var optionalConsolidation *store.Step
 	var optionalDecision store.Step
 	if isPart(def) && !def.Consolidator {
-		joined, err := s.itemHasJoinedCommit(ctx, def)
-		if err != nil {
-			return nil, err
-		}
-		if joined || skippedConsolidator == "" && !exists(s.partConflictPath(st.ID)) && s.childHasClosedWriter(def) {
-			unit := unitOf(def)
-			if len(def.Parts) == 0 || unit.item != "" {
-				return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", unit.item, step)
-			}
-			if skippedConsolidator != "" || exists(s.partConflictPath(st.ID)) {
-				return nil, fail("invalid_state", "included workflow %s already has a commit on the branch; run %s so its work is checked", unit.name, step)
-			}
+		if skippedConsolidator == "" && !exists(s.partConflictPath(st.ID)) && s.childHasClosedWriter(def) {
 			optionalConsolidation = s.consolidator(def)
 			if k := optionalConsolidation; k != nil {
 				events, err := s.st.Events(ctx, id)
@@ -1224,6 +1213,17 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 				optionalDecision = decideConsolidation(*k, facts, facts.conflict != "" || facts.repair.Writer != "")
 			}
 		} else {
+			joined, err := s.itemHasJoinedCommit(ctx, def)
+			if err != nil {
+				return nil, err
+			}
+			if joined {
+				unit := unitOf(def)
+				if len(def.Parts) == 0 || unit.item != "" {
+					return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", unit.item, step)
+				}
+				return nil, fail("invalid_state", "included workflow %s already has a commit on the branch; run %s so its work is checked", unit.name, step)
+			}
 			checkSteps, err = s.unitOmission(st, def, skippedConsolidator)
 			if err != nil {
 				return nil, err

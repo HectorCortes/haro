@@ -103,6 +103,36 @@ func TestParallelIncludedDoctorConsolidationAgents(t *testing.T) {
 	}
 }
 
+func TestParallelIncludedSkipRequiresAnotherClosedWriter(t *testing.T) {
+	for _, target := range []string{"c.implement", "c.optional"} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			second := includedWriter + "  - {id: test, type: command, depends_on: [implement], run: 'test -f fixed'}\n"
+			if target == "c.optional" {
+				second += "  - {id: optional, type: agent, agents: [{harness: claude}], instructions: write.md, depends_on: [test]}\n"
+			}
+			p := includedProject(t, parallelIncludedFlow, includedWriter, second)
+			p.agent("b.implement", "touch first")
+			p.agent("c.implement", "touch second")
+			id, _, branch := p.start()
+			p.closed(id, "b.implement")
+			p.closed(id, "c.implement")
+			p.step("failed", id, "c.test")
+			p.ok("step", "reopen", id, "c.implement", "--cascade", "--feedback", "add the missing fix")
+
+			refusal := p.fails("invalid_state", "step", "skip", id, target, "--reason", "omit writer")
+			want(t, "joined work cannot be left out", get(refusal, "error.message"),
+				"included workflow c already has a commit on the branch; run "+target+" so its work is checked")
+			want(t, "joined work remains", p.git("diff", "--name-only", "main", branch), "first\nsecond")
+			want(t, "reopened writer remains pending", p.status(id, "c.implement"), "pending")
+			p.agent("c.implement", "test -f second && touch fixed")
+			p.closed(id, "c.implement")
+			contains(t, "reopen feedback survives", p.prompt("c.implement"), "add the missing fix")
+			p.step("completed", id, "c.test")
+		})
+	}
+}
+
 func TestParallelIncludedSkipKeepsAnotherWritersSolution(t *testing.T) {
 	t.Parallel()
 	second := includedWriter + `  - {id: change, type: agent, agents: [{harness: claude}], instructions: write.md, depends_on: [implement]}

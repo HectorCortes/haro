@@ -27,7 +27,7 @@ import (
 const testQuotaKey = "private-test-opencode-go-key"
 
 // quotaProxy routes the real OpenCode hostname to a test TLS server.
-func quotaProxy(t *testing.T, p *proj, handler http.Handler) {
+func quotaProxy(t *testing.T, p *proj, handler http.Handler) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -50,8 +50,12 @@ func quotaProxy(t *testing.T, p *proj, handler http.Handler) {
 	target.StartTLS()
 	t.Cleanup(target.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "opencode.ai:443" || r.Header.Get("Authorization") != "" {
-			t.Error("proxy received an unexpected CONNECT request")
+		if r.Method != http.MethodConnect {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		if r.Host != "opencode.ai:443" || len(r.Header.Values("Authorization")) > 0 {
+			t.Errorf("proxy received an unexpected request: %s %s", r.Method, r.Host)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
@@ -83,6 +87,7 @@ func quotaProxy(t *testing.T, p *proj, handler http.Handler) {
 	t.Cleanup(proxy.Close)
 	// In macOS, a module that declares a Go before 1.27 ignores SSL_CERT_FILE by default.
 	p.env = append(p.env, "HTTPS_PROXY="+proxy.URL, "NO_PROXY=", "SSL_CERT_FILE="+certFile, "GODEBUG=x509sslcertoverrideplatform=1")
+	return proxy.URL
 }
 
 func TestQuotaOpenCodeGo(t *testing.T) {
@@ -90,7 +95,7 @@ func TestQuotaOpenCodeGo(t *testing.T) {
 	p := newFlow(t)
 	var status, count atomic.Int32
 	status.Store(http.StatusOK)
-	quotaProxy(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxyURL := quotaProxy(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
 		if r.Method != http.MethodGet || r.Host != "opencode.ai" || r.URL.RequestURI() != "/inference/go/v1/usage" ||
 			r.Header.Get("Authorization") != "Bearer "+testQuotaKey {
@@ -102,6 +107,14 @@ func TestQuotaOpenCodeGo(t *testing.T) {
 		w.WriteHeader(int(status.Load()))
 		_, _ = io.WriteString(w, `{"email":"private@example.invalid","usage":{"weekly":{"status":"ok","percent":120,"resetsAt":"2099-01-04T02:33:40Z"},"rolling":{"status":"ok","percent":30.12,"resetsAt":"2099-01-02T00:00:00Z"},"monthly":{"status":"ok","percent":201}}}`)
 	}))
+	probe := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
+	defer probe.CloseIdleConnections()
+	response, err := probe.Get(proxyURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	want(t, "plain probe is rejected", strconv.Itoa(response.StatusCode), strconv.Itoa(http.StatusBadRequest))
 	want(t, "without key", get(p.ok("quota"), "clis.3.reason"), "no_key")
 	want(t, "no request without key", fmt.Sprint(count.Load()), "0")
 	p.env = append(p.env, "HARO_KEY_OPENCODE_GO="+testQuotaKey)

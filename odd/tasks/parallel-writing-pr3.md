@@ -2,7 +2,7 @@
 
 Parallel include nodes use the same detached worktrees, join journal, conflict records and consolidation decision as list items. The loaded definition records the enclosing nodes, close order and which lists stay in item order. Child work can start before its turn. A writing join and a command that uses the execution worktree wait until the earlier child is done.
 
-Each unit reuses the existing consolidation attempts and attribution. A repair can reset a check between writers even though that check does not statically depend on the consolidator. An optional writer can be skipped on its own after other work in its child closes.
+Each unit reuses the existing consolidation attempts and attribution. A repair can reset a check between writers even though that check does not statically depend on the consolidator. An optional writer without an open conflict can be skipped on its own only when another writer of that child is closed.
 
 ## Verification
 
@@ -13,7 +13,7 @@ Each unit reuses the existing consolidation attempts and attribution. A repair c
 
 ## Walk results
 
-`e2e/included_walk_test.go` has two walks. They run two child seeds (0 and 3) and one list seed (3) in the normal suite. `HARO_INCLUDED_CHILDREN_WALK_SEEDS` and `HARO_INCLUDED_LISTS_WALK_SEEDS` set a larger count.
+`e2e/included_walk_test.go` has two walks. They run two child seeds (0 and 3) and one list seed (0) in the normal suite. `HARO_INCLUDED_CHILDREN_WALK_SEEDS` and `HARO_INCLUDED_LISTS_WALK_SEEDS` set a larger count.
 
 - Before review, 200 seeds of each walk passed. The children walk took about 350 seconds, and the lists walk took about 400 seconds per 100 seeds.
 - The last 200-seed lists run found two faults in the walk, none in the engine. Seed 88: the order check looked at the final history and at the state of the `c` steps, so it flagged earlier work that was reopened after `c` had joined. It now checks, at each new `c` commit, that everything of `b` is completed or skipped. Seed 100: the walk closed a `c` item by hand while `b` was reopened, which `next` had not offered; Haro refused it with `not_its_turn`, as it should.
@@ -37,6 +37,13 @@ Each unit reuses the existing consolidation attempts and attribution. A repair c
 - With two test workers, the PR's default end-to-end cases took 39.275 seconds without race instrumentation. The same selection took 41.200 seconds with `-race`, including the 2.950 seconds measured for end-to-end harness startup with no tests selected. That gives 38.250 seconds for the added cases as an estimate of their cost over main.
 - Both expanded walks passed 200 seeds each in 1296.903 seconds combined with two test workers. After the list ordering correction, the new start-order invariant held throughout, and the runs found no further failures.
 - The broader parallel-related race selection passed, with 305.242 seconds in the end-to-end package. The internal suite, `golangci-lint` and `GOOS=windows go vet ./...` passed. The workflow's test step runs the full suite.
+
+### Final review corrections
+
+- The reopened writer and the never-run optional writer both reproduced an accepted skip while the sole writer with a joined commit was reopened. Both now receive the existing refusal for joined work, and the regression checks that the branch and reopen feedback survive. The conflict guidance already withheld skip when the unit had a joined commit.
+- The default list walk uses seed 0, which reproduced the earlier list start-order defect.
+- A plain `GET /` reproduced the quota proxy failure. It now receives HTTP 400 without failing the test. A CONNECT with the wrong host or an Authorization header still fails and reports the method and host.
+- Twenty seeds of each included-workflow walk passed alongside both skip regressions, the prepared-solution check and the quota test. The focused run took 123.654 seconds with two test workers.
 
 The orchestrator owns the comparison with v0.7.0.
 

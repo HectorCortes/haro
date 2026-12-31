@@ -31,7 +31,7 @@ func TestIncludedChildrenWalk(t *testing.T) {
 }
 
 func TestIncludedListsWalk(t *testing.T) {
-	for _, seed := range walkSeeds(t, "HARO_INCLUDED_LISTS_WALK_SEEDS", 3) {
+	for _, seed := range walkSeeds(t, "HARO_INCLUDED_LISTS_WALK_SEEDS", 0) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			t.Parallel()
 			walkIncludedLists(t, seed)
