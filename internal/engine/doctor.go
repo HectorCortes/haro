@@ -322,6 +322,9 @@ func (e *Engine) doctorSteps(flows []*workflow.Workflow, clis map[string]*doctor
 			}
 			var names, missingConfig []string
 			firstUsable := ""
+			if step.Consolidator && len(step.Agents) == 0 {
+				continue // the writers' own candidates are checked separately
+			}
 			for _, candidate := range step.Agents {
 				name := candidate.Harness
 				names = append(names, name)

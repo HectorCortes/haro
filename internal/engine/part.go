@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,7 +89,7 @@ func usesParallelSlot(def *workflow.Step) bool {
 func (s *session) itemLeftOut(group, item string) bool {
 	return slices.ContainsFunc(s.steps, func(st store.Step) bool {
 		def := s.flow.Step(st.ID)
-		return def.Group == group && def.Item.ID == item && st.Status == skipped && isPart(def)
+		return def.Group == group && def.Item.ID == item && st.Status == skipped && isPart(def) && !def.Consolidator
 	})
 }
 
@@ -125,8 +126,12 @@ func (s *session) itemWriter(def *workflow.Step) *store.Step {
 	if !def.Parallel || def.Item == nil || discardsChanges(def) {
 		return nil
 	}
+	conflict := s.conflictWriter(def)
 	for i := range s.steps {
 		st := &s.steps[i]
+		if conflict != nil && st.ID == conflict.ID {
+			continue
+		}
 		other := s.flow.Step(st.ID)
 		if other.ID != def.ID && other.Group == def.Group && !discardsChanges(other) && other.Item.ID == def.Item.ID &&
 			(st.Status == running || st.Status == awaitingClose) {
@@ -333,10 +338,18 @@ type partJoin struct {
 	Base, Tip, Joined                          string
 	Original, BeforeHook, AfterHook, HookPatch string
 	Attempt                                    int
-	ByHand                                     bool     `json:",omitempty"`
-	ConflictEvents                             int      `json:",omitempty"`
-	NotInBranch                                []string `json:",omitempty"`
-	Warning                                    string   `json:",omitempty"`
+	ByHand                                     bool                  `json:",omitempty"`
+	ConflictEvents                             int                   `json:",omitempty"`
+	NotInBranch                                []string              `json:",omitempty"`
+	Warning                                    string                `json:",omitempty"`
+	ConsolidatedBy                             string                `json:",omitempty"`
+	Edited                                     bool                  `json:",omitempty"`
+	ConsolidationChanges                       *consolidationChanges `json:",omitempty"`
+	RetryBase, RetryOriginal                   string                `json:",omitempty"`
+}
+
+func (j partJoin) appliedPart() (base, original string) {
+	return cmp.Or(j.RetryBase, j.Base), cmp.Or(j.RetryOriginal, j.Original)
 }
 
 func (s *session) joinPath(step string) string {
@@ -379,7 +392,8 @@ func (s *session) recoverPart(ctx context.Context, step string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if record != nil && record.Original == join.Original && record.Tip == join.Tip {
+	_, applied := join.appliedPart()
+	if record != nil && record.Original == applied && record.Tip == join.Tip {
 		if st, _, err := s.step(step); err == nil {
 			if err := s.saveConflictState(ctx, st, record, &join.ConflictEvents); err != nil {
 				return "", err
@@ -561,7 +575,8 @@ func (s *session) settlePart(ctx context.Context, st *store.Step) error {
 	if err != nil {
 		return err
 	}
-	res := &StepResult{NotInBranch: join.NotInBranch, Warning: join.Warning, joinedByHand: join.ByHand}
+	res := &StepResult{}
+	res.joinEvidence(join)
 	if join.Attempt == 0 && exists(repo.Dir) {
 		var evidence partEvidence
 		if err := s.capturePartEvidence(ctx, st, repo, &evidence, false); err != nil {
@@ -636,18 +651,38 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		base, snapshotBase = record.Tip, record.Marked
 	}
 	join := partJoin{Base: base, Tip: tip, Attempt: st.Attempt, ByHand: record != nil}
+	if record != nil {
+		join.ConsolidatedBy, join.Edited, join.ConsolidationChanges = record.ConsolidatedBy, record.Edited, record.Changes
+		if record.Retry {
+			if tip == record.Tip {
+				return "", s.conflictAnswer(ctx, st, repo.Dir, record)
+			}
+			join.RetryBase, join.RetryOriginal = record.Base, record.Original
+		}
+	}
 	join.Original, err = repo.PartSnapshot(ctx, snapshotBase, s.uncommitted())
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
 	}
-	saved, err := repo.PartForJoin(ctx, base, join.Original, s.uncommitted())
+	if record != nil && record.CheckedSnapshot != "" && join.Original != record.CheckedSnapshot {
+		files, err := repo.PartChangedPaths(ctx, record.CheckedSnapshot, join.Original)
+		if err != nil {
+			return "", err
+		}
+		if len(files) > 0 {
+			return "", changedConsolidationFiles(repo, st.ID, files)
+		}
+	}
+	appliedBase, appliedOriginal := join.appliedPart()
+	saved, err := repo.PartForJoin(ctx, appliedBase, appliedOriginal, s.uncommitted())
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
 	}
 	if err := checkPartGitlinks(ctx, repo, saved, group); err != nil {
 		return "", err
 	}
-	if saved != base {
+	needsCommit := saved != appliedBase || join.ConsolidatedBy != ""
+	if needsCommit {
 		files, err := repo.PartObstructions(ctx, join.Original, tip)
 		if err != nil {
 			return "", fail("commit_failed", "%v", err)
@@ -657,7 +692,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		}
 	}
 	var warning string
-	if record != nil {
+	if record != nil && !record.Retry {
 		warning, err = unmarkedWarning(repo, record.Unmarked)
 		if err != nil {
 			return "", err
@@ -685,11 +720,17 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		}
 	}()
 	head = tip
-	if saved != base {
+	if needsCommit {
 		if err := repo.ResetPart(ctx, "--mixed", join.Original); err != nil {
 			return "", err
 		}
-		if files, err := repo.ApplyPart(ctx, tip, saved); err != nil {
+		policy := s.flow.Step(group).Consolidate
+		diff3 := (s.consolidator(s.flow.Step(st.ID)) != nil || s.flow.Step(st.ID).Consolidator) && (policy == nil || !policy.Ask)
+		if saved == appliedBase {
+			if err := repo.CheckoutPartTip(ctx, tip); err != nil {
+				return "", fail("commit_failed", "%v", err)
+			}
+		} else if files, err := repo.ApplyPart(ctx, tip, saved, diff3); err != nil {
 			return "", s.recordPartConflict(ctx, st, repo, join, files, err)
 		}
 		join.BeforeHook, err = repo.PartIndexTree(ctx)
@@ -745,7 +786,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJoin, message, group string) error {
 	exclude := s.uncommitted()
 	for attempt := 0; ; attempt++ {
-		output, commitErr := repo.CommitJoined(ctx, message, join.Tip, exclude)
+		output, commitErr := repo.CommitJoined(ctx, message, join.Tip, exclude, join.ConsolidatedBy != "")
 		if err := checkPartIndex(ctx, repo, group, exclude); err != nil {
 			return err
 		}

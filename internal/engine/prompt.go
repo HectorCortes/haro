@@ -247,6 +247,11 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		stepName = s.flow.Compare.Step
 	}
 	asked("Step: "+stepName, def.InstructionsText)
+	if writer := s.conflictWriter(def); writer != nil {
+		if err := s.consolidationContext(ctx, def, writer, asked); err != nil {
+			return "", err
+		}
+	}
 	if def.Item != nil {
 		asked(s.itemContext(def))
 	}

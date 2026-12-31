@@ -104,6 +104,14 @@ func (r Repo) PartChangedPaths(ctx context.Context, before, after string) ([]str
 	return splitPaths(out), err
 }
 
+// PartPathVersion identifies a path by its Git mode and contents. A missing
+// path has an empty version, including when one side deleted it.
+func (r Repo) PartPathVersion(ctx context.Context, tree, name string) (string, error) {
+	entry, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-z", tree, "--", name)
+	version, _, _ := strings.Cut(entry, "\t")
+	return version, err
+}
+
 // Gitlinks lists gitlinks in a tree, or in the index if tree is empty.
 // Gitlinks need no .gitmodules entry.
 func (r Repo) Gitlinks(ctx context.Context, tree string) ([]string, error) {

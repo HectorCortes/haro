@@ -37,7 +37,13 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continui
 	} else {
 		end := s.exec.HeadCommit
 		var err error
-		if hasOwnFolder(def) {
+		if writer := s.conflictWriter(def); writer != nil {
+			record, err := s.readPartConflict(writer.ID)
+			if err != nil {
+				return "", err
+			}
+			end = record.Tip
+		} else if hasOwnFolder(def) {
 			if commit, marked := s.copyCommit(def.ID); marked {
 				end = commit
 			}

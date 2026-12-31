@@ -143,7 +143,7 @@ func (w *Workflow) Repeat(created []Repetition) {
 				if g.Parallel {
 					for _, earlier := range steps[at].Repeated {
 						_, id, _ := strings.Cut(earlier, "@")
-						if id != c.Item.ID && (s.Type == Command || slices.Contains(c.Item.After, id)) {
+						if id != c.Item.ID && (s.Type == Command || s.Consolidator || slices.Contains(c.Item.After, id)) {
 							s.After = append(s.After, earlier)
 						}
 					}

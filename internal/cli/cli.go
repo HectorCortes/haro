@@ -53,7 +53,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro step complete <execution> <step> [--message T] [--accept-changes]
   haro step reopen <execution> <step> (--feedback T | --feedback-file F) [--cascade]
   haro step skip <execution> <step> --reason T
-  haro step allow <execution> <step> [--path FOLDER] [--access read|write] [--command TEXT]   after the user approves the access
+  haro step allow <execution> <step> [--path FOLDER] [--access read|write] [--command TEXT]   approve access or grant one consolidation attempt
   haro step cancel <execution> <step>
   haro step output <execution> <step>
   haro cancel <execution>

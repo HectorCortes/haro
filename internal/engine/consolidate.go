@@ -1,0 +1,660 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/store"
+	"github.com/HectorCortes/haro/internal/workflow"
+)
+
+const (
+	cleanJoin             = "joined without a conflict"
+	manualJoin            = "solved by hand"
+	reopenedConsolidation = "reopened"
+)
+
+func (s *session) consolidator(writer *workflow.Step) *store.Step {
+	if !isPart(writer) || writer.Consolidator {
+		return nil
+	}
+	for _, member := range s.flow.Step(writer.Group).Steps {
+		if member.Consolidator {
+			st, _, _ := s.step(workflow.ItemStep(member.ID, writer.Item.ID))
+			return st
+		}
+	}
+	return nil
+}
+
+func (s *session) conflictWriter(def *workflow.Step) *store.Step {
+	if def == nil || !def.Consolidator {
+		return nil
+	}
+	for _, id := range def.DependsOn {
+		st, writer, err := s.step(id)
+		if err == nil && isPart(writer) && writer.Group == def.Group && st.Status == awaitingClose && exists(s.partConflictPath(id)) {
+			return st
+		}
+	}
+	return nil
+}
+
+func (s *session) waitingConsolidation(st *store.Step, def *workflow.Step) bool {
+	return def.Consolidator && st.Status == pending && st.Reason != reopenedConsolidation && st.Reason != accessDecided && s.conflictWriter(def) == nil
+}
+
+func activeConsolidation(st *store.Step) bool {
+	return st != nil && (st.Status == running || st.Status == awaitingClose)
+}
+
+func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step) (*workflow.Step, error) {
+	if !def.Consolidator {
+		return def, nil
+	}
+	copy := *def
+	writer := s.conflictWriter(def)
+	if writer == nil {
+		events, err := s.st.Events(ctx, s.exec.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, event := range slices.Backward(events) {
+			if event.Type == joinConflict && slices.Contains(def.DependsOn, event.Step) {
+				writer, _, _ = s.step(event.Step)
+				break
+			}
+		}
+	}
+	if writer != nil {
+		original := s.flow.Step(writer.ID)
+		if len(copy.Agents) == 0 {
+			copy.Agents = original.Agents
+		}
+		copy.TimeoutSeconds = original.TimeoutSeconds
+		if s.conflictWriter(def) != nil && copy.InstructionsText == "" {
+			copy.InstructionsText = fmt.Sprintf("Git could not join the work of %s with the branch. Solve it in this folder. The marks show the branch's version, the original one and the part's version; HEAD is the branch. Keep what both parts wanted, and change only what that needs, also in other files if necessary. Leave no marks. If the parts contradict each other, do not choose: report \"fail\" and say where. Run the tests that you can.", writer.ID)
+		}
+	}
+	if copy.InstructionsText == "" {
+		copy.InstructionsText = "Use the test output and feedback to repair the joined work. Keep what both parts wanted. Run the tests that you can."
+	}
+	return &copy, nil
+}
+
+func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Step, accept bool) error {
+	if err := s.joinErrors[writer.ID]; err != nil {
+		return err
+	}
+	repo, err := s.stepRepo(writer.ID)
+	if err != nil {
+		return err
+	}
+	if !exists(repo.Dir) {
+		return fail("worktree_missing", "the folder of %s is gone; reopen the writing step", writer.ID)
+	}
+	record, err := s.readPartConflict(writer.ID)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return fail("join_recovery_failed", "the conflict record of %s is missing", writer.ID)
+	}
+	snapshot, err := s.checkConsolidationEdits(ctx, repo, writer.ID, record, accept)
+	if err != nil {
+		return err
+	}
+	if snapshot == record.Marked && !record.Edited && record.Tip != s.repo.BranchCommit(ctx, s.exec.Branch) {
+		return fail("branch_moved", "the branch moved after the conflict of %s. Join it again first: haro step complete %s %s", writer.ID, s.exec.ID, writer.ID)
+	}
+	if record.Edited {
+		record.Seen = snapshot
+		return s.writePartConflict(writer.ID, record)
+	}
+	return nil
+}
+
+func (s *session) checkConsolidationEdits(ctx context.Context, repo gitrepo.Repo, writer string, record *partConflictRecord, accept bool) (string, error) {
+	snapshot, err := repo.PartSnapshot(ctx, record.Marked, s.uncommitted())
+	if err != nil {
+		return "", err
+	}
+	seen := cmp.Or(record.Seen, record.Marked)
+	if snapshot != seen {
+		files, err := repo.PartChangedPaths(ctx, seen, snapshot)
+		if err != nil {
+			return "", err
+		}
+		if len(files) > 0 {
+			if !accept {
+				return "", changedConsolidationFiles(repo, writer, files)
+			}
+			record.Edited = true
+		}
+	}
+	return snapshot, nil
+}
+
+func changedConsolidationFiles(repo gitrepo.Repo, writer string, files []string) error {
+	return fail("changed_by_hand", "files in the folder of %s changed while no agent was running: %s. If these are the user's edits, repeat with --accept-changes.", writer, brief(files)).with("files", files).with("worktree", repo.Dir)
+}
+
+func (s *session) settleConsolidationFolder(ctx context.Context, writer *store.Step, a *store.Attempt) {
+	err := s.seeConsolidationFolder(ctx, writer, s.active(), a.Status == succeeded)
+	if err != nil && a.Status == succeeded {
+		a.Status, a.Reason, a.Message = failed, "snapshot_failed", err.Error()
+		if isCode(err, "unresolved_conflicts") {
+			a.Reason = "unresolved_conflicts"
+		}
+	}
+}
+
+func (s *session) seeConsolidationFolder(ctx context.Context, writer *store.Step, repo gitrepo.Repo, check bool) error {
+	record, err := s.readPartConflict(writer.ID)
+	if err != nil || record == nil {
+		return err
+	}
+	record.Seen, err = repo.PartSnapshot(ctx, record.Marked, s.uncommitted())
+	if err != nil {
+		return err
+	}
+	if err := s.writePartConflict(writer.ID, record); err != nil {
+		return err
+	}
+	if check {
+		return checkConsolidationMarks(ctx, repo, record, record.Seen)
+	}
+	return nil
+}
+
+func checkConsolidationMarks(ctx context.Context, repo gitrepo.Repo, record *partConflictRecord, snapshot string) error {
+	paths, err := repo.PartChangedPaths(ctx, record.Marked, snapshot)
+	if err != nil {
+		return err
+	}
+	return checkPartMarks(ctx, repo, record, paths)
+}
+
+type consolidationChanges struct {
+	OtherFiles []string          `json:"other_files"`
+	OneSide    map[string]string `json:"one_side"`
+}
+
+type consolidationBudget struct {
+	Used    int `json:"attempts_used"`
+	Allowed int `json:"attempts_allowed"`
+}
+
+// ConsolidationView reports the current policy and the files to review.
+type ConsolidationView struct {
+	Step string `json:"step"`
+	consolidationBudget
+	consolidationChanges
+}
+
+func (s *session) asksBeforeConsolidation(def *workflow.Step) bool {
+	policy := s.flow.Step(def.Group).Consolidate
+	return policy != nil && policy.Ask
+}
+
+func (s *session) consolidationBudget(ctx context.Context, def *workflow.Step) (consolidationBudget, error) {
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return consolidationBudget{}, err
+	}
+	return s.budgetFromEvents(def, events)
+}
+
+func (s *session) budgetFromEvents(def *workflow.Step, events []store.Event) (consolidationBudget, error) {
+	var budget consolidationBudget
+	if !s.asksBeforeConsolidation(def) {
+		budget.Allowed = 2
+	}
+	for _, event := range events {
+		if event.Step != def.ID {
+			continue
+		}
+		if event.Type == "consolidation_allowed" {
+			budget.Allowed++
+		} else if strings.HasPrefix(event.Type, "attempt_") && event.Type != "attempt_started" {
+			var detail struct {
+				UsesAttempt bool `json:"uses_attempt"`
+			}
+			if err := json.Unmarshal(event.Detail, &detail); err != nil {
+				return budget, err
+			}
+			if detail.UsesAttempt {
+				budget.Used++
+			}
+		}
+	}
+	return budget, nil
+}
+
+func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, events []store.Event) (*ConsolidationView, gitrepo.Repo, error) {
+	budget, err := s.budgetFromEvents(def, events)
+	if err != nil {
+		return nil, gitrepo.Repo{}, err
+	}
+	v := &ConsolidationView{consolidationBudget: budget, consolidationChanges: consolidationChanges{OtherFiles: []string{}, OneSide: map[string]string{}}}
+	if writer := s.conflictWriter(def); writer != nil {
+		v.Step = writer.ID
+		repo, err := s.stepRepo(writer.ID)
+		if err != nil || !exists(repo.Dir) {
+			return v, repo, err
+		}
+		record, err := s.readPartConflict(writer.ID)
+		if err != nil {
+			return nil, repo, err
+		}
+		if record != nil && record.Seen != "" {
+			changes, err := compareConsolidation(ctx, repo, record, record.Seen)
+			if err != nil {
+				return nil, repo, err
+			}
+			v.consolidationChanges = *changes
+		}
+		return v, repo, nil
+	}
+	for _, event := range slices.Backward(events) {
+		if event.Step != def.ID || event.Type != "step_completed" {
+			continue
+		}
+		var detail struct {
+			Writer  string
+			Changes *consolidationChanges
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return nil, gitrepo.Repo{}, err
+		}
+		if detail.Writer != "" {
+			v.Step = detail.Writer
+			if detail.Changes != nil {
+				v.consolidationChanges = *detail.Changes
+			}
+			break
+		}
+	}
+	return v, gitrepo.Repo{}, nil
+}
+
+func (s *session) consolidationForFailedCheck(def *workflow.Step) *store.Step {
+	if !def.Parallel || def.Item == nil || def.Type != workflow.Command && !discardsChanges(def) {
+		return nil
+	}
+	ancestors := s.flow.Ancestors(def.ID)
+	for _, d := range s.flow.Step(def.Group).Steps {
+		if d.Consolidator {
+			id := workflow.ItemStep(d.ID, def.Item.ID)
+			if st, _, err := s.step(id); err == nil && st.Status == completed && ancestors[id] {
+				return st
+			}
+		}
+	}
+	return nil
+}
+
+func (s *session) consolidationChoices(ctx context.Context, def *workflow.Step, writer *store.Step) ([]string, error) {
+	choices := []string{fmt.Sprintf("haro step allow %s %s", s.exec.ID, def.ID)}
+	if writer == nil {
+		return append(choices, "haro cancel "+s.exec.ID), nil
+	}
+	choices = append(choices, fmt.Sprintf("haro step complete %s %s --accept-changes", s.exec.ID, writer.ID),
+		fmt.Sprintf("haro step reopen %s %s", s.exec.ID, writer.ID))
+	joined, err := s.itemHasJoinedCommit(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	if !joined {
+		choices = append(choices, fmt.Sprintf("haro step skip %s %s --reason <text>", s.exec.ID, def.ID))
+	}
+	return choices, nil
+}
+
+func (s *session) checkConsolidationBudget(ctx context.Context, def *workflow.Step) error {
+	if !def.Consolidator {
+		return nil
+	}
+	budget, err := s.consolidationBudget(ctx, def)
+	if err != nil || budget.Used < budget.Allowed {
+		return err
+	}
+	writer := s.conflictWriter(def)
+	choices, err := s.consolidationChoices(ctx, def, writer)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s has used its %d attempts, and Haro starts no agent for it until the user decides.", def.ID, budget.Allowed)
+	if s.asksBeforeConsolidation(def) {
+		text = fmt.Sprintf("%s starts no agent until the user decides: the workflow says consolidate: ask.", def.ID)
+	}
+	step := def.ID
+	if writer != nil {
+		step = writer.ID
+	}
+	repo, err := s.stepRepo(step)
+	if err != nil {
+		return err
+	}
+	return fail("attempts_used", "%s %s", text, strings.Join(choices, "; ")).with("used", budget.Used).
+		with("allowed", budget.Allowed).with("worktree", repo.Dir)
+}
+
+func usesConsolidationAttempt(a *store.Attempt, alternative bool) bool {
+	if a.Status == cancelled || a.Reason == accessNeeded {
+		return false
+	}
+	switch a.Reason {
+	case "setup_failed", "scratch_failed", "start_failed":
+		return false
+	case "agent_failed":
+		return !alternative
+	default:
+		return true
+	}
+}
+
+func (s *session) allowConsolidation(ctx context.Context, st *store.Step, def *workflow.Step, folder, command, mode string) (*StatusView, error) {
+	if folder != "" || command != "" || mode != "" {
+		return nil, fail("invalid_argument", "giving a consolidation attempt does not take --path, --command or --access")
+	}
+	if s.waitingConsolidation(st, def) || st.Status == skipped || st.Status == running {
+		return nil, fail("invalid_state", "%s has no consolidation attempt to allow while it is %s", st.ID, st.Status)
+	}
+	budget, err := s.consolidationBudget(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	if left := budget.Allowed - budget.Used; left > 0 {
+		attempts := "attempt"
+		if left != 1 {
+			attempts += "s"
+		}
+		return nil, fail("invalid_state", "%s still has %d %s; run it", st.ID, left, attempts)
+	}
+	if err := s.st.Update(ctx, func(tx *store.Tx) {
+		tx.Event(s.exec.ID, st.ID, "consolidation_allowed", map[string]any{"allowed": budget.Allowed + 1})
+	}); err != nil {
+		return nil, err
+	}
+	return s.view(ctx)
+}
+
+func compareConsolidation(ctx context.Context, repo gitrepo.Repo, r *partConflictRecord, snapshot string) (*consolidationChanges, error) {
+	changes := &consolidationChanges{OtherFiles: []string{}, OneSide: map[string]string{}}
+	branch, err := repo.PartChangedPaths(ctx, r.Base, r.Tip)
+	if err != nil {
+		return nil, err
+	}
+	part, err := repo.PartChangedPaths(ctx, r.Base, r.Original)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := repo.PartChangedPaths(ctx, r.Marked, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range resolved {
+		if !slices.Contains(branch, file) && !slices.Contains(part, file) && !slices.Contains(r.Files, file) {
+			changes.OtherFiles = append(changes.OtherFiles, file)
+		}
+	}
+	for _, file := range r.Files {
+		branch, err := repo.PartPathVersion(ctx, r.Tip, file)
+		if err != nil {
+			return nil, err
+		}
+		part, err := repo.PartPathVersion(ctx, r.Original, file)
+		if err != nil {
+			return nil, err
+		}
+		if branch == part {
+			continue
+		}
+		version, err := repo.PartPathVersion(ctx, snapshot, file)
+		if err != nil {
+			return nil, err
+		}
+		switch version {
+		case branch:
+			changes.OneSide[file] = "branch"
+		case part:
+			changes.OneSide[file] = "part"
+		}
+	}
+	return changes, nil
+}
+
+func (s *session) closeConsolidation(ctx context.Context, st, writer *store.Step, message string, accept bool) (*StepResult, error) {
+	def := s.flow.Step(writer.ID)
+	if err := s.joinErrors[writer.ID]; err != nil {
+		return nil, err
+	}
+	if err := s.partCloseBlocker(def); err != nil {
+		return nil, err
+	}
+	repo, err := s.stepRepo(writer.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists(repo.Dir) {
+		return nil, fail("worktree_missing", "the folder of %s is gone; reopen the writing step", writer.ID)
+	}
+	s.stepWT = repo
+	if err := checkPartIndex(ctx, repo, def.Group, s.uncommitted()); err != nil {
+		return nil, err
+	}
+	record, err := s.readPartConflict(writer.ID)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil {
+		return nil, fail("join_recovery_failed", "the conflict record of %s is missing", writer.ID)
+	}
+	if accept {
+		if err := checkPartMarks(ctx, repo, record, nil); err != nil {
+			return nil, err
+		}
+	}
+	snapshot, err := s.checkConsolidationEdits(ctx, repo, writer.ID, record, accept)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkConsolidationMarks(ctx, repo, record, snapshot); err != nil {
+		return nil, err
+	}
+	if !accept {
+		if strays := s.strays(ctx, repo); len(strays) > 0 {
+			return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout: %s; use --accept-changes if they belong to the task", st.ID, brief(strays)).with("files", strays)
+		}
+	}
+	record.Changes, err = compareConsolidation(ctx, repo, record, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	record.ConsolidatedBy = st.ID
+	record.CheckedSnapshot = snapshot
+	res := &StepResult{Step: st.ID, Attempts: []AttemptView{}}
+	if err := s.closeStep(ctx, writer, def, message, res, record); err != nil {
+		return nil, err
+	}
+	return s.result(ctx, st, res)
+}
+
+func consolidationDir(group string) string {
+	return path.Join(artifactsDir, strings.ReplaceAll(group, ".", "/"), workflow.ConsolidationFolder)
+}
+
+func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, writer *store.Step, section func(string, string)) error {
+	r, err := s.readPartConflict(writer.ID)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return fmt.Errorf("the conflict record of %s is missing", writer.ID)
+	}
+	repo := s.active()
+	var conflict strings.Builder
+	fmt.Fprintf(&conflict, "Conflicting files: %s. HEAD at the conflict was %s.", strings.Join(r.Files, ", "), r.Tip)
+	if s.asksBeforeConsolidation(def) {
+		conflict.WriteString(" This workflow uses the user's Git conflict style. If it omits the original version, read the writer's diff for that version.")
+	}
+	for _, file := range r.Unmarked {
+		branch, err := repo.PartPathVersion(ctx, r.Tip, file)
+		if err != nil {
+			return err
+		}
+		part, err := repo.PartPathVersion(ctx, r.Original, file)
+		if err != nil {
+			return err
+		}
+		verb := func(version string) string {
+			if version == "" {
+				return "deleted"
+			}
+			return "changed"
+		}
+		fmt.Fprintf(&conflict, "\n- %s has no marks: the branch %s it and the part %s it.", file, verb(branch), verb(part))
+	}
+	section("Conflict", conflict.String())
+	root, err := os.OpenRoot(repo.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	dir := consolidationDir(def.Group)
+	if err := checkArtifactsDir(root); err != nil {
+		return err
+	}
+	for p := dir; p != artifactsDir; p = path.Dir(p) {
+		info, err := root.Lstat(p)
+		if err == nil && !info.IsDir() {
+			return fail("invalid_artifacts", "%s must be a directory in the worktree", p)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	writePatch := func(name, patch string) (string, error) {
+		filename := path.Join(dir, name+".patch")
+		if err := root.Remove(filename); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		if err := root.WriteFile(filename, []byte(patch), 0o644); err != nil {
+			return "", err
+		}
+		return filepath.Join(repo.Dir, filepath.FromSlash(filename)), nil
+	}
+	part := func(step, name, patch string, attempt int) error {
+		filename, err := writePatch(name, patch)
+		if err != nil {
+			return err
+		}
+		var body strings.Builder
+		if source := s.flow.Step(step); source != nil && source.Item != nil {
+			fmt.Fprintf(&body, "Item %s: %s\n\n%s\n\n", source.Item.ID, source.Item.Title, source.Item.Details)
+		}
+		fmt.Fprintf(&body, "Diff: %s\n", filename)
+		attempts, err := s.st.Attempts(ctx, s.exec.ID, step)
+		if err != nil {
+			return err
+		}
+		for _, a := range attempts {
+			if a.Number > attempt {
+				break
+			}
+			if a.Feedback != "" {
+				fmt.Fprintf(&body, "\nFeedback: %s\n", a.Feedback)
+			}
+			if a.Number == attempt && a.Result != nil {
+				result, err := json.Marshal(a.Result)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(&body, "\nReported result: %s\n", result)
+			}
+		}
+		section("Part: "+step, body.String())
+		return nil
+	}
+	patch, err := os.ReadFile(r.agentPatch(s.evidenceDir(writer.ID, r.Attempt)))
+	if err != nil {
+		return err
+	}
+	if err := part(writer.ID, writer.ID, string(patch), r.Attempt); err != nil {
+		return err
+	}
+	if r.ByHand {
+		patch, err := repo.PartPatch(ctx, r.Base, r.Original, nil)
+		if err != nil {
+			return err
+		}
+		file, err := writePatch(writer.ID+"-previous-solution", patch)
+		if err != nil {
+			return err
+		}
+		section("Previous solution", "Diff: "+file)
+	}
+	base, _ := s.copyCommit(writer.ID)
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if event.Type != "step_completed" || event.Step == writer.ID {
+			continue
+		}
+		var close struct {
+			Attempt int
+			Commit  string
+		}
+		if err := json.Unmarshal(event.Detail, &close); err != nil {
+			return err
+		}
+		if close.Commit == "" || repo.IsAncestor(ctx, close.Commit, cmp.Or(base, r.Base)) || !repo.IsAncestor(ctx, close.Commit, r.Tip) {
+			continue
+		}
+		patch, err := repo.PartPatch(ctx, close.Commit+"^", close.Commit, nil)
+		if err != nil {
+			return err
+		}
+		if err := part(event.Step, fmt.Sprintf("%s-%d", event.Step, close.Attempt), patch, close.Attempt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *session) skipCleanConsolidation(tx *store.Tx, st *store.Step, manual bool) {
+	k := s.consolidator(s.flow.Step(st.ID))
+	if k == nil || done(k.Status) {
+		return
+	}
+	if manual {
+		k.Status, k.Reason = pending, manualJoin
+	}
+	ready := !slices.ContainsFunc(s.flow.Step(k.ID).DependsOn, func(id string) bool {
+		other, _, err := s.step(id)
+		return err == nil && id != st.ID && !done(other.Status)
+	})
+	if ready {
+		if k.Reason != manualJoin {
+			k.Reason = cleanJoin
+		}
+		k.Status = skipped
+		tx.Event(s.exec.ID, k.ID, "step_skipped", map[string]any{"reason": k.Reason})
+	}
+	tx.SaveStep(s.exec.ID, k)
+}

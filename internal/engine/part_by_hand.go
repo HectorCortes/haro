@@ -20,7 +20,14 @@ type partConflictRecord struct {
 	Base, Original, Tip, Marked string
 	Attempt                     int
 	ByHand                      bool
-	AgentPatch                  string `json:",omitempty"`
+	AgentPatch                  string                `json:",omitempty"`
+	Seen                        string                `json:",omitempty"`
+	Edited                      bool                  `json:",omitempty"`
+	SavedArtifacts              bool                  `json:",omitempty"`
+	Retry                       bool                  `json:"-"`
+	CheckedSnapshot             string                `json:"-"`
+	ConsolidatedBy              string                `json:"-"`
+	Changes                     *consolidationChanges `json:"-"`
 }
 
 func (r *partConflictRecord) agentPatch(evidence string) string {
@@ -94,6 +101,10 @@ func (s *session) saveConflictState(ctx context.Context, st *store.Step, record 
 	st.Reason = joinConflict
 	return s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(s.exec.ID, st)
+		if k := s.consolidator(s.flow.Step(st.ID)); k != nil {
+			k.Status, k.Reason = pending, joinConflict
+			tx.SaveStep(s.exec.ID, k)
+		}
 		if logEvent {
 			tx.Event(s.exec.ID, st.ID, joinConflict, map[string]any{"attempt": st.Attempt, "files": record.Files})
 		}
@@ -112,6 +123,25 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 	action += ", or let the user solve it in " + dir + " and then close it with 'haro step complete --accept-changes'. The files there show both versions between git's marks; HEAD is the branch."
 	if len(record.Unmarked) > 0 {
 		action += " These have no marks: " + brief(record.Unmarked) + ". The user keeps, changes or deletes each one."
+	}
+	if k := s.consolidator(s.flow.Step(st.ID)); k != nil {
+		def := s.flow.Step(k.ID)
+		budget, err := s.consolidationBudget(ctx, def)
+		if err != nil {
+			return err
+		}
+		if budget.Used < budget.Allowed {
+			action = fmt.Sprintf("Run the consolidation step with 'haro step run %s %s --detach'.", s.exec.ID, k.ID)
+		} else {
+			choices, err := s.consolidationChoices(ctx, def, st)
+			if err != nil {
+				return err
+			}
+			action = "Ask the user which action to take: " + strings.Join(choices, "; ") + "."
+		}
+		if len(record.Unmarked) > 0 {
+			action += " These have no marks: " + brief(record.Unmarked) + "."
+		}
 	}
 	patch := record.agentPatch(s.evidenceDir(st.ID, record.Attempt))
 	action += " The agent's version is saved in " + patch + "."
@@ -138,7 +168,8 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	if err != nil {
 		return err
 	}
-	if err := repo.RestoreExcludedPartEdits(ctx, join.Base, join.Original, join.Tip, s.uncommitted()); err != nil {
+	base, original := join.appliedPart()
+	if err := repo.RestoreExcludedPartEdits(ctx, base, original, join.Tip, s.uncommitted()); err != nil {
 		return err
 	}
 	marked, err := repo.PartSnapshot(ctx, join.Tip, s.uncommitted())
@@ -152,15 +183,22 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 		return err
 	}
 	record := partConflictRecord{Files: files, Unmarked: unmarked, Marks: marks,
-		Base: join.Base, Original: join.Original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand}
-	if err := s.saveConflictPatch(ctx, st.ID, repo, &record); err != nil {
+		Base: base, Original: original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand,
+		SavedArtifacts: join.ConsolidatedBy != ""}
+	if join.RetryOriginal != "" {
+		previous, err := s.readPartConflict(st.ID)
+		if err != nil {
+			return err
+		}
+		if previous == nil {
+			return fmt.Errorf("the previous conflict record of %s is missing", st.ID)
+		}
+		record.Attempt, record.AgentPatch, record.ByHand = previous.Attempt, previous.AgentPatch, previous.ByHand
+		record.SavedArtifacts = previous.SavedArtifacts || previous.Seen != ""
+	} else if err := s.saveConflictPatch(ctx, st.ID, repo, &record, join.ConsolidatedBy != ""); err != nil {
 		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	if err := writeOnce(s.partConflictPath(st.ID), string(data)); err != nil {
+	if err := s.writePartConflict(st.ID, &record); err != nil {
 		return err
 	}
 	if err := s.saveConflictState(ctx, st, &record, &join.ConflictEvents); err != nil {
@@ -172,7 +210,15 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	return s.conflictAnswer(ctx, st, repo.Dir, &record)
 }
 
-func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitrepo.Repo, record *partConflictRecord) error {
+func (s *session) writePartConflict(step string, record *partConflictRecord) error {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return writeOnce(s.partConflictPath(step), string(data))
+}
+
+func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitrepo.Repo, record *partConflictRecord, consolidated bool) error {
 	patch, err := repo.PartPatch(ctx, record.Base, record.Original, nil)
 	if err != nil {
 		return err
@@ -187,7 +233,12 @@ func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitre
 			return fmt.Errorf("the previous conflict record of %s is missing", step)
 		}
 		record.Attempt, record.AgentPatch = previous.Attempt, previous.AgentPatch
-		_, err = writeAttemptPatch(evidence, "earlier-by-hand", patch)
+		record.SavedArtifacts = record.SavedArtifacts || previous.SavedArtifacts || previous.Seen != ""
+		name := "earlier-by-hand"
+		if consolidated {
+			name = "earlier-consolidated"
+		}
+		_, err = writeAttemptPatch(evidence, name, patch)
 		return err
 	}
 	file, err := writeAttemptPatch(evidence, "changes", patch)
@@ -217,11 +268,17 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 			return nil, fail("changed_by_hand", "files in the folder of %s changed after the conflict, while no agent was running: %s. If the user solved the conflict there, repeat with --accept-changes. It is only for the user's own edits.",
 				st.ID, brief(files)).with("files", files).with("worktree", repo.Dir)
 		}
-		if record.ByHand || record.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) {
+		generated := s.consolidator(s.flow.Step(st.ID)) != nil
+		if record.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) || record.ByHand && !generated {
 			if err := s.saveConflictState(ctx, st, record, nil); err != nil {
 				return nil, err
 			}
 			return nil, s.conflictAnswer(ctx, st, repo.Dir, record)
+		}
+		if generated {
+			record.Retry = true
+			record.CheckedSnapshot = snapshot
+			return record, nil
 		}
 		// Journal this restoration too. An empty Tip distinguishes it from the
 		// completed conflict transition and lets recovery finish the reset.
@@ -231,14 +288,36 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 		_, err := s.recoverPart(ctx, st.ID)
 		return nil, err
 	}
+	return record, checkPartMarks(ctx, repo, record, nil)
+}
+
+func checkPartMarks(ctx context.Context, repo gitrepo.Repo, record *partConflictRecord, additional []string) error {
+	if conflicted, err := repo.HasConflicts(ctx); err != nil || conflicted {
+		if err != nil {
+			return err
+		}
+		return fail("unresolved_conflicts", "the worktree has unresolved merge conflicts").with("files", record.Files).with("worktree", repo.Dir)
+	}
 	root, err := os.OpenRoot(repo.Dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = root.Close() }()
 	var unresolved []string
-	for _, name := range record.Files {
-		if len(record.Marks[name]) == 0 {
+	var movedMarks []string
+	for _, marks := range record.Marks {
+		for _, mark := range marks {
+			if strings.Contains(mark, " ") {
+				movedMarks = append(movedMarks, mark)
+			}
+		}
+	}
+	for _, name := range append(slices.Clone(record.Files), additional...) {
+		marks := record.Marks[name]
+		if len(marks) == 0 && !slices.Contains(record.Files, name) {
+			marks = movedMarks
+		}
+		if len(marks) == 0 || slices.Contains(unresolved, name) {
 			continue
 		}
 		info, err := root.Lstat(name)
@@ -246,24 +325,24 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		body, err := root.ReadFile(name)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for line := range strings.SplitSeq(string(body), "\n") {
-			if slices.Contains(record.Marks[name], strings.TrimSuffix(line, "\r")) {
+			if slices.Contains(marks, strings.TrimSuffix(line, "\r")) {
 				unresolved = append(unresolved, name)
 				break
 			}
 		}
 	}
 	if len(unresolved) > 0 {
-		return nil, fail("unresolved_conflicts", "conflict marks are left in: %s. The user must finish them in %s; then repeat with --accept-changes.",
+		return fail("unresolved_conflicts", "conflict marks are left in: %s. The user must finish them in %s; then repeat with --accept-changes.",
 			brief(unresolved), repo.Dir).with("files", unresolved).with("worktree", repo.Dir)
 	}
-	return record, nil
+	return nil
 }
 
 func unmarkedWarning(repo gitrepo.Repo, paths []string) (string, error) {

@@ -452,12 +452,12 @@ func (r Repo) HasConflicts(ctx context.Context) (bool, error) {
 // and identity apply. It refuses repositories embedded since a commit, and
 // does nothing when there is nothing to commit.
 func (r Repo) CommitAll(ctx context.Context, message, since string, exclude []string) error {
-	_, err := r.CommitJoined(ctx, message, since, exclude)
+	_, err := r.CommitJoined(ctx, message, since, exclude, false)
 	return err
 }
 
 // CommitJoined also returns successful hook output for a join that needs retrying.
-func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude []string) (string, error) {
+func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude []string, allowEmpty bool) (string, error) {
 	changes, err := r.Changes(ctx, exclude)
 	if err != nil {
 		return "", err
@@ -468,7 +468,7 @@ func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude [
 		return "", fmt.Errorf("%s: another git repository; its content cannot be committed", strings.Join(embedded, ", "))
 	}
 	_, notMerging := r.git(ctx, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")
-	if len(changes) == 0 && notMerging != nil {
+	if len(changes) == 0 && notMerging != nil && !allowEmpty {
 		return "", nil
 	}
 	for _, p := range changes {
@@ -494,16 +494,24 @@ func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude [
 			return "", err
 		}
 	}
-	out, diagnostics, err := r.gitCommand(ctx, "", "", "commit", "--quiet", "--message", message)
+	args := []string{"commit", "--quiet", "--message", message}
+	if allowEmpty {
+		args = append(args, "--allow-empty")
+	}
+	out, diagnostics, err := r.gitCommand(ctx, "", "", args...)
 	return strings.TrimSpace(diagnostics + out), err
 }
 
 // ApplyPart stages the saved change on the current branch tip in a detached worktree.
-func (r Repo) ApplyPart(ctx context.Context, tip, saved string) ([]string, error) {
-	if _, err := r.git(ctx, "-c", "core.hooksPath="+os.DevNull, "checkout", "--detach", "--no-overwrite-ignore", tip); err != nil {
+func (r Repo) ApplyPart(ctx context.Context, tip, saved string, diff3 bool) ([]string, error) {
+	if err := r.CheckoutPartTip(ctx, tip); err != nil {
 		return nil, err
 	}
-	_, err := r.git(ctx, "-c", "rerere.enabled=false", "cherry-pick", "--no-commit", saved)
+	args := []string{"-c", "rerere.enabled=false"}
+	if diff3 {
+		args = append(args, "-c", "merge.conflictStyle=diff3")
+	}
+	_, err := r.git(ctx, append(args, "cherry-pick", "--no-commit", saved)...)
 	if err == nil {
 		return nil, nil
 	}
@@ -512,6 +520,12 @@ func (r Repo) ApplyPart(ctx context.Context, tip, saved string) ([]string, error
 		return nil, errors.Join(err, listErr)
 	}
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), errors.Join(err, listErr)
+}
+
+// CheckoutPartTip puts a detached part at the current tip before a join.
+func (r Repo) CheckoutPartTip(ctx context.Context, tip string) error {
+	_, err := r.git(ctx, "-c", "core.hooksPath="+os.DevNull, "checkout", "--detach", "--no-overwrite-ignore", tip)
+	return err
 }
 
 // AdvancePart fast-forwards a checked-out execution branch or advances its ref

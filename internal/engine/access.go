@@ -300,7 +300,7 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, command, mode string
 		return nil, err
 	}
 	defer s.close()
-	st, _, err := s.step(step)
+	st, def, err := s.step(step)
 	if err != nil {
 		return nil, err
 	}
@@ -308,6 +308,9 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, command, mode string
 		return nil, s.cancelledError()
 	}
 	if st.Reason != accessNeeded && st.Reason != accessDecided {
+		if def.Consolidator {
+			return s.allowConsolidation(ctx, st, def, path, command, mode)
+		}
 		return nil, fail("invalid_state", "%s is not waiting for an approval", step)
 	}
 	attempts, err := s.st.Attempts(ctx, id, step)

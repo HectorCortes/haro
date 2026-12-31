@@ -28,7 +28,7 @@ func (w *Workflow) ParallelWarnings() []string {
 		dependsOn := transitiveOrder(edges)
 		var writers []string
 		for _, writer := range group.Steps {
-			if writer.Type != Agent || writer.ReadOnly {
+			if writer.Type != Agent || writer.ReadOnly || writer.Consolidator {
 				continue
 			}
 			if !slices.ContainsFunc(group.Steps, func(step Step) bool {

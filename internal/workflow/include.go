@@ -23,7 +23,7 @@ func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup boo
 	for i, s := range steps {
 		fields := syntax[i]
 		if _, has := fields["consolidate"]; has {
-			if s.Consolidate == "" {
+			if s.Consolidate == nil {
 				return fmt.Errorf("steps.%s.%s", s.ID, invalidConsolidate)
 			}
 			if s.ForEach == "" || !s.Parallel || s.Type == Include {
