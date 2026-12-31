@@ -203,13 +203,17 @@ Each run takes the start commit when the step starts: the tip of the branch, so 
 
 The copy is kept while the step can continue or repeat, including after an approval. Reopening starts a new copy on the current commit with the previous produced files restored. If the patch cannot be saved, or the copy holds a git repository with local work, Haro keeps the copy with a warning. `status` marks the step with `read_only: true`; `--message`, `--accept-changes`, `unexpected_files` and branch checks do not apply to it.
 
-Several read-only steps can run at the same time: start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. Up to `max_parallel` read-only steps of one execution run at once; the default is 2, and a command over it answers `too_many_running`. Steps that change the project still run alone: starting one while a read-only step runs answers `steps_running`, and reopening a step that a running step depends on answers the same. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places, with `--detach` for read-only steps. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
+Several read-only steps can run at the same time. Start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. The `max_parallel` limit defaults to 2. A start over the limit answers `too_many_running`. Writing steps outside parallel groups run alone. Reopening a step that a running step depends on answers `steps_running`. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
 
 When `haro steps next` offers at least two read-only starts, its `note` says to start them together and gives the wait command. When a read-only step closes and discards changes, its `warning` names the files and gives the patch path. For detached commands, `haro step wait` gives the warnings of every named command that has ended. `haro report` repeats the warning of each step. The step still completes. Apply and commit the patch on the execution branch if the changes belong there. To let the step commit future changes, remove `read_only` and start a new execution. Ignore the warning for incidental files left by tests or builds.
 
 ### Seeing which steps can run together
 
-`haro workflows describe` shows `at_the_same_time` when the workflow has read-only steps that can overlap or steps that could otherwise overlap but run alone because they lack `read_only: true`. The field includes `max_parallel`, each read-only step's possible partners in `steps`, and any such exclusive steps in `alone`. The pairs follow dependencies and the normal `after` order. They use full names for included steps. Group members are listed for the same item, since items run one after another.
+`haro workflows describe` shows `at_the_same_time` when steps can overlap or run alone despite having no dependency between them. It shows `max_parallel`, possible partners in `steps`, and exclusive steps in `alone`. Pairs follow dependencies and the normal `after` order. They use full names for included steps. For parallel groups, `items` lists the steps that can start across items.
+
+A repeated group can set `parallel: true` alongside `for_each`. Writing agents then work in separate detached worktrees and can start before their item's turn. An item can declare `"after": ["t1"]` to wait for the listed earlier items. Only one writing step for an item runs at a time. Closures join the work in list order, and commands wait for their turn so they check the code already joined. `status` and `report` show a part's worktree, uncommitted files, and any join conflicts.
+
+When closing reports `join_conflict`, the branch and the part's work are preserved. Ask the user whether to reopen the part and have it written again on the joined code, or to skip it and leave it out. Skipping saves a patch and skips the item's unfinished steps. Reopening a conflicting part saves its patch and starts a new worktree. Manual conflict resolution and the `consolidate` setting are deferred. The orchestrator never resolves a conflict itself. State version 11 is required, so Haro v0.7.0 refuses to open it.
 
 This workflow has two roots, a join and two ends. The nodes are agents, commands and an included workflow.
 
@@ -230,7 +234,7 @@ explore (agent) ---+                    +--> check (workflow) --> summary (comma
 audit (command) ---+      (agent)       +--> docs (agent)
 ```
 
-The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output. Its read-only steps `risk` and `tests` can overlap as `check.risk` and `check.tests`. The other pair is `explore` and `audit`. The `docs` step runs alone because it changes code. There is no `parallel` setting, and Haro only uses `read_only` when declared for the workflow step. Changes made in its copy are discarded.
+The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output. Its read-only steps `risk` and `tests` can overlap as `check.risk` and `check.tests`. The other pair is `explore` and `audit`. The `docs` step runs alone because it changes code. The `parallel` setting applies to repeated groups. Haro uses `read_only` when declared for a step and discards changes made in its copy.
 
 ### How many run at once
 
@@ -238,7 +242,7 @@ The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output
 max_parallel: 2
 ```
 
-This is how many read-only steps of one execution can run at the same time, including command steps and their preparation. It is a whole number from 1, and 2 by default. An agent CLI takes from 0.6 to 1.2 GB, so two take from 1.2 to 2.4 GB. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing; `haro steps next` offers the others when a place is free. It does not count other executions, which already run without a limit.
+This is how many read-only steps and writing agents of parallel groups one execution can run at the same time, including preparation. Commands inside parallel groups are exempt. It is a whole number from 1, and 2 by default. An agent CLI takes from 0.6 to 1.2 GB, so two take from 1.2 to 2.4 GB. Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing. `haro steps next` offers the others when a place is free. Each execution has its own limit.
 
 ### Cost, tokens and time
 

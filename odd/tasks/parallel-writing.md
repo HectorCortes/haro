@@ -244,3 +244,5 @@ Through the real `haro` binary, simulated agent CLIs and real git. The tests fai
 The first release with any of them needs a rehearsal with real agents that includes a real consolidation.
 
 ## Progress
+
+- PR 1a adds parallel list items and ordered joins with reopen or skip on conflict. PR 1b retains those choices and adds manual resolution and `consolidate: ask`.

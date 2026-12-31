@@ -1,5 +1,5 @@
-// Package gitrepo wraps the git operations Haro needs. It never merges,
-// pushes, rewrites history or deletes branches.
+// Package gitrepo wraps the git operations Haro needs, including fast-forward
+// updates of the execution branch when a part is joined.
 package gitrepo
 
 import (
@@ -428,6 +428,15 @@ func (r Repo) HasConflicts(ctx context.Context) (bool, error) {
 // and identity apply. It refuses repositories embedded since a commit, and
 // does nothing when there is nothing to commit.
 func (r Repo) CommitAll(ctx context.Context, message, since string, exclude []string) error {
+	return r.commitAll(ctx, message, since, exclude, nil)
+}
+
+// SavePart commits a temporary snapshot without hooks or signing.
+func (r Repo) SavePart(ctx context.Context, base string, exclude []string) error {
+	return r.commitAll(ctx, "Haro part snapshot", base, exclude, []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgSign=false"})
+}
+
+func (r Repo) commitAll(ctx context.Context, message, since string, exclude, options []string) error {
 	changes, err := r.Changes(ctx, exclude)
 	if err != nil {
 		return err
@@ -464,7 +473,60 @@ func (r Repo) CommitAll(ctx context.Context, message, since string, exclude []st
 			return err
 		}
 	}
-	_, err = r.git(ctx, "commit", "--quiet", "--message", message)
+	_, err = r.git(ctx, append(options, "commit", "--quiet", "--message", message)...)
+	return err
+}
+
+// RestorePart returns the saved tree to uncommitted work on base.
+func (r Repo) RestorePart(ctx context.Context, base, saved string) error {
+	if saved != "" {
+		if _, err := r.git(ctx, "reset", "--hard", saved); err != nil {
+			return err
+		}
+	}
+	_, err := r.git(ctx, "reset", "--mixed", base)
+	return err
+}
+
+// ApplyPart stages the saved change on the current branch tip in a detached worktree.
+func (r Repo) ApplyPart(ctx context.Context, tip, saved string) ([]string, error) {
+	if _, err := r.git(ctx, "-c", "core.hooksPath="+os.DevNull, "checkout", "--detach", "--no-overwrite-ignore", tip); err != nil {
+		return nil, err
+	}
+	_, err := r.git(ctx, "-c", "rerere.enabled=false", "cherry-pick", "--no-commit", saved)
+	if err == nil {
+		return nil, nil
+	}
+	out, listErr := r.git(ctx, "diff", "--name-only", "--diff-filter=U", "-z")
+	if out == "" {
+		return nil, errors.Join(err, listErr)
+	}
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), errors.Join(err, listErr)
+}
+
+// AdvancePart fast-forwards a checked-out execution branch or advances its ref
+// if its worktree no longer exists.
+func (r Repo) AdvancePart(ctx context.Context, main Repo, branch, tip, joined string) error {
+	if joined == tip {
+		return nil
+	}
+	if _, err := os.Stat(main.Dir); errors.Is(err, fs.ErrNotExist) {
+		where, err := r.CheckedOutAt(ctx, branch)
+		if err != nil {
+			return err
+		}
+		if where != "" && where != main.Dir {
+			return fmt.Errorf("%s is checked out at %s", branch, where)
+		}
+		_, err = r.git(ctx, "update-ref", "refs/heads/"+branch, joined, tip)
+		return err
+	} else if err != nil {
+		return err
+	}
+	if main.CurrentBranch(ctx) != branch || r.BranchCommit(ctx, branch) != tip {
+		return fmt.Errorf("%s moved while joining the part", branch)
+	}
+	_, err := main.git(ctx, "-c", "core.hooksPath="+os.DevNull, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", joined)
 	return err
 }
 

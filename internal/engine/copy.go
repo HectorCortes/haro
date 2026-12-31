@@ -105,6 +105,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	}
 	ready, marked := s.copyCommit(def.ID)
 	forceNew := forceNewFeedback || st.Feedback != ""
+	if isPart(def) {
+		forceNew = exists(s.partConflictPath(def.ID))
+	}
 	if s.flow.Compare != nil && !continuing {
 		forceNew = true // a repeated comparison step starts again in a clean copy
 	}
@@ -113,7 +116,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			if err := s.removeCopy(ctx, repo.Dir); err != nil {
 				return fail("setup_failed", "the unfinished copy of %s could not be removed: %v", def.ID, err)
 			}
-		} else if forceNew || ready != commit && !continuing {
+		} else if forceNew || !isPart(def) && ready != commit && !continuing {
 			older := st.Attempt - 1
 			if older < 1 {
 				older = 1
@@ -163,6 +166,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	if err := writeOnce(marker, commit); err != nil {
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
+	}
+	if isPart(def) {
+		_ = os.Remove(s.partConflictPath(def.ID))
 	}
 	return nil
 }
@@ -309,7 +315,7 @@ func (s *session) restorePreviousProduced(ctx context.Context, st *store.Step, d
 func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		if def == nil || !def.ReadOnly || !done(st.Status) {
+		if def == nil || !hasOwnFolder(def) || !done(st.Status) {
 			continue
 		}
 		repo, err := s.stepRepo(st.ID)
@@ -319,6 +325,32 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 		}
 		if !exists(repo.Dir) {
 			_ = os.Remove(s.copyMarker(st.ID))
+			if isPart(def) {
+				_ = os.Remove(s.joinPath(st.ID))
+				_ = os.Remove(s.partConflictPath(st.ID))
+			}
+			continue
+		}
+		if isPart(def) {
+			if st.Status == completed {
+				var nested []string
+				nested, err = repo.NestedWithLocalWork(ctx)
+				if err == nil && len(nested) > 0 {
+					err = fmt.Errorf("these repositories inside it have work that exists nowhere else: %s", brief(nested))
+				}
+				if err == nil {
+					err = s.removeCopy(ctx, repo.Dir)
+				}
+			} else {
+				err = s.leavePart(ctx, &st)
+			}
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("the folder of %s was kept: %v", st.ID, err))
+			} else {
+				_ = os.Remove(s.copyMarker(st.ID))
+				_ = os.Remove(s.joinPath(st.ID))
+				_ = os.Remove(s.partConflictPath(st.ID))
+			}
 			continue
 		}
 		outcome, ok := s.copyOutcomes[st.ID]

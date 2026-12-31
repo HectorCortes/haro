@@ -45,7 +45,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
 	}
-	if def.ReadOnly {
+	if hasOwnFolder(def) {
 		repo, err := s.stepRepo(step)
 		if err != nil {
 			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
@@ -58,7 +58,9 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 		if !exists(s.wt.Dir) {
 			return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
 		}
-		if strays := s.strays(ctx); len(strays) > 0 && !acceptChanges {
+	}
+	if !discardsChanges(def) && !acceptChanges {
+		if strays := s.strays(ctx, s.active()); len(strays) > 0 {
 			return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml and close the step again; if they are, repeat with --accept-changes", step, brief(strays)).with("files", strays)
 		}
 	}
@@ -73,18 +75,25 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 // the step as completed, with the steps that its lists ask for. If it is cut
 // short, closing again continues safely.
 func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
-	if def.ReadOnly {
+	if discardsChanges(def) {
 		return s.closeCopy(ctx, st, def, res)
 	}
-	if _, err := s.checkBranch(ctx); err != nil {
-		return err
+	if isPart(def) {
+		if err := s.partCloseBlocker(def); err != nil {
+			return err
+		}
+	} else {
+		if _, err := s.checkBranch(ctx); err != nil {
+			return err
+		}
 	}
-	if conflicts, err := s.wt.HasConflicts(ctx); err != nil {
+	repo := s.active()
+	if conflicts, err := repo.HasConflicts(ctx); err != nil {
 		return err
 	} else if conflicts {
 		return fail("unresolved_conflicts", "the worktree has unresolved merge conflicts")
 	}
-	if err := s.wt.Reveal(ctx); err != nil {
+	if err := repo.Reveal(ctx); err != nil {
 		return err
 	}
 	artifacts, lists, err := s.keepArtifacts(st, def)
@@ -95,20 +104,33 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		message = fmt.Sprintf("haro(%s): %s", s.exec.Workflow, st.ID)
 	}
 	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
-	if err := s.wt.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
-		return fail("commit_failed", "%v", err)
+	var head string
+	if isPart(def) {
+		head, err = s.joinPart(ctx, st, message)
+	} else {
+		if err := repo.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
+			return fail("commit_failed", "%v", err)
+		}
+		if left, err := repo.Changes(ctx, s.uncommitted()); err != nil {
+			return err
+		} else if len(left) > 0 {
+			return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
+		}
+		head, err = s.checkBranch(ctx)
 	}
-	if left, err := s.wt.Changes(ctx, s.uncommitted()); err != nil {
-		return err
-	} else if len(left) > 0 {
-		return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
-	}
-	head, err := s.checkBranch(ctx)
 	if err != nil {
 		return err
 	}
 	st.Status, st.Reason, st.Commit = completed, "", ""
-	if head != s.exec.HeadCommit {
+	previousHead := s.exec.HeadCommit
+	if isPart(def) {
+		join, err := s.readJoin(st.ID)
+		if err != nil {
+			return err
+		}
+		previousHead = join.Tip
+	}
+	if head != previousHead {
 		st.Commit = head
 	}
 	s.exec.HeadCommit = head
@@ -128,6 +150,10 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
 	})
+	if err == nil && isPart(def) {
+		s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(s.evidenceDir(st.ID, st.Attempt), "artifacts"), false)
+		_ = os.Remove(s.partConflictPath(st.ID))
+	}
 	if err != nil || len(lists) == 0 {
 		return err
 	}

@@ -1,0 +1,49 @@
+package workflow
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestParallelItemOrdering(t *testing.T) {
+	const body = `{"items":[{"id":"t1","title":"First","details":"Do it"},{"id":"t2","title":"Second","details":"Do more","after":["t1"]}]}`
+	if _, _, err := ParseItems([]byte(body), nil, false); err == nil || err.Error() != `json: unknown field "after"` {
+		t.Fatalf("serial list should reject after: %v", err)
+	}
+	if _, _, err := ParseItems([]byte(strings.Replace(body, `["t1"]`, `["t2"]`, 1)), nil, true); err == nil || err.Error() != `items[1].after: "t2" must be an earlier item of the list` {
+		t.Fatalf("after should reject the current item: %v", err)
+	}
+	items, _, err := ParseItems([]byte(body), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, complete, err := ParseItems([]byte(`{"items":[{"id":"t1"},{"id":"t2"}]}`), items, true)
+	if err != nil || !slices.Equal(short[1].After, []string{"t1"}) || !strings.Contains(string(complete), `"after"`) {
+		t.Fatalf("id-only item lost its after: %s (%v)", complete, err)
+	}
+	updated := short[1]
+	updated.After = nil
+	if !updated.SameWork(items[1]) {
+		t.Fatal("changing after repeated the work")
+	}
+}
+
+func TestParallelGroupConcurrency(t *testing.T) {
+	w := Workflow{Steps: []Step{
+		{ID: "group", Type: Group, ForEach: "list.json", Parallel: true, Steps: []Step{
+			{ID: "write", Type: Agent}, {ID: "review", Type: Agent, ReadOnly: true}, {ID: "check", Type: Command, DependsOn: []string{"write", "review"}},
+		}},
+		{ID: "exclusive", Type: Agent},
+	}}
+	together, alone, items := w.Concurrency()
+	if len(together) != 2 || together[0].Step != "write" || !slices.Equal(together[0].With, []string{"review"}) {
+		t.Fatalf("concurrent steps: %+v", together)
+	}
+	if !slices.Equal(alone, []string{"exclusive"}) {
+		t.Fatalf("exclusive steps: %v", alone)
+	}
+	if len(items) != 1 || items[0].Group != "group" || !slices.Equal(items[0].Steps, []string{"write", "review"}) {
+		t.Fatalf("concurrent items: %+v", items)
+	}
+}

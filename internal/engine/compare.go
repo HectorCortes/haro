@@ -453,7 +453,7 @@ func buildComparisonFlow(original *session, def *workflow.Step, stepID string, c
 		Description: "Compare " + stepID + " of " + original.exec.Workflow,
 		Since:       original.flow.Since,
 		Compare: &workflow.Comparison{Execution: original.exec.ID, Step: stepID, StartCommit: startCommit,
-			Checks: checks, NotChecked: notChecked, Inputs: inputs, Feedback: feedback, FeedbackGiven: feedbackGiven, Review: def.ReadOnly}}
+			Checks: checks, NotChecked: notChecked, Inputs: inputs, Feedback: feedback, FeedbackGiven: feedbackGiven, Review: discardsChanges(def)}}
 	candidateIDs := make([]string, len(candidates))
 	for i, c := range candidates {
 		ref := string(compareRefs[i])

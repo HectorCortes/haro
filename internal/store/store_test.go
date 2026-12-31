@@ -13,18 +13,19 @@ func TestStateOfPreviousVersionsIsKept(t *testing.T) {
 		t.Fatalf("schemaVersion is %d; this test needs one above 9", schemaVersion)
 	}
 	for name, downgrade := range map[string]string{
-		"1": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
-		"2": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
-		"3": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; PRAGMA user_version = 3;",
-		"4": "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;",
-		"5": "ALTER TABLE steps DROP COLUMN item; PRAGMA user_version = 5;",
-		"6": "PRAGMA user_version = 6;",
-		"7": "PRAGMA user_version = 7;",
-		"8": "PRAGMA user_version = 8;",
-		"9": "PRAGMA user_version = 9;",
+		"1":  "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; ALTER TABLE attempts DROP COLUMN result; PRAGMA user_version = 1;",
+		"2":  "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; ALTER TABLE attempts DROP COLUMN models_used; PRAGMA user_version = 2;",
+		"3":  "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; DROP TABLE approvals; ALTER TABLE attempts DROP COLUMN access; PRAGMA user_version = 3;",
+		"4":  "ALTER TABLE steps DROP COLUMN item; ALTER TABLE attempts DROP COLUMN usage; PRAGMA user_version = 4;",
+		"5":  "ALTER TABLE steps DROP COLUMN item; PRAGMA user_version = 5;",
+		"6":  "PRAGMA user_version = 6;",
+		"7":  "PRAGMA user_version = 7;",
+		"8":  "PRAGMA user_version = 8;",
+		"9":  "PRAGMA user_version = 9;",
+		"10": "PRAGMA user_version = 10;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if name != "7" && name != "8" && name != "9" {
+			if name != "7" && name != "8" && name != "9" && name != "10" {
 				downgrade = "DROP TABLE approved_commands; " + downgrade
 			}
 			testUpgrade(t, downgrade)

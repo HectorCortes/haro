@@ -37,7 +37,7 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continui
 	} else {
 		end := s.exec.HeadCommit
 		var err error
-		if def.ReadOnly {
+		if hasOwnFolder(def) {
 			if commit, marked := s.copyCommit(def.ID); marked {
 				end = commit
 			}

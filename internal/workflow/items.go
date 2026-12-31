@@ -18,24 +18,31 @@ const (
 
 // Item is one entry of the list of a group.
 type Item struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Details string `json:"details"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Details string   `json:"details"`
+	After   []string `json:"after,omitempty"`
+}
+
+// SameWork reports whether the item's instructions are unchanged.
+func (it Item) SameWork(other Item) bool {
+	return it.ID == other.ID && it.Title == other.Title && it.Details == other.Details
 }
 
 // ParseItems reads the list of a group. An item with only its id stays as it is
 // in last, the last closed list. An unknown field is an error, so that nothing
 // is lost without notice. It also returns the list with every item complete:
 // data itself if nothing was missing.
-func ParseItems(data []byte, last []Item) ([]Item, []byte, error) {
+func ParseItems(data []byte, last []Item, parallel bool) ([]Item, []byte, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, nil, errors.New("it is missing or empty")
 	}
 	var list struct {
 		Items []struct {
-			ID      string  `json:"id"`
-			Title   *string `json:"title"` // nil when absent
-			Details *string `json:"details"`
+			ID      string          `json:"id"`
+			Title   *string         `json:"title"` // nil when absent
+			Details *string         `json:"details"`
+			After   json.RawMessage `json:"after"`
 		} `json:"items"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -54,6 +61,15 @@ func ParseItems(data []byte, last []Item) ([]Item, []byte, error) {
 	short := false
 	for i, it := range list.Items {
 		at := slices.IndexFunc(last, func(l Item) bool { return l.ID == it.ID })
+		var after []string
+		if it.After != nil {
+			if !parallel {
+				return nil, nil, errors.New("json: unknown field \"after\"")
+			}
+			if err := json.Unmarshal(it.After, &after); err != nil {
+				return nil, nil, fmt.Errorf("items[%d].after: %w", i, err)
+			}
+		}
 		onlyID := it.Title == nil && it.Details == nil
 		switch {
 		case !idPattern.MatchString(it.ID) || len(it.ID) > maxItemID:
@@ -63,13 +79,22 @@ func ParseItems(data []byte, last []Item) ([]Item, []byte, error) {
 		case onlyID && at < 0:
 			return nil, nil, fmt.Errorf("items[%d]: %q has only its id, and it is not in the last closed list: write also its title and details", i, it.ID)
 		case onlyID:
-			items, short = append(items, last[at]), true
+			item := last[at]
+			if it.After != nil {
+				item.After = after
+			}
+			items, short = append(items, item), true
 		case it.Title == nil || strings.TrimSpace(*it.Title) == "":
 			return nil, nil, fmt.Errorf("items[%d].title is required", i)
 		case it.Details == nil || strings.TrimSpace(*it.Details) == "":
 			return nil, nil, fmt.Errorf("items[%d].details is required", i)
 		default:
-			items = append(items, Item{it.ID, *it.Title, *it.Details})
+			items = append(items, Item{ID: it.ID, Title: *it.Title, Details: *it.Details, After: after})
+		}
+		for _, earlier := range items[len(items)-1].After {
+			if !seen[earlier] {
+				return nil, nil, fmt.Errorf("items[%d].after: %q must be an earlier item of the list", i, earlier)
+			}
 		}
 		seen[it.ID] = true
 	}
@@ -111,9 +136,17 @@ func (w *Workflow) Repeat(created []Repetition) {
 			}
 			s := g.repeat(g.Steps[i], c.Item)
 			if !c.Removed {
-				if len(g.Steps[i].DependsOn) == 0 {
+				if !g.Parallel && len(g.Steps[i].DependsOn) == 0 {
 					earlier := slices.DeleteFunc(slices.Clone(steps[at].Repeated), func(id string) bool { return strings.HasSuffix(id, ItemStep("", c.Item.ID)) })
 					s.After = slices.Concat(s.After, earlier)
+				}
+				if g.Parallel {
+					for _, earlier := range steps[at].Repeated {
+						_, id, _ := strings.Cut(earlier, "@")
+						if id != c.Item.ID && (s.Type == Command || slices.Contains(c.Item.After, id)) {
+							s.After = append(s.After, earlier)
+						}
+					}
 				}
 				steps[at].Repeated = append(steps[at].Repeated, s.ID)
 			}
@@ -142,6 +175,7 @@ func (g Step) repeat(s Step, it *Item) Step {
 		return names
 	}
 	s.ID, s.Group, s.Item, s.DependsOn = ItemStep(s.ID, it.ID), g.ID, it, append(deps, g.DependsOn...)
+	s.Parallel = g.Parallel
 	s.After = slices.Concat(s.After, g.After)
 	s.Requires, s.Uses, s.Produces = place(s.Requires), place(s.Uses), place(s.Produces)
 	return s

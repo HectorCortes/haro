@@ -154,7 +154,7 @@ func (s *session) lastList(name string) []workflow.Item {
 			continue
 		}
 		for _, id := range g.Repeated {
-			if it := *s.flow.Step(id).Item; !slices.Contains(list, it) {
+			if it := *s.flow.Step(id).Item; !slices.ContainsFunc(list, it.SameWork) {
 				list = append(list, it)
 			}
 		}
@@ -170,7 +170,7 @@ func (s *session) lists(def *workflow.Step, files map[string][]byte) (map[string
 		if !s.repeats(name) {
 			continue
 		}
-		items, complete, err := workflow.ParseItems(files[name], s.lastList(name))
+		items, complete, err := workflow.ParseItems(files[name], s.lastList(name), s.parallelList(name))
 		if err == nil && len(complete) > maxArtifact {
 			err = fmt.Errorf("with all its items complete it is larger than %d bytes", maxArtifact)
 		}
@@ -180,6 +180,12 @@ func (s *session) lists(def *workflow.Step, files map[string][]byte) (map[string
 		lists[name], files[name] = items, complete
 	}
 	return lists, nil
+}
+
+func (s *session) parallelList(name string) bool {
+	return slices.ContainsFunc(s.flow.Steps, func(group workflow.Step) bool {
+		return group.ForEach == name && group.Parallel
+	})
 }
 
 // relist returns the steps of the execution, in order, as some new lists leave
@@ -220,7 +226,7 @@ func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, chang
 			case st.Item == nil || st.Reason == removedFromList:
 				st.Status, st.Reason = pending, ""
 				note(&changes.Added, it.ID)
-			case *st.Item != it:
+			case !st.Item.SameWork(it):
 				st.Status, st.Reason = pending, ""
 				note(&changes.Changed, it.ID)
 			case st.Status == pending && st.Reason == wasClosed:

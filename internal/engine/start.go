@@ -211,7 +211,7 @@ func (s *session) ensureWorktree(ctx context.Context, step string, attempt int) 
 		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
 		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool {
 			def := s.flow.Step(st.ID)
-			return st.Attempt > 0 && (def == nil || !def.ReadOnly)
+			return st.Attempt > 0 && (def == nil || !discardsChanges(def))
 		})
 		if missing && ran {
 			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)

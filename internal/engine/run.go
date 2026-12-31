@@ -140,10 +140,10 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if blockers := s.blockers(def); len(blockers) > 0 {
 		return nil, fail("dependencies_pending", "%s depends on unfinished steps: %s", step, strings.Join(blockers, ", ")).with("steps", blockers)
 	}
-	if def.ReadOnly {
-		return s.runReadOnlyStep(ctx, st, def, o)
+	if hasOwnLock(def) {
+		return s.runIndependentStep(ctx, st, def, o)
 	}
-	if running := s.runningReadOnly(); len(running) > 0 {
+	if running := s.runningSteps(); len(running) > 0 {
 		return nil, fail("steps_running", "%s cannot run while other steps are running: %s", step, strings.Join(running, ", ")).with("steps", running)
 	}
 	if open := s.openWriting(); open != nil && open.ID != step {
@@ -208,19 +208,30 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	return res, err
 }
 
-// runReadOnlyStep checks a read-only step, takes its own lock and starts it.
-// While it runs, the execution's lock is free so several can overlap.
-func (s *session) runReadOnlyStep(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions) (*StepResult, error) {
+// runIndependentStep takes a step's lock so it can release the execution lock.
+func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions) (*StepResult, error) {
 	step := def.ID
 	if st.Status == running {
 		names := s.runningSteps()
 		return nil, fail("steps_running", "%s is already running: %s", step, strings.Join(names, ", ")).with("steps", names)
 	}
-	if names := s.runningWriting(); len(names) > 0 {
+	if names := s.runningExclusive(); len(names) > 0 {
 		return nil, fail("steps_running", "%s cannot run while another step is running: %s", step, strings.Join(names, ", ")).with("steps", names)
 	}
-	if running := s.runningReadOnly(); len(running) >= s.cfg.MaxParallel {
-		return nil, fail("too_many_running", "%d read-only steps are already running (limit %d): %s", len(running), s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
+	if other := s.itemWriter(def); other != nil {
+		return nil, fail("step_open", "%s must be closed or reopened first", other.ID)
+	}
+	if !hasOwnFolder(def) {
+		if open := s.openWriting(); open != nil && open.ID != step {
+			return nil, fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
+		}
+	}
+	if running := s.runningInSlots(); usesParallelSlot(def) && len(running) >= s.cfg.MaxParallel {
+		kind := "read-only steps"
+		if isPart(def) || slices.ContainsFunc(running, func(id string) bool { return isPart(s.flow.Step(id)) }) {
+			kind = "steps with their own folders"
+		}
+		return nil, fail("too_many_running", "%d %s are already running (limit %d): %s", len(running), kind, s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
 	}
 	candidates, unavailable, err := s.candidates(def, o)
 	if err != nil {
@@ -242,10 +253,10 @@ func (s *session) runReadOnlyStep(ctx context.Context, st *store.Step, def *work
 	_ = os.Remove(s.stepCancelPath(step))
 	ctx, stop := s.watchStepCancel(ctx, step)
 	defer stop()
-	return s.runReadOnly(ctx, st, def, candidates, unavailable, o)
+	return s.runIndependent(ctx, st, def, candidates, unavailable, o)
 }
 
-func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions) (*StepResult, error) {
+func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions) (*StepResult, error) {
 	step := def.ID
 	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}}
 	feedback := joinFeedback(st, o.Feedback)
@@ -263,22 +274,38 @@ func (s *session) runReadOnly(ctx context.Context, st *store.Step, def *workflow
 	}
 	// The copy starts at the tip of the branch, taken once while the
 	// execution's lock is held.
-	start, warning := s.copyStart(ctx, def)
+	var start, warning string
+	if hasOwnFolder(def) {
+		start, warning = s.copyStart(ctx, def)
+	} else if err := s.ensureWorktree(ctx, step, st.Attempt+1); err != nil {
+		return nil, err
+	} else if res.CarriedChanges, err = s.carriedChanges(ctx, step, o.AcceptChanges); err != nil {
+		return nil, err
+	}
 	s.copyWarning = warning
 	eventCommit := ""
 	if before == nil { // a kept copy can be on an older commit
 		eventCommit = start
+		if isPart(def) && !exists(s.partConflictPath(def.ID)) {
+			if repo, err := s.stepRepo(def.ID); err == nil && exists(repo.Dir) {
+				if base, marked := s.copyCommit(def.ID); marked {
+					eventCommit = base
+				}
+			}
+		}
 	}
 	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback, eventCommit, warning)
 	if err != nil {
 		return nil, err
 	}
-	s.close() // the execution's lock is free while a read-only step works
+	s.close()
 	abort := func(err error) (*StepResult, error) {
 		return s.failAttempt(ctx, st, started, dir, err, res)
 	}
-	if err := s.ensureCopy(ctx, st, def, forceNew, before != nil, start); err != nil {
-		return abort(err)
+	if hasOwnFolder(def) {
+		if err := s.ensureCopy(ctx, st, def, forceNew, before != nil, start); err != nil {
+			return abort(err)
+		}
 	}
 	if before != nil && !s.reusedCopy {
 		before = nil
@@ -370,7 +397,7 @@ func (s *session) closeCommandStep(ctx context.Context, st *store.Step, def *wor
 	return nil
 }
 
-// beginAttempt records an attempt before a read-only step prepares its copy,
+// beginAttempt records an attempt before an independent step prepares its folder,
 // so a preparation that fails leaves an attempt with no cost. commit and
 // warning, when not empty, say where the copy starts and what it leaves out.
 func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.Candidate, feedback, commit, warning string) (*store.Attempt, string, error) {
@@ -435,7 +462,7 @@ func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Atte
 			return nil, err
 		}
 	}
-	if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+	if def := s.flow.Step(st.ID); def != nil && hasOwnLock(def) {
 		fresh, _, err := s.step(st.ID)
 		if err != nil {
 			return nil, err
@@ -466,7 +493,7 @@ func (s *session) carriedChanges(ctx context.Context, step string, accept bool) 
 	}
 	var last store.Attempt
 	for _, st := range s.steps {
-		if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+		if def := s.flow.Step(st.ID); def != nil && hasOwnFolder(def) {
 			continue
 		}
 		attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)
@@ -691,9 +718,9 @@ func timeLimit(def *workflow.Step) time.Duration {
 func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest []workflow.Candidate, started *store.Attempt) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
-	// A read-only step does not hold the execution's lock while it builds its
+	// An independent step does not hold the execution's lock while it builds its
 	// context or runs the agent.
-	if def.ReadOnly && s.lock != nil {
+	if hasOwnLock(def) && s.lock != nil {
 		s.close()
 	}
 	previous, err := s.readProduced(def)
@@ -711,7 +738,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if before != nil {
 			in.Session = before.SessionID
 			var changes string
-			if !def.ReadOnly {
+			if !discardsChanges(def) {
 				changes, err = s.changesSoFar(record, def, true)
 				if err != nil {
 					return nil, err
@@ -724,7 +751,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	}
 	a := started
 	if a == nil {
-		if def.ReadOnly {
+		if hasOwnLock(def) {
 			if err := s.lockState(ctx); err != nil {
 				return nil, err
 			}
@@ -760,7 +787,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	if started == nil {
 		st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
 		detail := map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model}
-		if def.ReadOnly {
+		if hasOwnFolder(def) {
 			if a.Warning != "" {
 				detail["warning"] = a.Warning
 			}
@@ -780,7 +807,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 		s.tellStarted(a.Number)
 	}
-	if def.ReadOnly && started == nil {
+	if hasOwnLock(def) && started == nil {
 		s.close()
 	}
 
@@ -793,7 +820,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	for i := range a.Denials {
 		a.Denials[i] = redact.Text(a.Denials[i])
 	}
-	if def.ReadOnly {
+	if hasOwnLock(def) {
 		if err := s.lockState(ctx); err != nil {
 			return nil, err
 		}

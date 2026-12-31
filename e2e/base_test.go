@@ -77,36 +77,20 @@ func TestExecutionOfAnotherBuildContinues(t *testing.T) {
 	want(t, "end", get(p.closed(id, "verify"), "execution.status"), "completed")
 }
 
-// Run with a v0.7.0 build to check that new events leave state format 10 readable.
-func TestExecutionContinuesWithPreviousBuild(t *testing.T) {
+// A v0.7.0 build must refuse state that can contain parallel groups.
+func TestExecutionRefusedByPreviousBuild(t *testing.T) {
 	if *baseBin == "" {
 		t.Skip("set -base to a v0.7.0 build")
 	}
 	p := newFlowWith(t, *baseBin)
 	id, _, _ := p.start()
-	p.step("awaiting_close", id, "design")
-	old := func(args ...string) string {
-		cmd := exec.Command(*baseBin, args...)
-		cmd.Dir, cmd.Env = p.dir, p.env
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		return string(out)
+	cmd := exec.Command(*baseBin, "report", id)
+	cmd.Dir, cmd.Env = p.dir, p.env
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("v0.7.0 opened state version 11: %s", out)
 	}
-	contains(t, "old report preserves event detail", old("report", id), `"cli_version": "2.1.358"`)
-	old("step", "complete", id, "design")
-	old("step", "run", id, "implement")
-	var before obj
-	if err := json.Unmarshal([]byte(old("report", id)), &before); err != nil {
-		t.Fatal(err)
-	}
-	older := getStepHistory(before, "implement")
-	after := getStepHistory(p.ok("report", id), "implement")
-	if len(older) != 1 || len(after) != 1 {
-		t.Fatalf("expected one attempt in both reports, got %d and %d", len(older), len(after))
-	}
-	want(t, "previous build's attempt version", get(after[0], "cli_version"), get(older[0], "cli_version"))
+	contains(t, "old build refuses newer state", string(out), "state version 11 was written by another version of haro")
 }
 
 func transcript(t *testing.T, bin string) []string {
