@@ -32,7 +32,7 @@ func (r Repo) PartMarks(ctx context.Context, files []string) (map[string][]strin
 	if err != nil {
 		return nil, nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	marks := make(map[string][]string)
 	unmarked := []string{}
 	for _, name := range files {

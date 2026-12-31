@@ -235,7 +235,7 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	var unresolved []string
 	for _, name := range record.Files {
 		if len(record.Marks[name]) == 0 {

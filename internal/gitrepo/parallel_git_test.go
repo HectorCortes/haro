@@ -32,6 +32,7 @@ func TestParallelGitMarkedSnapshot(t *testing.T) {
 	git("config", "user.name", "Parallel Git Test")
 	git("config", "user.email", "parallel@example.invalid")
 	git("config", "commit.gpgsign", "false")
+	git("config", "core.autocrlf", "false")
 	git("config", "merge.conflictStyle", "diff3")
 	write(".gitattributes", "shared conflict-marker-size=11\n")
 	write(".gitignore", "deleted-by-tip\n")
