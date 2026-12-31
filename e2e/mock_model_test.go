@@ -130,12 +130,7 @@ func mockModel(t *testing.T) string {
 				"type": "function", "function": obj{"name": calls[results].Tool, "arguments": string(args)}}}}, nil)
 			send(obj{}, "tool_calls")
 		} else {
-			if len(req.Tools) > 0 && strings.Contains(prompt, "Then write a story of 3000 words") {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(15 * time.Second):
-				}
-			} else if len(req.Tools) > 0 && strings.Contains(prompt, "two.txt") {
+			if len(req.Tools) > 0 && strings.Contains(prompt, "two.txt") {
 				time.Sleep(2 * time.Second) // leaves time to interrupt it
 			}
 			send(obj{"role": "assistant", "content": "scripted answer"}, nil)

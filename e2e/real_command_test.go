@@ -9,6 +9,7 @@ import (
 	"testing"
 )
 
+// TestRealAnyCommand checks that real agents work without questions when the
 // project allows any command, and ask only for what it forbids.
 func TestRealAnyCommand(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {

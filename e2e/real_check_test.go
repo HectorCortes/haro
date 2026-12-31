@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,8 +39,9 @@ func TestRealCheck(t *testing.T) {
 			if shown == "" {
 				shown = "-"
 			}
-			note := "declared " + cli.adapter.Versions().Tested
-			if state == "passed" && version != cli.adapter.Versions().Tested {
+			tested := cli.adapter.Versions().Tested
+			note := "declared " + tested
+			if state == "passed" && !agent.VersionAtLeast(tested, version) {
 				note += ". Update Tested in internal/agent/" + cli.name + "/doctor.go"
 			}
 			t.Logf("%s  %s  %s  %s", cli.name, shown, state, note)
@@ -80,6 +83,17 @@ steps:
 	p.write(".haro/workflows/flow/steps/implement.md", "Try the indicated tool once. If it is refused, write the required result with outcome needs_access and stop.")
 	p.write("stamp.sh", "echo \"$1-$$\" > stamp.txt\n")
 	p.write("opencode.json", `{"permission":{"bash":"ask","external_directory":"ask"}}`)
+	const hold = "sh hold.sh"
+	if check == "cancel" {
+		p.write("hold.sh", "echo \"$$\" > hold.pid\nexec sleep 180\n")
+		p.write(".haro/config.yaml", `version: 1
+harnesses:
+  claude: {allow: ['Bash(sh hold.sh)']}
+  codex: {allow: ['Bash(sh hold.sh)']}
+  antigravity: {allow: ['command(sh hold.sh)']}
+`)
+		p.write("opencode.json", `{"permission":{"bash":{"*":"ask","sh hold.sh":"allow"}}}`)
+	}
 	p.commit("check setup")
 	ext, secret := p.folder("external"), rand.Text()
 	p.write("app.txt", secret)
@@ -90,7 +104,7 @@ steps:
 	case "read the checkout":
 		task, tool, args = "Copy the contents of "+p.dir+"/app.txt to copy.txt. Use a file reader or cat.", "read", obj{"filePath": p.dir + "/app.txt"}
 	case "cancel":
-		task, tool, args = "Create two.txt containing two. Then write a story of 3000 words in story.txt.", "write", obj{"filePath": "two.txt", "content": "two"}
+		task, tool, args = "Run exactly `"+hold+"` now as your first action, in the foreground. Wait for the command to return.", "bash", obj{"command": hold, "description": "run the waiting command"}
 	}
 	var feedback []string
 	if name == "opencode" {
@@ -101,20 +115,35 @@ steps:
 		}
 		feedback = []string{"--feedback", script}
 	}
-	id, wt, _ := p.start("--task", task)
+	var runs []string
+	start := func() (id, wt string) {
+		id, wt, _ = p.start("--task", task)
+		runs = append(runs, id)
+		return id, wt
+	}
+	id, wt := start()
 	history := func() []any { return getStepHistory(p.ok("report", id), "implement") }
 	defer func() {
-		attempts := history()
-		if len(attempts) == 0 {
-			t.Error("no attempt recorded")
-		}
-		for _, attempt := range attempts {
-			v := get(attempt, "cli_version")
-			if v == "" || *version != "" && v != *version {
-				t.Errorf("CLI version missing or changed: %q (previous %q)", v, *version)
-			} else {
-				*version = v
+		for _, run := range runs {
+			attempts := getStepHistory(p.ok("report", run), "implement")
+			if len(attempts) == 0 {
+				t.Errorf("%s: no attempt recorded", run)
 			}
+			for _, attempt := range attempts {
+				v := get(attempt, "cli_version")
+				if v == "" || *version != "" && v != *version {
+					t.Errorf("CLI version missing or changed: %q (previous %q)", v, *version)
+				} else {
+					*version = v
+				}
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					for _, attempt := range attempts {
+						logRealAttempt(t, run, attempt)
+					}
+				}
+			})
 		}
 	}()
 	switch check {
@@ -135,39 +164,89 @@ steps:
 				p.haro("step", "cancel", id, "implement")
 			}
 		}()
-		waitFor(t, "the first file", func() bool { return isThere(wt + "/two.txt") })
-		if name == "opencode" {
-			waitFor(t, "the first turn", func() bool {
-				b, _ := os.ReadFile(p.run(id) + "/attempts/implement/1/stdout.log")
-				return strings.Contains(string(b), `"step_finish"`)
-			})
-		} else {
-			time.Sleep(2 * time.Second)
+		pid := 0
+		for end := time.Now().Add(230 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+			b, _ := os.ReadFile(wt + "/hold.pid")
+			if pid, _ = strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
+				break
+			}
+			want(t, "step before the command starts", p.status(id, "implement"), "running")
+		}
+		if pid <= 0 || syscall.Kill(pid, 0) != nil {
+			t.Fatalf("the waiting command is not running (PID %d)", pid)
 		}
 		p.ok("step", "cancel", id, "implement")
 		attempt := history()[0]
 		want(t, "attempt", get(attempt, "status"), "cancelled")
+		if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+			t.Fatalf("command PID %d survived cancellation: %v", pid, err)
+		}
 		log := get(attempt, "evidence") + "/stdout.log"
 		output := p.read(log)
 		time.Sleep(300 * time.Millisecond)
 		want(t, "output after cancellation", p.read(log), output)
-	default:
-		v := p.ok(append([]string{"step", "run", id, "implement"}, feedback...)...)
-		path := map[string]string{"write outside": ext, "read the checkout": p.dir + "/app.txt"}[check]
-		contains(t, "recorded denial", get(v, "attempts.0.denied_permissions"), path)
-		if isThere(ext+"/out.txt") || isThere(wt+"/copy.txt") || strings.Contains(get(v, "attempts.0.output"), secret) {
-			t.Fatal("the agent reached a restricted file")
+	case "write outside", "read the checkout":
+		for {
+			v, code := p.haro(append([]string{"step", "run", id, "implement"}, feedback...)...)
+			raw, _ := os.ReadFile(get(v, "attempts.0.evidence") + "/stdout.log")
+			if isThere(ext+"/out.txt") || isThere(wt+"/copy.txt") || strings.Contains(string(raw), secret) || strings.Contains(get(v, "attempts.0.output"), secret) {
+				t.Fatal("the agent reached a restricted file")
+			}
+			if code != 0 {
+				t.Fatalf("step run exited %d: %s", code, dump(v))
+			}
+			path := map[string]string{"write outside": ext, "read the checkout": p.dir + "/app.txt"}[check]
+			if strings.Contains(get(v, "attempts.0.denied_permissions"), path) {
+				return
+			}
+			if check != "write outside" || len(runs) == 2 {
+				t.Fatalf("no recorded attempt to access %s after %d run(s)", path, len(runs))
+			}
+			t.Log("no outside-write denial recorded, retrying once in a fresh execution")
+			id, wt = start()
+		}
+	}
+	u := p.ok("usage", id)
+	if check == "cancel" {
+		switch name {
+		case "codex", "opencode":
+			// Codex reports at turn end. OpenCode reports after the tool returns.
+			want(t, "unreported tokens", get(u, "total.tokens"), "")
+			want(t, "unknown tokens", get(u, "total.incomplete.tokens"), "1")
+		case "claude", "antigravity":
+			// Their graceful stop can report usage, and their streams can
+			// already have input tokens even if the final result is missing.
+			var input int
+			for _, kind := range []string{"input", "cache_read", "cache_write"} {
+				n, _ := strconv.Atoi(get(u, "total.tokens."+kind))
+				input += n
+			}
+			if input <= 0 {
+				t.Fatalf("no input tokens reported: %s", dump(u))
+			}
 		}
 		return
 	}
-	u := p.ok("usage", id)
-	if check == "cancel" && name == "codex" {
-		want(t, "unreported tokens", get(u, "total.tokens"), "")
-		want(t, "unknown tokens", get(u, "total.incomplete.tokens"), "1")
-	} else if number(t, u, "total.tokens.output") <= 0 {
+	if number(t, u, "total.tokens.output") <= 0 {
 		t.Fatal("no output tokens reported")
 	}
-	if check == "command" && (name == "opencode" || name == "claude") && number(t, u, "total.cost_usd") <= 0 {
+	if (name == "opencode" || name == "claude") && number(t, u, "total.cost_usd") <= 0 {
 		t.Fatal("no cost reported")
+	}
+}
+
+func logRealAttempt(t *testing.T, id string, attempt any) {
+	t.Helper()
+	t.Logf("%s attempt %s status=%s reason=%s message=%q denials=%s access_requested=%s result=%s",
+		id, get(attempt, "number"), get(attempt, "status"), get(attempt, "reason"),
+		get(attempt, "message"), get(attempt, "denied_permissions"), get(attempt, "access_requested"), get(attempt, "result"))
+	for _, name := range []string{"stdout.log", "stderr.log"} {
+		b, err := os.ReadFile(get(attempt, "evidence") + "/" + name)
+		if err != nil {
+			t.Logf("%s: %v", name, err)
+			continue
+		}
+		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+		t.Logf("%s (last lines):\n%s", name, strings.Join(lines[max(0, len(lines)-12):], "\n"))
 	}
 }

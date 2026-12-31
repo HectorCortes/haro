@@ -97,8 +97,16 @@ func TestExecutionContinuesWithPreviousBuild(t *testing.T) {
 	contains(t, "old report preserves event detail", old("report", id), `"cli_version": "2.1.358"`)
 	old("step", "complete", id, "design")
 	old("step", "run", id, "implement")
-	h := getStepHistory(p.ok("report", id), "implement")
-	want(t, "attempt from v0.7.0", get(h[0], "cli_version"), "")
+	var before obj
+	if err := json.Unmarshal([]byte(old("report", id)), &before); err != nil {
+		t.Fatal(err)
+	}
+	older := getStepHistory(before, "implement")
+	after := getStepHistory(p.ok("report", id), "implement")
+	if len(older) != 1 || len(after) != 1 {
+		t.Fatalf("expected one attempt in both reports, got %d and %d", len(older), len(after))
+	}
+	want(t, "previous build's attempt version", get(after[0], "cli_version"), get(older[0], "cli_version"))
 }
 
 func transcript(t *testing.T, bin string) []string {

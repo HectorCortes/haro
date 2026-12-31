@@ -51,7 +51,7 @@ func TestReal(t *testing.T) {
 	}
 }
 
-// TestRealCancellation checks that a cancelled agent still says what it cost.
+// TestRealInterruption kills Haro while a real agent works and continues.
 func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
