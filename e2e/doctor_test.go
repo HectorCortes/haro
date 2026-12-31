@@ -143,7 +143,7 @@ func TestDoctorValidatesProject(t *testing.T) {
 func TestDoctorCLITimeout(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, "")
-	p.write(filepath.Join(p.bins, "claude"), "#!/bin/sh\nsleep 60 &\nwait\n")
+	p.replaceCLI("claude", "#!/bin/sh\nsleep 60 &\nwait\n")
 	start := time.Now()
 	report := p.ok("doctor")
 	if time.Since(start) > 16*time.Second {

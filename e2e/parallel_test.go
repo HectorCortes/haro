@@ -31,9 +31,13 @@ func newParallel(t *testing.T, flow, config string) (*proj, string) {
 
 func (p *proj) begin(id, step string) { p.t.Helper(); p.ok("step", "run", id, step, "--detach") }
 
+// patience is how long a test waits for something that must happen. It only
+// costs time when a test fails, and the macOS runners of CI can be very slow.
+const patience = 2 * time.Minute
+
 func waitStepStatus(t *testing.T, p *proj, id, step, wantStatus string) {
 	t.Helper()
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if p.status(id, step) == wantStatus {
 			return
 		}
