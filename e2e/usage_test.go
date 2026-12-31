@@ -242,6 +242,11 @@ func TestUsageAfterACrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, "partial work", func() bool { return isThere(wt + "/half.txt") })
+			// Haro saves what it reads from the CLI: let it read the last line.
+			waitFor(t, "the usage in the log", func() bool {
+				log, _ := os.ReadFile(p.run(id) + "/attempts/design/1/stdout.log")
+				return strings.Contains(string(log), `"input`)
+			})
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			v := p.ok("usage", id)

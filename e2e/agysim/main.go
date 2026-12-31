@@ -118,13 +118,14 @@ func main() {
 		if err != nil || seconds <= 0 {
 			seconds = 60
 		}
+		// Listen before saying that the tool runs: a test interrupts it then.
+		interrupt := make(chan os.Signal, 1)
+		signal.Notify(interrupt, os.Interrupt)
 		index++
 		stepUpdate(conv, index, map[string]any{
 			"state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
 			"tool_info": map[string]any{"name": "run_command", "parameters": map[string]any{"CommandLine": "sleep 60"}},
 		})
-		interrupt := make(chan os.Signal, 1)
-		signal.Notify(interrupt, os.Interrupt)
 		timer := time.NewTimer(time.Duration(seconds * float64(time.Second)))
 		select {
 		case <-interrupt:

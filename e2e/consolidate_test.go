@@ -1430,7 +1430,11 @@ func (p *proj) consolidationNext(id, action, step, feedback string) {
 	}
 	p.ok(args[1:]...)
 	if slices.Contains(args, "--detach") {
-		p.ok("step", "wait", id, step)
+		// A test may expect the agent to report a failure, never another end.
+		v := p.ok("step", "wait", id, step)
+		if status, reason := get(v, "status"), get(v, "last_attempt.reason"); status == "running" || status == "failed" && reason != "reported_failure" && reason != "command_failed" {
+			p.t.Fatalf("%s ended as %s: %s", step, status, dump(v["last_attempt"]))
+		}
 	}
 }
 
