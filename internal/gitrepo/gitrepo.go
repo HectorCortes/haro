@@ -245,6 +245,12 @@ func (r Repo) RemoveWorktree(ctx context.Context, path string) error {
 	return err
 }
 
+// MoveWorktree preserves a worktree and its Git registration at a new path.
+func (r Repo) MoveWorktree(ctx context.Context, from, to string) error {
+	_, err := r.git(ctx, "worktree", "move", "--", from, to)
+	return err
+}
+
 // Reveal clears the index flags that hide changes from git status, for files
 // that exist. Flags of files left out by a sparse checkout are kept.
 func (r Repo) Reveal(ctx context.Context) error {
@@ -477,10 +483,11 @@ func (r Repo) commitAll(ctx context.Context, message, since string, exclude, opt
 	return err
 }
 
-// RestorePart returns the saved tree to uncommitted work on base.
+// RestorePart returns the saved tree to uncommitted work on base, preserving
+// unrelated working-tree edits such as tracked paths in worktree.ignore.
 func (r Repo) RestorePart(ctx context.Context, base, saved string) error {
 	if saved != "" {
-		if _, err := r.git(ctx, "reset", "--hard", saved); err != nil {
+		if _, err := r.git(ctx, "reset", "--merge", saved); err != nil {
 			return err
 		}
 	}

@@ -296,7 +296,15 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 				changes = "Its changes are still in this copy: review them and continue from there."
 			}
 		} else if isPart(def) && s.freshCopy {
-			changes = "Earlier unjoined work is absent from this new folder."
+			joined, err := s.partJoined(ctx, def.ID, last.Number, false)
+			if err != nil {
+				return "", err
+			}
+			if joined {
+				changes = "Its work was already joined and is in this folder."
+			} else {
+				changes = "Earlier unjoined work is absent from this new folder."
+			}
 		}
 		prior := fmt.Sprintf("This step was attempted before. %s\n\nResult of attempt %d: %s", changes, last.Number, last.Status)
 		if last.Message != "" {

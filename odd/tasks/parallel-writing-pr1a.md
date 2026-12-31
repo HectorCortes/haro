@@ -10,7 +10,7 @@ Real Git trials verified the restoration sequence. After a conflicting `cherry-p
 | --- | --- |
 | `run.go` run dispatch, attempt recording, fallback, and failure settlement | Own lock. |
 | `run.go` preparation, start-commit evidence, and attribution of carried changes | Own folder. |
-| `run.go` continuation changes and detached discard warnings | Discard changes. |
+| `run.go` continuation changes and `waitDiscardWarnings` | Discard changes. `waitDiscardWarnings` uses the public `read_only` flag of a completed command to repeat its patch warning. |
 | `engine.go` busy waits, interruption recovery, cancel routing and detached starts | Own lock. |
 | `engine.go` main-worktree occupancy, warnings, slot accounting and folder status | Own folder. Parallel commands do not use a slot. |
 | `engine.go` legacy skip rules | Discard changes. Parts have separate skip rules that preserve their patch. |
@@ -28,3 +28,11 @@ Real Git trials verified the restoration sequence. After a conflicting `cherry-p
 - The initial end-to-end test failed because the workflow rejected `parallel`.
 - The full `go test ./...` suite passed with simulated CLIs. The parallel writing, Git operation, workflow parsing, concurrency description and state migration tests also passed under `-race`.
 - The reply and prompt comparison, continuation of an older execution, and refusal to open state version 11 passed with a build from the v0.7.0 tag as `-base`.
+
+## Review follow-up
+
+- Part cleanup lists excluded paths from the part itself, saves small files and produced outputs in attempt evidence, and keeps folders with modified copied files or nested repositories with local work. Replacing a kept worktree moves it aside without removing its Git registration.
+- Recovery drops an unfinished join journal when its folder is gone. Other recovery errors remain local to the affected part. A recorded join clears its journal independently of folder cleanup. Recovery after a ref update uses the artifacts saved before the update.
+- A prior close controls the reopened agent's prompt. An earlier item commit prevents leaving the item out even if a later close made no commit. Parallel steps with approval or reported failure get detached retry commands in `next`.
+- A real Git regression test found that `reset --hard` discarded edits to tracked files excluded by `worktree.ignore`. Rollback now uses `reset --merge` before resetting the index to the original base. The test verifies both the saved part and the excluded edits survive a conflict.
+- After the review fixes, the full simulated suite, the targeted race suite, and both comparisons against v0.7.0 passed. The state version refusal also passed.

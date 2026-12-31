@@ -22,7 +22,7 @@ mkdir -p .haro/artifacts/task/`+item+`
 echo notes > .haro/artifacts/task/`+item+`/notes.md
 touch `+item+`.txt`)
 	}
-	id, _, _ := p.start()
+	id, _, branch := p.start()
 	t.Cleanup(func() { _, _ = p.cmd("cancel", id).CombinedOutput() })
 	p.closed(id, "specify")
 	desc := p.ok("workflows", "describe", "flow")
@@ -38,6 +38,8 @@ touch `+item+`.txt`)
 	p.step("completed", id, "test@t1")
 	p.ok("step", "complete", id, "implement@t2")
 	p.step("completed", id, "test@t2")
+	p.partHistory(branch, "t1", "t2")
+	want(t, "joined files", p.git("diff", "--name-only", "main", branch), "t1.txt\nt2.txt")
 }
 
 func TestParallelWritingConflict(t *testing.T) {
@@ -101,6 +103,7 @@ i=0; while [ ! -f "$SYNC/release" ] && [ "$i" -lt 200 ]; do i=$((i+1)); sleep 0.
 	p.agent("implement@t2", `test "$(cat t2.txt)" = unfinished || exit 3
 DENY_READ="`+ext+`/notes.txt"; RESULT='{"outcome":"needs_access","summary":"stopped","findings":[]}'`)
 	p.step("awaiting_approval", id, "implement@t2")
+	contains(t, "approval retry can detach", get(p.ok("status", id), "next"), "implement@t2 --feedback <text> --detach")
 	p.step("completed", id, "test@t1")
 	p.ok("step", "allow", id, "implement@t2")
 	p.agent("implement@t2", `test "$(cat t2.txt)" = unfinished || exit 3
@@ -115,7 +118,7 @@ func TestParallelWritingHooksSeeJoinedCode(t *testing.T) {
 	p.list(items("t1", "t2"))
 	p.agent("implement@t1", `mkdir -p .haro/artifacts/task/t1; echo notes > .haro/artifacts/task/t1/notes.md; touch from-first`)
 	p.agent("implement@t2", `mkdir -p .haro/artifacts/task/t2; echo notes > .haro/artifacts/task/t2/notes.md; touch from-second`)
-	id, main, _ := p.start()
+	id, main, branch := p.start()
 	p.closed(id, "specify")
 	p.step("awaiting_close", id, "implement@t2")
 	p.item(id, "t1")
@@ -133,4 +136,6 @@ func TestParallelWritingHooksSeeJoinedCode(t *testing.T) {
 	}
 	p.ok("step", "complete", id, "implement@t2")
 	p.step("completed", id, "test@t2")
+	p.partHistory(branch, "t1", "t2")
+	want(t, "joined files", p.git("diff", "--name-only", "main", branch), "from-first\nfrom-second")
 }

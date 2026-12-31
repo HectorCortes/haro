@@ -105,8 +105,14 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	}
 	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
 	var head string
+	previousHead := s.exec.HeadCommit
 	if isPart(def) {
 		head, err = s.joinPart(ctx, st, message)
+		if err == nil {
+			join, readErr := s.readJoin(st.ID)
+			previousHead, err = join.Tip, readErr
+			res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
+		}
 	} else {
 		if err := repo.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
 			return fail("commit_failed", "%v", err)
@@ -121,41 +127,55 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	if err != nil {
 		return err
 	}
-	st.Status, st.Reason, st.Commit = completed, "", ""
-	previousHead := s.exec.HeadCommit
+	if !isPart(def) {
+		res.NotInBranch = s.notInBranch(ctx)
+	}
+	if err := s.recordClose(ctx, st, head, previousHead, artifacts, lists, res); err != nil {
+		return err
+	}
 	if isPart(def) {
-		join, err := s.readJoin(st.ID)
-		if err != nil {
-			return err
+		if err := s.clearJoin(st.ID); err != nil {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not remove the recorded join journal of %s: %v", st.ID, err))
 		}
-		previousHead = join.Tip
+		_ = os.Remove(s.partConflictPath(st.ID))
 	}
+	return nil
+}
+
+func (s *session) recordClose(ctx context.Context, st *store.Step, head, previousHead string, artifacts []store.Artifact, lists map[string][]workflow.Item, res *StepResult) error {
+	closed, execution := *st, *s.exec
+	closed.Status, closed.Reason, closed.Commit = completed, "", ""
 	if head != previousHead {
-		st.Commit = head
+		closed.Commit = head
 	}
-	s.exec.HeadCommit = head
-	res.Artifacts, res.NotInBranch = artifacts, s.notInBranch(ctx)
+	// Recovery can finish recording an earlier join after the branch advanced.
+	if !s.repo.IsAncestor(ctx, head, execution.HeadCommit) {
+		execution.HeadCommit = head
+	}
+	res.Artifacts = artifacts
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
 	id := s.exec.ID
-	err = s.st.Update(ctx, func(tx *store.Tx) {
+	err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
 			tx.SaveArtifact(id, st.ID, st.Attempt, a)
 		}
-		tx.SaveStep(id, st)
-		tx.SaveExecution(s.exec)
-		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": st.Commit, "not_in_branch": res.NotInBranch})
 		if len(lists) > 0 {
 			tx.PlaceSteps(id, steps)
+		}
+		tx.SaveStep(id, &closed)
+		tx.SaveExecution(&execution)
+		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch})
+		if len(lists) > 0 {
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
 	})
-	if err == nil && isPart(def) {
-		s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(s.evidenceDir(st.ID, st.Attempt), "artifacts"), false)
-		_ = os.Remove(s.partConflictPath(st.ID))
-	}
-	if err != nil || len(lists) == 0 {
+	if err != nil {
 		return err
+	}
+	*st, *s.exec = closed, execution
+	if len(lists) == 0 {
+		return nil
 	}
 	return s.read(context.WithoutCancel(ctx))
 }
@@ -207,15 +227,23 @@ func discardedChangesWarning(step, branch, evidence string, changes []string) st
 // notInBranch lists files present in the worktree that git or the project
 // configuration ignore, so nobody assumes they were kept.
 func (s *session) notInBranch(ctx context.Context) []string {
-	ignored, _ := s.wt.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
+	ignored, _ := s.ignoredPaths(ctx, s.wt)
+	return limitNotInBranch(append(ignored, s.undeclaredArtifacts()...))
+}
+
+func (s *session) ignoredPaths(ctx context.Context, repo gitrepo.Repo) ([]string, error) {
+	ignored, err := repo.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
 	for _, p := range s.cfg.Worktree.Ignore {
 		// Git may ignore the same path, a folder above it or files inside it.
-		if !exists(filepath.Join(s.wt.Dir, filepath.FromSlash(p))) || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
+		if !exists(filepath.Join(repo.Dir, filepath.FromSlash(p))) || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
 			continue
 		}
 		ignored = append(slices.DeleteFunc(ignored, func(i string) bool { return within(i, p) }), p)
 	}
-	ignored = append(ignored, s.undeclaredArtifacts()...)
+	return ignored, err
+}
+
+func limitNotInBranch(ignored []string) []string {
 	if extra := len(ignored) - maxNotInBranch; extra > 0 {
 		ignored = append(ignored[:maxNotInBranch], fmt.Sprintf("and %d more", extra))
 	}
@@ -230,8 +258,12 @@ func within(p, dir string) bool {
 // undeclaredArtifacts lists files in the artifacts folder that neither a step
 // declares nor Haro writes.
 func (s *session) undeclaredArtifacts() []string {
+	return s.undeclaredArtifactsIn(s.wt.Dir)
+}
+
+func (s *session) undeclaredArtifactsIn(dir string) []string {
 	var list []string
-	base := filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir))
+	base := filepath.Join(dir, filepath.FromSlash(artifactsDir))
 	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -584,7 +616,11 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(data, &before); err != nil {
 		return "", err
 	}
-	now, err := s.copiedFiles()
+	return s.editedCopies(s.wt.Dir, before)
+}
+
+func (s *session) editedCopies(dir string, before map[string]string) (string, error) {
+	now, err := s.copiedFiles(dir)
 	if err != nil {
 		return "", err
 	}

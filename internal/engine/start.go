@@ -251,7 +251,7 @@ func (s *session) ensureWorktree(ctx context.Context, step string, attempt int) 
 			return fail("setup_failed", "preparing the worktree failed at %q: %v", line, err).with("output", redact.Visible(out))
 		}
 	}
-	copied, err := s.copiedFiles()
+	copied, err := s.copiedFiles(s.wt.Dir)
 	if err != nil {
 		return err
 	}
@@ -278,9 +278,8 @@ func (s *session) stopped(ctx context.Context, err error) error {
 }
 
 // copiedFiles returns the digest of every file under worktree.copy.
-func (s *session) copiedFiles() (map[string]string, error) {
+func (s *session) copiedFiles(dir string) (map[string]string, error) {
 	files := map[string]string{}
-	dir := s.active().Dir
 	for _, name := range s.cfg.Worktree.Copy {
 		err := filepath.WalkDir(filepath.Join(dir, filepath.FromSlash(name)), func(p string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {

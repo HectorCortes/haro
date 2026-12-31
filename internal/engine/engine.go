@@ -246,6 +246,9 @@ type session struct {
 	reusedCopy   bool
 	copyWarning  string
 	copyOutcomes map[string]copyOutcome
+	partWarnings []string
+	partExcluded []string
+	joinErrors   map[string]error
 	started      func(attempt int) // RunOptions.Started, until it is called
 }
 
@@ -342,10 +345,7 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 		l.Release()
 		return nil, err
 	}
-	if err := s.settleJoins(ctx); err != nil {
-		l.Release()
-		return nil, err
-	}
+	s.settleJoins(ctx)
 	return s, nil
 }
 
@@ -389,10 +389,7 @@ func (s *session) lockState(ctx context.Context) error {
 		s.close()
 		return err
 	}
-	if err := s.settleJoins(ctx); err != nil {
-		s.close()
-		return err
-	}
+	s.settleJoins(ctx)
 	return nil
 }
 
@@ -634,6 +631,7 @@ type StatusView struct {
 	Next                  []string        `json:"next"`
 	NextNote              string          `json:"-"`
 	Warnings              []string        `json:"warnings,omitempty"`
+	NotInBranch           []string        `json:"not_in_branch,omitempty"`
 }
 
 // strays lists new files that are also new in the user's checkout. Some tools
@@ -671,7 +669,7 @@ func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 	})
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		if s.exec.Cancelled || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
+		if s.exec.Cancelled || s.joinErrors[st.ID] != nil || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
 			continue
 		}
 		if hasOwnLock(def) {
@@ -695,7 +693,12 @@ func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Since: s.flow.Since, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
+	v.Warnings = append(v.Warnings, s.partWarnings...)
+	v.NotInBranch = s.partExcluded
 	for _, st := range s.steps {
+		if err := s.joinErrors[st.ID]; err != nil {
+			v.Warnings = append(v.Warnings, err.Error())
+		}
 		def := s.flow.Step(st.ID)
 		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}
 		if def.Item != nil {
@@ -756,10 +759,13 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	default:
 		var closing, readOnlyStarts []string
 		for _, st := range s.steps {
-			if st.Status == awaitingClose {
+			if st.Status == awaitingClose && s.joinErrors[st.ID] == nil {
 				if def := s.flow.Step(st.ID); isPart(def) {
 					if st.Reason == joinConflict {
-						v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s", id, st.ID), fmt.Sprintf("haro step skip %s %s --reason <text>", id, st.ID))
+						v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s", id, st.ID))
+						if joined, err := s.itemHasJoinedCommit(ctx, def); err == nil && !joined {
+							v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, st.ID))
+						}
 						continue
 					}
 					if s.partCloseBlocker(def) != nil {
@@ -775,17 +781,21 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			free = 0
 		}
 		for _, r := range ready {
+			detach := ""
+			if hasOwnLock(r.def) && r.def.Parallel {
+				detach = " --detach"
+			}
 			switch {
 			case shown(r.st) == awaitingApproval:
 				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID))
 				if s.flow.Compare == nil {
-					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 				} else {
 					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
 				}
 			case r.st.Reason == reportedFailure && s.flow.Compare == nil:
 				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
-					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+					fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 			case hasOwnLock(r.def):
 				if free == 0 && usesParallelSlot(r.def) {
 					continue
@@ -841,7 +851,7 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 		if st.Status == running {
 			return true
 		}
-		return st.Status == awaitingClose && (s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && exists(s.joinPath(st.ID)))
+		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID)
 	})
 	if needsSettle {
 		// If the lock is free a process died: settle it before reporting. The
@@ -923,6 +933,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
 	if isPart(def) {
+		if err := s.joinErrors[step]; err != nil {
+			return nil, err
+		}
 		if st.Status == running || done(st.Status) {
 			return nil, fail("invalid_state", "cannot skip %s while it is %s", step, st.Status)
 		}
@@ -939,6 +952,13 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	}
 	var checkSteps []*store.Step
 	if isPart(def) {
+		joined, err := s.itemHasJoinedCommit(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+		if joined {
+			return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", def.Item.ID, step)
+		}
 		for i := range s.steps {
 			other := &s.steps[i]
 			otherDef := s.flow.Step(other.ID)
@@ -1070,7 +1090,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 		}
 		st, def, err := s.step(step)
-		if err != nil || !isPart(def) || st.Reason != joinConflict {
+		if err != nil || !isPart(def) || st.Reason != joinConflict && !s.hasJoin(step) {
 			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 		}
 	}
@@ -1122,11 +1142,12 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			step, strings.Join(view.Reset, ", ")).with("affected", view.Reset)
 	}
 	if isPart(def) && (st.Status == completed || st.Reason == joinConflict) {
-		if err := s.leavePart(ctx, st); err != nil {
+		if err := s.leavePart(ctx, st, true); err != nil {
 			return nil, fail("patch_failed", "%v", err)
 		}
 		_ = os.Remove(s.partConflictPath(step))
 		_ = os.Remove(s.copyMarker(step))
+		_ = os.Remove(s.partCopiedPath(step))
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {
 		st.Status, st.Reason, st.Feedback = pending, "", feedback

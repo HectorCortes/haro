@@ -283,10 +283,19 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 		return nil, err
 	}
 	s.copyWarning = warning
+	if isPart(def) {
+		forceNew = exists(s.partConflictPath(def.ID))
+		if !forceNew && st.Attempt > 0 {
+			forceNew, err = s.partJoined(ctx, st.ID, st.Attempt, false)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	eventCommit := ""
 	if before == nil { // a kept copy can be on an older commit
 		eventCommit = start
-		if isPart(def) && !exists(s.partConflictPath(def.ID)) {
+		if isPart(def) && !forceNew {
 			if repo, err := s.stepRepo(def.ID); err == nil && exists(repo.Dir) {
 				if base, marked := s.copyCommit(def.ID); marked {
 					eventCommit = base
@@ -537,6 +546,7 @@ func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (
 	res.Status, res.Reason, res.Commit = shown(*st), st.Reason, st.Commit
 	var err error
 	res.State, err = s.finish(ctx)
+	res.NotInBranch = append(res.NotInBranch, s.partExcluded...)
 	return res, err
 }
 

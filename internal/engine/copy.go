@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -106,7 +107,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	ready, marked := s.copyCommit(def.ID)
 	forceNew := forceNewFeedback || st.Feedback != ""
 	if isPart(def) {
-		forceNew = exists(s.partConflictPath(def.ID))
+		forceNew = forceNewFeedback
 	}
 	if s.flow.Compare != nil && !continuing {
 		forceNew = true // a repeated comparison step starts again in a clean copy
@@ -121,12 +122,23 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			if older < 1 {
 				older = 1
 			}
-			_, keep := s.saveCopyChanges(ctx, st.ID, older, repo)
-			if keep != "" {
-				return fail("setup_failed", "the previous copy of %s at %s was kept because %s; move or delete that folder and repeat the step", def.ID, repo.Dir, keep)
-			}
-			if err := s.removeCopy(ctx, repo.Dir); err != nil {
-				return fail("setup_failed", "the previous copy of %s could not be removed: %v", def.ID, err)
+			if isPart(def) {
+				prior := *st
+				prior.Attempt = older
+				if !exists(s.partConflictPath(def.ID)) {
+					prior.Status = completed
+				}
+				if err := s.leavePart(ctx, &prior, true); err != nil {
+					return fail("setup_failed", "%v", err)
+				}
+			} else {
+				_, keep := s.saveCopyChanges(ctx, st.ID, older, repo)
+				if keep != "" {
+					return fail("setup_failed", "the previous copy of %s at %s was kept because %s; move or delete that folder and repeat the step", def.ID, repo.Dir, keep)
+				}
+				if err := s.removeCopy(ctx, repo.Dir); err != nil {
+					return fail("setup_failed", "the previous copy of %s could not be removed: %v", def.ID, err)
+				}
 			}
 		} else {
 			s.reusedCopy = true
@@ -185,6 +197,17 @@ func (s *session) prepareCopy(ctx context.Context, st *store.Step, def *workflow
 			return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s failed at %q: %v", def.ID, line, err).with("output", redact.Visible(out)))
 		}
 	}
+	if isPart(def) {
+		copied, err := s.copiedFiles(s.active().Dir)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(copied)
+		if err != nil {
+			return err
+		}
+		return writeFile(s.partCopiedPath(def.ID), data)
+	}
 	return nil
 }
 
@@ -206,6 +229,10 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 	_ = os.MkdirAll(evidence, 0o700)
 	judge := isCompareJudge(s.flow.Step(step))
 	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"), judge)
+	return s.saveCopyPatch(ctx, step, attempt, repo)
+}
+
+func (s *session) saveCopyPatch(ctx context.Context, step string, attempt int, repo gitrepo.Repo) ([]string, string) {
 	nested, err := repo.NestedWithLocalWork(ctx)
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
@@ -224,7 +251,7 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 		}
 		base = head
 	}
-	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(evidence, "changes.patch"))
+	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(s.evidenceDir(step, attempt), "changes.patch"))
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
 	}
@@ -318,6 +345,9 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 		if def == nil || !hasOwnFolder(def) || !done(st.Status) {
 			continue
 		}
+		if isPart(def) && s.joinErrors[st.ID] != nil {
+			continue
+		}
 		repo, err := s.stepRepo(st.ID)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("the copy of %s could not be found: %v", st.ID, err))
@@ -326,29 +356,29 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 		if !exists(repo.Dir) {
 			_ = os.Remove(s.copyMarker(st.ID))
 			if isPart(def) {
-				_ = os.Remove(s.joinPath(st.ID))
+				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
 			}
 			continue
 		}
 		if isPart(def) {
 			if st.Status == completed {
-				var nested []string
-				nested, err = repo.NestedWithLocalWork(ctx)
-				if err == nil && len(nested) > 0 {
-					err = fmt.Errorf("these repositories inside it have work that exists nowhere else: %s", brief(nested))
+				var keep string
+				keep, err = s.partKeepReason(ctx, st.ID, repo)
+				if err == nil && keep != "" {
+					err = fmt.Errorf("%s", keep)
 				}
 				if err == nil {
 					err = s.removeCopy(ctx, repo.Dir)
 				}
 			} else {
-				err = s.leavePart(ctx, &st)
+				err = s.leavePart(ctx, &st, false)
 			}
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("the folder of %s was kept: %v", st.ID, err))
-			} else {
+				warnings = append(warnings, fmt.Sprintf("the folder of %s was kept at %s: %v", st.ID, repo.Dir, err))
+			} else if !exists(repo.Dir) {
 				_ = os.Remove(s.copyMarker(st.ID))
-				_ = os.Remove(s.joinPath(st.ID))
+				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
 			}
 			continue

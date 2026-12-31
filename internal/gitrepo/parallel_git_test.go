@@ -57,6 +57,8 @@ func TestParallelGitOperations(t *testing.T) {
 			git(part, true, "commit", "-m", "part")
 			saved := git(part, true, "rev-parse", "HEAD")
 			if trial == "restore" {
+				// A tracked file can be excluded through worktree.ignore.
+				write(part, "local", "excluded local edits")
 				write(root, "shared", "main")
 				git(root, true, "commit", "-am", "main")
 				tip := git(root, true, "rev-parse", "HEAD")
@@ -69,7 +71,8 @@ func TestParallelGitOperations(t *testing.T) {
 				}
 				check(part, "shared", "part")
 				check(part, "new", "new")
-				if got := git(part, true, "status", "--porcelain"); got != "M shared\n?? new" {
+				check(part, "local", "excluded local edits")
+				if got := git(part, true, "status", "--porcelain"); got != "M local\n M shared\n?? new" {
 					t.Fatalf("unexpected restored status: %q", got)
 				}
 				return

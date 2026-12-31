@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -78,20 +81,122 @@ func (s *session) itemWriter(def *workflow.Step) *store.Step {
 	return nil
 }
 
-func partConflict(step, dir string, files []string) error {
-	return fail("join_conflict", "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. Ask the user: write it again on the joined code with 'haro step reopen', or leave it out with 'haro step skip'",
-		step, brief(files)).with("files", files).with("worktree", dir)
+func partConflict(step, dir string, files []string, canSkip bool) error {
+	action := "Ask the user: write it again on the joined code with 'haro step reopen'"
+	if canSkip {
+		action += ", or leave it out with 'haro step skip'"
+	}
+	return fail("join_conflict", "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. %s",
+		step, brief(files), action).with("files", files).with("worktree", dir)
 }
 
-func (s *session) leavePart(ctx context.Context, st *store.Step) error {
+// partJoined uses the audit log because reopening retains earlier commits and
+// a later no-op close clears Step.Commit.
+func (s *session) partJoined(ctx context.Context, step string, attempt int, requireCommit bool) (bool, error) {
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, event := range slices.Backward(events) {
+		if event.Step != step || event.Type != "step_completed" {
+			continue
+		}
+		var detail struct {
+			Attempt int    `json:"attempt"`
+			Commit  string `json:"commit"`
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return false, err
+		}
+		if (attempt == 0 || detail.Attempt == attempt) && (!requireCommit || detail.Commit != "" && s.repo.IsAncestor(ctx, detail.Commit, s.repo.BranchCommit(ctx, s.exec.Branch))) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *session) itemHasJoinedCommit(ctx context.Context, def *workflow.Step) (bool, error) {
+	for _, st := range s.steps {
+		other := s.flow.Step(st.ID)
+		if other.Group == def.Group && other.Item.ID == def.Item.ID && isPart(other) {
+			joined, err := s.partJoined(ctx, st.ID, 0, true)
+			if joined || err != nil {
+				return joined, err
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *session) leavePart(ctx context.Context, st *store.Step, replacing bool) error {
 	repo, err := s.stepRepo(st.ID)
-	if err != nil || !exists(repo.Dir) {
+	if err != nil {
 		return err
 	}
-	if _, keep := s.saveCopyChanges(ctx, st.ID, st.Attempt, repo); keep != "" {
-		return fmt.Errorf("the part's folder was kept at %s because %s", repo.Dir, keep)
+	if _, err := os.Stat(repo.Dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	files, warning, err := s.savePartEvidence(ctx, st, repo)
+	s.partExcluded = append(s.partExcluded, files...)
+	if warning != "" {
+		s.partWarnings = append(s.partWarnings, warning)
+	}
+	if err != nil {
+		return err
+	}
+	keep, err := s.partKeepReason(ctx, st.ID, repo)
+	if err != nil {
+		return err
+	}
+	if st.Status != completed {
+		previous := s.stepWT
+		s.stepWT = repo
+		producedDir := filepath.Join(s.evidenceDir(st.ID, st.Attempt), "produced")
+		err = s.clearProduced(s.flow.Step(st.ID).Produces, producedDir)
+		s.stepWT = previous
+		if err != nil {
+			return err
+		}
+		if exists(producedDir) {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("the files produced by %s are saved in %s", st.ID, producedDir))
+		}
+		changes, reason := s.saveCopyPatch(ctx, st.ID, st.Attempt, repo)
+		if reason != "" {
+			if keep == "" {
+				return fmt.Errorf("the part's folder was kept at %s because %s", repo.Dir, reason)
+			}
+			// The retained folder preserves work a patch could not capture.
+			keep += "; " + reason
+		} else if len(changes) > 0 {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("the unjoined changes of %s are saved in %s", st.ID, filepath.Join(s.evidenceDir(st.ID, st.Attempt), "changes.patch")))
+		}
+	}
+	if keep != "" {
+		dir := repo.Dir
+		if replacing {
+			dir, err = s.moveKeptPart(ctx, st, repo)
+			if err != nil {
+				return fmt.Errorf("the part's folder was kept at %s because %s. Move it before writing the part again: %w", repo.Dir, keep, err)
+			}
+		}
+		s.partWarnings = append(s.partWarnings, fmt.Sprintf("the folder of %s was kept at %s because %s", st.ID, dir, keep))
+		return nil
 	}
 	return s.removeCopy(ctx, repo.Dir)
+}
+
+func (s *session) moveKeptPart(ctx context.Context, st *store.Step, repo gitrepo.Repo) (string, error) {
+	base := fmt.Sprintf("%s.kept-%d", repo.Dir, st.Attempt)
+	for n := 1; ; n++ {
+		dest := fmt.Sprintf("%s-%d", base, n)
+		if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
+			return dest, s.repo.MoveWorktree(ctx, repo.Dir, dest)
+		} else if err != nil {
+			return "", err
+		}
+	}
 }
 
 const joinConflict = "join_conflict"
@@ -109,10 +214,18 @@ func (s *session) partConflicts(step string) []string {
 
 type partJoin struct {
 	Base, Saved, Tip, Joined string
+	Attempt                  int
+	NotInBranch              []string `json:",omitempty"`
+	Warning                  string   `json:",omitempty"`
 }
 
 func (s *session) joinPath(step string) string {
 	return s.runDir(s.exec.ID, "steps", step+".join")
+}
+
+func (s *session) hasJoin(step string) bool {
+	_, err := os.Lstat(s.joinPath(step))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 func (s *session) readJoin(step string) (partJoin, error) {
@@ -141,6 +254,15 @@ func (s *session) recoverPart(ctx context.Context, step string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if _, err := os.Stat(repo.Dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(path); err != nil {
+			return "", err
+		}
+		s.partWarnings = append(s.partWarnings, fmt.Sprintf("the folder of %s is missing at %s, so its interrupted join cannot restore the unjoined work. Run the part again or skip it if the item has no commit on the branch", step, repo.Dir))
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
 	if err := repo.RestorePart(ctx, join.Base, join.Saved); err != nil {
 		return "", err
 	}
@@ -148,35 +270,95 @@ func (s *session) recoverPart(ctx context.Context, step string) (string, error) 
 }
 
 // settleJoins restores an interrupted join or records one whose ref advanced.
-func (s *session) settleJoins(ctx context.Context) error {
-	for i := range s.steps {
-		st := &s.steps[i]
-		if !isPart(s.flow.Step(st.ID)) || !exists(s.joinPath(st.ID)) {
+func (s *session) settleJoins(ctx context.Context) {
+	s.joinErrors = nil
+	var pending []string
+	for _, st := range s.steps {
+		if isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID) {
+			pending = append(pending, st.ID)
+		}
+	}
+	for _, id := range pending {
+		st, _, err := s.step(id)
+		if err != nil {
 			continue
 		}
-		if st.Status == completed {
-			s.cleanCopies(ctx)
-			continue
+		if err := s.settlePart(ctx, st); err != nil {
+			if s.joinErrors == nil {
+				s.joinErrors = map[string]error{}
+			}
+			repo, _ := s.stepRepo(st.ID)
+			s.joinErrors[st.ID] = fail("join_recovery_failed", "could not recover the join of %s at %s: %v. Resolve the reported problem and retry; keep the part's files and join journal", st.ID, repo.Dir, err).with("worktree", repo.Dir)
 		}
-		head, err := s.recoverPart(ctx, st.ID)
+	}
+}
+
+func (s *session) settlePart(ctx context.Context, st *store.Step) error {
+	if st.Status == completed {
+		if err := s.clearJoin(st.ID); err != nil {
+			return err
+		}
+		s.partWarnings = append(s.partWarnings, s.cleanCopies(ctx)...)
+		return nil
+	}
+	join, err := s.readJoin(st.ID)
+	if err != nil {
+		return err
+	}
+	attempt := join.Attempt
+	if attempt == 0 {
+		attempt = st.Attempt
+	}
+	if attempt > 0 {
+		recorded, err := s.partJoined(ctx, st.ID, attempt, false)
 		if err != nil {
 			return err
 		}
-		if head != "" {
-			previous := s.stepWT
-			s.stepWT, err = s.stepRepo(st.ID)
-			if err != nil {
-				return err
-			}
-			err = s.closeStep(ctx, st, s.flow.Step(st.ID), "", &StepResult{})
-			s.stepWT = previous
-			if err != nil {
-				return err
-			}
-			s.cleanCopies(ctx)
+		if recorded {
+			return s.clearJoin(st.ID)
 		}
 	}
+	head, err := s.recoverPart(ctx, st.ID)
+	if err != nil || head == "" {
+		return err
+	}
+	repo, err := s.stepRepo(st.ID)
+	if err != nil {
+		return err
+	}
+	def := s.flow.Step(st.ID)
+	artifacts, lists, err := s.savedPartArtifacts(st, def)
+	if err != nil {
+		return err
+	}
+	res := &StepResult{NotInBranch: join.NotInBranch, Warning: join.Warning}
+	if join.Attempt == 0 && exists(repo.Dir) {
+		res.NotInBranch, res.Warning, err = s.savePartEvidence(ctx, st, repo)
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.recordClose(ctx, st, head, join.Tip, artifacts, lists, res); err != nil {
+		return err
+	}
+	if res.Warning != "" {
+		s.partWarnings = append(s.partWarnings, res.Warning)
+		s.partExcluded = append(s.partExcluded, res.NotInBranch...)
+	}
+	if err := s.clearJoin(st.ID); err != nil {
+		return err
+	}
+	_ = os.Remove(s.partConflictPath(st.ID))
+	s.partWarnings = append(s.partWarnings, s.cleanCopies(ctx)...)
 	return nil
+}
+
+func (s *session) clearJoin(step string) error {
+	err := os.Remove(s.joinPath(step))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // joinPart advances the branch only after the saved work applies and hooks pass.
@@ -199,7 +381,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 	if !marked || repo.CurrentBranch(ctx) != "" {
 		return "", fail("worktree_failed", "the folder of %s must be on its recorded detached commit", st.ID)
 	}
-	join := partJoin{Base: base, Tip: tip}
+	join := partJoin{Base: base, Tip: tip, Attempt: st.Attempt}
 	journal := func() error {
 		data, err := json.Marshal(join)
 		if err != nil {
@@ -243,7 +425,8 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 			if err := s.st.Update(ctx, func(tx *store.Tx) { tx.SaveStep(s.exec.ID, st) }); err != nil {
 				return "", err
 			}
-			return "", partConflict(st.ID, repo.Dir, files)
+			joined, lookupErr := s.itemHasJoinedCommit(ctx, s.flow.Step(st.ID))
+			return "", partConflict(st.ID, repo.Dir, files, lookupErr == nil && !joined)
 		}
 		if err := repo.CommitAll(ctx, message, tip, s.uncommitted()); err != nil {
 			return "", fail("commit_failed", "%v", err)
@@ -260,6 +443,10 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 		if err != nil {
 			return "", err
 		}
+	}
+	join.NotInBranch, join.Warning, err = s.savePartEvidence(ctx, st, repo)
+	if err != nil {
+		return "", err
 	}
 	if err := journal(); err != nil {
 		return "", err

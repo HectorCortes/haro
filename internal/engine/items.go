@@ -70,6 +70,9 @@ func (s *session) read(ctx context.Context) error {
 
 // work returns a step that can run: a group is only the steps of its items.
 func (s *session) work(id string) (*store.Step, *workflow.Step, error) {
+	if err := s.joinErrors[id]; err != nil {
+		return nil, nil, err
+	}
 	st, def, err := s.step(id)
 	if err == nil && def.Type == workflow.Group {
 		return nil, nil, groupError(def)
