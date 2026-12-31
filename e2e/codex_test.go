@@ -294,12 +294,20 @@ func TestCodexNotTrusted(t *testing.T) {
 				p.write(script, "#!/bin/sh\nfor a; do [ \"$a\" = app-server ] && exit 0; done\nexit 3\n")
 			}
 			p.write(p.fake+"/codex-app-server", mode)
+			if mode == "old" {
+				p.env = append(p.env, "DOCTOR_CODEX_VERSION=0.173.0")
+			}
 			p.agent("implement", does("run touch ran.txt"))
 			id, _, _ := p.start()
 			v := p.step("awaiting_close", id, "implement")
 			want(t, "reason", get(v, "attempts.0.reason"), "agent_failed")
 			contains(t, "message", get(v, "attempts.0.message"), "codex was not started", message)
 			want(t, "next agent", get(v, "attempts.1.harness"), "claude")
+			if mode == "old" {
+				h := getStepHistory(p.ok("report", id), "implement")
+				want(t, "old Codex version", get(h[0], "cli_version"), "0.173.0")
+				want(t, "fallback version", get(h[1], "cli_version"), "2.1.358")
+			}
 			want(t, "calls", p.calls(), "claude-implement")
 			want(t, "ran", ran(p), "")
 		})

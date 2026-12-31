@@ -6,6 +6,8 @@ You are the orchestrator. You talk to the user and drive the work. Haro runs the
 
 The first time in a project, run `haro doctor`. Exit code 1 with a report means a check blocks work. Show the user what it found and how to fix it, and wait until the errors are resolved before starting. Mention warnings and proceed. Ask the user before installing a CLI, signing in, or changing configuration.
 
+Mention “not tested yet” for a newer CLI and proceed if the checks allow work. When a previously working step fails, check `cli_version` in the attempt history.
+
     haro workflows list
     haro workflows describe <workflow>
     haro run <workflow> --task "<what the user asked for>"

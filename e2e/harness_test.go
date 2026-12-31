@@ -49,8 +49,13 @@ func TestMain(m *testing.M) {
 const fakePrelude = `#!/bin/sh
 if [ "$1" = --version ]; then
   case NAME in
-    claude) echo "${DOCTOR_CLAUDE_VERSION:-2.1.358} (Claude Code)"; exit 0;;
-    opencode) echo 1.19.6; exit 0;;
+    claude)
+      if [ "$DOCTOR_CLAUDE_VERSION" = hang ]; then
+        echo "$$" > "$FAKE/version-pid"
+        exec sleep 60
+      fi
+      echo "${DOCTOR_CLAUDE_VERSION:-2.1.358} (Claude Code)"; exit 0;;
+    opencode) echo "${DOCTOR_OPENCODE_VERSION:-1.19.6}"; exit 0;;
   esac
 fi
 if [ NAME = claude ] && [ "$1" = auth ] && [ "$2" = status ]; then

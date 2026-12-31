@@ -18,6 +18,7 @@ var executionID = regexp.MustCompile(`"execution_id": "(\w+)"`)
 
 // varying is what differs between two runs of the same build.
 var varying = regexp.MustCompile(`\d{4}-\d\d-\d\dT[\d:.]+Z|\b[0-9a-f]{40}\b|my-repo-[0-9a-f]{8}|"duration_seconds": [\d.]+`)
+var cliVersionField = regexp.MustCompile(`(?m)^ + "cli_version": "[\d.]+",\n`)
 
 // TestSameAnswersAsAnotherBuild compares every answer and prompt of a workflow
 // that uses nothing new. Run it with -base after changing how executions work.
@@ -76,6 +77,30 @@ func TestExecutionOfAnotherBuildContinues(t *testing.T) {
 	want(t, "end", get(p.closed(id, "verify"), "execution.status"), "completed")
 }
 
+// Run with a v0.7.0 build to check that new events leave state format 10 readable.
+func TestExecutionContinuesWithPreviousBuild(t *testing.T) {
+	if *baseBin == "" {
+		t.Skip("set -base to a v0.7.0 build")
+	}
+	p := newFlow(t)
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design")
+	old := func(args ...string) string {
+		cmd := exec.Command(*baseBin, args...)
+		cmd.Dir, cmd.Env = p.dir, p.env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out)
+	}
+	contains(t, "old report preserves event detail", old("report", id), `"cli_version": "2.1.358"`)
+	old("step", "complete", id, "design")
+	old("step", "run", id, "implement")
+	h := getStepHistory(p.ok("report", id), "implement")
+	want(t, "attempt from v0.7.0", get(h[0], "cli_version"), "")
+}
+
 func transcript(t *testing.T, bin string) []string {
 	p := newFlowWith(t, *baseBin)
 	p.showUsage()
@@ -87,6 +112,7 @@ func transcript(t *testing.T, bin string) []string {
 	var all []string
 	id := "none"
 	tidy := func(text string) string {
+		text = cliVersionField.ReplaceAllString(text, "")
 		return varying.ReplaceAllString(strings.NewReplacer(id, "ID", filepath.Dir(p.dir), "BASE").Replace(text), "*")
 	}
 	run := func(args ...string) string {

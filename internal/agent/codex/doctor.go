@@ -10,6 +10,11 @@ import (
 	"github.com/HectorCortes/haro/internal/agent"
 )
 
+// 0.180.0 is the first version with hooks that block a tool on failure.
+func (Adapter) Versions() agent.Versions {
+	return agent.Versions{Minimum: "0.180.0", Tested: "0.180.0"}
+}
+
 func (Adapter) Examine(q agent.CLIQuery) (agent.Condition, error) {
 	c, err := q.Version()
 	if err != nil || c.Version == "" {

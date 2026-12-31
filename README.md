@@ -50,6 +50,8 @@ Opening a project's state upgrades it to version 10. Haro v0.6.0 cannot open the
 
 `haro doctor` prints a JSON report on Git, the repository and commit identity, Haro configuration and workflows, and the agent CLIs available to each step. Each check reports `ok`, `warning`, or `error`. Fixes appear alongside warnings and errors. The report exits with code 1 when a check blocks work and 0 otherwise. An unavailable CLI blocks work only when a step has no usable alternative.
 
+A CLI newer than the last version tested with Haro adds “not tested yet” to its check. This note is informational.
+
 Doctor checks sign-in through Codex CLI and Claude Code 2.1.317 or later where they can confirm it. Other CLIs report sign-in as unknown. Doctor changes no Haro state or project files, makes no agent requests and uses no quota.
 
 ### Workflows
@@ -430,6 +432,7 @@ Haro runs `codex exec --json` with the prompt on standard input, the `workspace-
 - A step with `read_only: true` works in its own copy, `<worktrees>/<project>/<execution>.<step>`. It leaves only its artifacts and result: other changes are listed in `discarded_changes` and saved as `changes.patch` in the attempt, never in the branch. Closing or skipping removes the copy; it is kept, with a warning, if the patch cannot be saved or it holds a nested repository with work.
 - If an agent needs another permission, such as a tool that is not a command, the step fails and says which. Claude Code's, Antigravity's and Codex's are set in `.haro/config.yaml`; OpenCode's, in its own configuration. Haro always runs OpenCode with a named agent (`build` by default), because a customized default agent can override permission rules.
 - The report shows, for each attempt, the model you asked for (`model`) and, with Claude Code, Antigravity and Codex, the exact ones that answered (`models_used`; with Codex, the ones its hooks were told). OpenCode does not say which model answered.
+- Each agent attempt in `history` shows `cli_version` when the CLI reports a version. The field is omitted when unknown.
 - Full output is kept in `.haro/state/`, unredacted and readable only by you.
 
 ### Release verification notes
@@ -458,6 +461,14 @@ go test ./...
 HARO_REAL=1 go test ./e2e -run Real -v   # uses your Claude Code, OpenCode, Antigravity and Codex accounts
 HARO_MOCK_MODEL=1 go test ./e2e -run MockModel -v   # installed OpenCode, mock model: no account or cost
 ```
+
+Before releasing Haro and after updating an agent CLI, run the short compatibility check on Linux.
+
+```sh
+HARO_REAL=1 go test ./e2e -run RealCheck -v -count=1 -timeout 30m
+```
+
+Use `-run 'RealCheck/codex'` to check just Codex. The check exercises command approval, outside file refusals, step results, cancellation and usage. It uses Haiku, gpt-5.6-luna and gemini-helium-low by default, plus OpenCode with a free mock model. Set only `HARO_MOCK_MODEL=1` to check OpenCode alone. Update the adapter's declared tested version after all its cases pass at one recorded version.
 
 CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 

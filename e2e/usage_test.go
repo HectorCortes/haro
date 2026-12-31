@@ -141,6 +141,9 @@ func TestUsageTellsUnknownFromZero(t *testing.T) {
 		want(t, "while it runs", get(v, "status")+" "+get(v, "steps.0.attempts")+" "+get(v, "steps.0.cost_usd")+get(v, "steps.0.incomplete"), "running 1 "+allUnknown)
 		seconds(t, v, "steps.0.")
 		p.ok("step", "cancel", id, "design")
+		attempt := getStepHistory(p.ok("report", id), "design")[0]
+		want(t, "cancelled attempt", get(attempt, "status"), "cancelled")
+		want(t, "cancelled version", get(attempt, "cli_version"), map[string]string{"claude": "2.1.358", "opencode": "1.19.6"}[c.harness])
 		v = p.ok("usage", id)
 		want(t, "cancelled "+c.harness, get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), c.cost+" "+c.tokens+" "+allUnknown)
 	}

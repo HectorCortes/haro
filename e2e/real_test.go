@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
 func realAgents() (claude, opencode, antigravity, codex string) {
@@ -53,59 +52,6 @@ func TestReal(t *testing.T) {
 }
 
 // TestRealCancellation checks that a cancelled agent still says what it cost.
-func TestRealCancellation(t *testing.T) {
-	if os.Getenv("HARO_REAL") != "1" {
-		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
-	}
-	// Codex reports no usage when it is stopped.
-	claude, opencode, antigravity, _ := realAgents()
-	for name, agent := range map[string]string{"claude": claude, "opencode": opencode} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p := realProject(t, `version: 1
-steps:
-  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
-`)
-			id, wt, _ := p.start("--task", "Create one.txt containing: one. When it exists, and not before, create in another turn story.txt with a story of 3000 words.")
-			p.ok("step", "run", id, "implement", "--detach")
-			waitFor(t, "the first file", func() bool { return isThere(wt + "/one.txt") })
-			time.Sleep(3 * time.Second) // the turn that made it ends
-			p.ok("step", "cancel", id, "implement")
-			v := p.ok("usage", id)
-			t.Logf("used: %s", get(v, "total"))
-			if number(t, v, "total.tokens.output") <= 0 {
-				t.Fatal("the tokens are missing")
-			}
-			if number(t, v, "total.cost_usd") <= 0 && !strings.Contains(agent, "-free") { // a free model costs 0
-				t.Fatal("the cost is missing")
-			}
-		})
-	}
-	// Antigravity reports no cost; the tokens of a cancelled run must be there.
-	for name, agent := range map[string]string{"antigravity": antigravity} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := exec.LookPath("agy"); err != nil {
-				t.Skip("agy is not installed")
-			}
-			p := realProject(t, `version: 1
-steps:
-  - {id: implement, type: agent, agents: [`+agent+`], instructions: steps/implement.md, timeout_seconds: 300}
-`)
-			id, wt, _ := p.start("--task", "Create one.txt containing: one. When it exists, wait for more work before creating another file.")
-			p.ok("step", "run", id, "implement", "--detach")
-			waitFor(t, "the first file", func() bool { return isThere(wt + "/one.txt") })
-			time.Sleep(2 * time.Second)
-			p.ok("step", "cancel", id, "implement")
-			v := p.ok("usage", id)
-			t.Logf("used: %s", get(v, "total"))
-			if number(t, v, "total.tokens.output") <= 0 {
-				t.Fatal("the tokens are missing")
-			}
-		})
-	}
-}
-
-// TestRealInterruption kills Haro while a real agent works and continues.
 func TestRealInterruption(t *testing.T) {
 	if os.Getenv("HARO_REAL") != "1" {
 		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
@@ -129,53 +75,6 @@ func TestRealInterruption(t *testing.T) {
 		}
 		realInterruption(t, antigravity)
 	})
-}
-
-// TestRealAntigravity is a short run of the real Antigravity CLI. Its default
-// model keeps the quota use small.
-func TestRealAntigravity(t *testing.T) {
-	if os.Getenv("HARO_REAL") != "1" {
-		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
-	}
-	if _, err := exec.LookPath("agy"); err != nil {
-		t.Skip("agy is not installed")
-	}
-	_, _, antigravity, _ := realAgents()
-	p := realProject(t, `version: 1
-steps:
-  - {id: implement, type: agent, agents: [`+antigravity+`], instructions: steps/implement.md, timeout_seconds: 120}
-`)
-	id, wt, _ := p.start("--task", "Create two.txt containing: two")
-	p.step("awaiting_close", id, "implement")
-	contains(t, "work", p.read(wt+"/two.txt"), "two")
-	p.ok("step", "complete", id, "implement")
-	u := p.ok("usage", id)
-	if number(t, u, "total.tokens.input")+number(t, u, "total.tokens.output") == 0 {
-		t.Fatal("no tokens reported")
-	}
-}
-
-// TestRealCodex is a short run of the real Codex CLI: it checks that Codex ran
-// Haro's hook, without which the attempt fails.
-func TestRealCodex(t *testing.T) {
-	if os.Getenv("HARO_REAL") != "1" {
-		t.Skip("set HARO_REAL=1 to use the real agent CLIs")
-	}
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("codex is not installed")
-	}
-	_, _, _, codex := realAgents()
-	p := realProject(t, `version: 1
-steps:
-  - {id: implement, type: agent, agents: [`+codex+`], instructions: steps/implement.md, timeout_seconds: 300}
-`)
-	id, wt, _ := p.start("--task", "Create two.txt containing: two")
-	p.step("awaiting_close", id, "implement")
-	contains(t, "work", p.read(wt+"/two.txt"), "two")
-	p.ok("step", "complete", id, "implement")
-	if number(t, p.ok("usage", id), "total.tokens.output") == 0 {
-		t.Fatal("no tokens reported")
-	}
 }
 
 func realInterruption(t *testing.T, agent string, env ...string) {

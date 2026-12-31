@@ -147,7 +147,7 @@ func (e *Engine) doctorProject(ctx context.Context) ([]DoctorCheck, []*workflow.
 		git.Status, git.Found, git.Do = doctorError, "Git did not answer its version check.", "Check that git --version runs."
 	case v == "":
 		git.Status, git.Found, git.Do = doctorError, "Git did not report its version.", "Check that git --version reports the installed version."
-	case !agent.VersionAtLeast(v, 2, 36, 0):
+	case !agent.VersionAtLeast(v, "2.36.0"):
 		git.Status = doctorWarning
 		git.Do = "Update to Git 2.36 or later to continue on existing branches."
 	}
@@ -282,7 +282,6 @@ func (e *Engine) doctorCLI(ctx context.Context, name string) doctorCLI {
 		if c.SignedIn != nil && !*c.SignedIn {
 			check.Found = c.Version + ", " + c.Unusable
 		}
-		return doctorCLI{check: check, unusable: true}
 	case c.Version == "":
 		check.Found, check.Do = "The CLI's version was not understood.", "Check the CLI's --version output."
 	default:
@@ -291,7 +290,11 @@ func (e *Engine) doctorCLI(ctx context.Context, name string) doctorCLI {
 			check.Found = c.Version + ", signed in"
 		}
 	}
-	return doctorCLI{check: check}
+	tested := e.agents[name].Versions().Tested
+	if err == nil && agent.VersionAtLeast(c.Version, tested) && !agent.VersionAtLeast(tested, c.Version) {
+		check.Found += "; not tested yet with this version of Haro (last tested: " + tested + ")"
+	}
+	return doctorCLI{check: check, unusable: c.Unusable != ""}
 }
 
 func (e *Engine) doctorSteps(flows []*workflow.Workflow, clis map[string]*doctorCLI) []DoctorCheck {

@@ -69,6 +69,7 @@ func TestFullFlowWithAntigravity(t *testing.T) {
 	want(t, "status", get(end, "execution.status"), "completed")
 	want(t, "git", p.git("diff", "--name-only", "main", branch), "feature.txt")
 	r := p.ok("report", id)
+	want(t, "Antigravity version", get(r, "steps.0.history.0.cli_version"), "1.6.5")
 	want(t, "completed", get(r, "status"), "completed")
 	want(t, "model that answered", get(r, "steps.0.history.0.models_used"), "[gemini-helium-low]")
 	wantCost(t, r, "cost_usd", 3*heliumRunCost)

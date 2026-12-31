@@ -298,6 +298,7 @@ type Hooker interface {
 // passed on standard input.
 type Adapter interface {
 	Binary() string
+	Versions() Versions
 	// Check rejects settings the CLI cannot honor.
 	Check(Invocation) error
 	Args(Invocation) []string

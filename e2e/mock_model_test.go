@@ -130,7 +130,12 @@ func mockModel(t *testing.T) string {
 				"type": "function", "function": obj{"name": calls[results].Tool, "arguments": string(args)}}}}, nil)
 			send(obj{}, "tool_calls")
 		} else {
-			if len(req.Tools) > 0 && strings.Contains(prompt, "two.txt") {
+			if len(req.Tools) > 0 && strings.Contains(prompt, "Then write a story of 3000 words") {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(15 * time.Second):
+				}
+			} else if len(req.Tools) > 0 && strings.Contains(prompt, "two.txt") {
 				time.Sleep(2 * time.Second) // leaves time to interrupt it
 			}
 			send(obj{"role": "assistant", "content": "scripted answer"}, nil)
@@ -154,6 +159,21 @@ func TestOpenCodeWithMockModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("opencode %s", version)
+	env := mockEnv(t)
+	const agent = "{harness: opencode, model: local/m}"
+	t.Run("flow", func(t *testing.T) { realFlow(t, [3]string{agent, agent, agent}, env(nil)...) })
+	t.Run("mixed", func(t *testing.T) {
+		if os.Getenv("HARO_REAL") != "1" {
+			t.Skip("set also HARO_REAL=1 to mix it with the real Claude Code")
+		}
+		claude, _, _, _ := realAgents()
+		realFlow(t, [3]string{claude, agent, claude}, env(nil)...)
+	})
+	t.Run("interruption", func(t *testing.T) { realInterruption(t, agent, env(nil)...) })
+	mockPermissions(t, agent, env)
+}
+
+func mockEnv(t *testing.T) func(obj) []string {
 	url := mockModel(t)
 	// One warm-up per environment would download the same files many times.
 	home := t.TempDir()
@@ -171,7 +191,7 @@ func TestOpenCodeWithMockModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(settings, 0o755) })
-	env := func(extra obj) []string {
+	return func(extra obj) []string {
 		cfg := obj{"provider": obj{"local": obj{"npm": "@ai-sdk/openai-compatible", "name": "local",
 			"options": obj{"baseURL": url, "apiKey": "none"},
 			"models": obj{"m": obj{"name": "m", "tool_call": true, "limit": obj{"context": 100000, "output": 10000},
@@ -186,18 +206,9 @@ func TestOpenCodeWithMockModel(t *testing.T) {
 		}
 		return list
 	}
-	const agent = "{harness: opencode, model: local/m}"
+}
 
-	t.Run("flow", func(t *testing.T) { realFlow(t, [3]string{agent, agent, agent}, env(nil)...) })
-	t.Run("mixed", func(t *testing.T) {
-		if os.Getenv("HARO_REAL") != "1" {
-			t.Skip("set also HARO_REAL=1 to mix it with the real Claude Code")
-		}
-		claude, _, _, _ := realAgents()
-		realFlow(t, [3]string{claude, agent, claude}, env(nil)...)
-	})
-	t.Run("interruption", func(t *testing.T) { realInterruption(t, agent, env(nil)...) })
-
+func mockPermissions(t *testing.T, agent string, env func(obj) []string) {
 	run := func(t *testing.T, script string, seconds int, cfg obj) (obj, string) {
 		t.Helper()
 		p := realProject(t, fmt.Sprintf(`version: 1
