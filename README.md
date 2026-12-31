@@ -215,7 +215,9 @@ A repeated group can set `parallel: true` alongside `for_each`. Writing agents t
 
 When closing reports `join_conflict`, the branch and the part's work are preserved. Ask the user whether to reopen the part and have it written again on the joined code, or to skip it and leave it out. Skip is available until the item has a commit on the branch. Skipping saves the unjoined work and skips the item's unfinished steps. Reopening a conflicting part saves the previous work and starts a new worktree. Manual conflict resolution and the `consolidate` setting are deferred. The orchestrator never resolves a conflict itself. State version 11 is required, so Haro v0.7.0 refuses to open it.
 
-Closing, skipping, or replacing a part lists its ignored files in `not_in_branch` and gives the location of small files saved in the attempt evidence. Haro also saves produced files from skipped or replaced attempts. An edited file from `worktree.copy` or a nested repository with local work keeps the part's worktree, and Haro reports its location. An interrupted join that needs attention warns in `status` and leaves other steps and execution cancellation available.
+Closing, skipping, or replacing a part lists its ignored files and links in `not_in_branch` and gives the location of small files saved in the attempt evidence. Haro saves produced files from skipped or replaced attempts. It keeps the part's worktree and reports its location if evidence cannot be saved, a file from `worktree.copy` was edited, or a nested repository has local work.
+
+A join stops before touching a part if it would overwrite untracked files there. If a commit hook edits the joined code and refuses the commit or leaves changes uncommitted, Haro tries once more with those edits. A successful join adds at most one commit. If the join fails or is interrupted, Haro restores the part to its pre-join work and reports the path to any hook changes saved as a patch. An interrupted join that needs attention warns in `status` and leaves other steps and execution cancellation available.
 
 This workflow has two roots, a join and two ends. The nodes are agents, commands and an included workflow.
 

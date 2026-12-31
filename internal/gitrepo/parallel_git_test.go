@@ -59,6 +59,13 @@ func TestParallelGitOperations(t *testing.T) {
 			if trial == "restore" {
 				// A tracked file can be excluded through worktree.ignore.
 				write(part, "local", "excluded local edits")
+				original, err := partRepo.PartSnapshot(ctx, base, []string{"local"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := partRepo.ResetPart(ctx, "--mixed", original); err != nil {
+					t.Fatal(err)
+				}
 				write(root, "shared", "main")
 				git(root, true, "commit", "-am", "main")
 				tip := git(root, true, "rev-parse", "HEAD")
@@ -66,7 +73,7 @@ func TestParallelGitOperations(t *testing.T) {
 				if err == nil || len(files) != 1 || files[0] != "shared" {
 					t.Fatalf("expected conflict in shared, got %v (%v)", files, err)
 				}
-				if err := partRepo.RestorePart(ctx, base, saved); err != nil {
+				if err := partRepo.RestorePart(ctx, base, original); err != nil {
 					t.Fatal(err)
 				}
 				check(part, "shared", "part")

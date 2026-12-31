@@ -235,7 +235,13 @@ func (s *session) ignoredPaths(ctx context.Context, repo gitrepo.Repo) ([]string
 	ignored, err := repo.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
 	for _, p := range s.cfg.Worktree.Ignore {
 		// Git may ignore the same path, a folder above it or files inside it.
-		if !exists(filepath.Join(repo.Dir, filepath.FromSlash(p))) || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
+		name := filepath.Join(repo.Dir, filepath.FromSlash(p))
+		present := exists(name)
+		if repo.Dir != s.wt.Dir {
+			_, statErr := os.Lstat(name)
+			present = !errors.Is(statErr, fs.ErrNotExist)
+		}
+		if !present || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
 			continue
 		}
 		ignored = append(slices.DeleteFunc(ignored, func(i string) bool { return within(i, p) }), p)
@@ -262,10 +268,22 @@ func (s *session) undeclaredArtifacts() []string {
 }
 
 func (s *session) undeclaredArtifactsIn(dir string) []string {
+	list, _ := s.listUndeclaredArtifacts(dir)
+	return list
+}
+
+func (s *session) listUndeclaredArtifacts(dir string) ([]string, error) {
 	var list []string
 	base := filepath.Join(dir, filepath.FromSlash(artifactsDir))
-	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	var failures []error
+	err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				failures = append(failures, err)
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if name, err := filepath.Rel(base, p); err == nil && name != workflow.ChangesFile && s.flow.Producer(filepath.ToSlash(name)) == nil {
@@ -273,7 +291,7 @@ func (s *session) undeclaredArtifactsIn(dir string) []string {
 		}
 		return nil
 	})
-	return list
+	return list, errors.Join(append(failures, err)...)
 }
 
 // readProduced returns the files of an earlier attempt that a step produces.

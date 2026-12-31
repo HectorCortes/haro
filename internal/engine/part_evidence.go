@@ -22,7 +22,18 @@ func (s *session) partCopiedPath(step string) string {
 	return s.runDir(s.exec.ID, "steps", step+".copied.json")
 }
 
+func (s *session) partEvidenceErrorPath(step string) string {
+	return s.runDir(s.exec.ID, "steps", step+".evidence-error")
+}
+
 func (s *session) partKeepReason(ctx context.Context, step string, repo gitrepo.Repo) (string, error) {
+	failure, err := os.ReadFile(s.partEvidenceErrorPath(step))
+	if err == nil {
+		return string(failure), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
 	nested, err := repo.NestedWithLocalWork(ctx)
 	if err != nil {
 		return "", err
@@ -42,20 +53,62 @@ func (s *session) partKeepReason(ctx context.Context, step string, repo gitrepo.
 	return s.editedCopies(repo.Dir, before)
 }
 
-func (s *session) savePartEvidence(ctx context.Context, st *store.Step, repo gitrepo.Repo) ([]string, string, error) {
-	ignored, err := s.ignoredPaths(ctx, repo)
-	if err != nil {
-		return nil, "", err
+type partEvidence struct {
+	files, saved []string
+}
+
+func (e partEvidence) warning(step, dir string) string {
+	if len(e.files) == 0 {
+		return ""
 	}
+	warning := fmt.Sprintf("these files from %s are not in the branch: %s", step, strings.Join(e.files, ", "))
+	if len(e.saved) > 0 {
+		warning += fmt.Sprintf(". Saved in the attempt evidence at %s: %s", dir, strings.Join(e.saved, ", "))
+	}
+	return warning
+}
+
+func (s *session) capturePartEvidence(ctx context.Context, st *store.Step, repo gitrepo.Repo, evidence *partEvidence, joined bool) error {
+	err := s.savePartEvidence(ctx, st, repo, evidence, joined)
+	if err != nil {
+		// Cleanup also runs in later processes if this one is interrupted.
+		err = writeOnce(s.partEvidenceErrorPath(st.ID), err.Error())
+	}
+	return err
+}
+
+func (s *session) savePartEvidence(ctx context.Context, st *store.Step, repo gitrepo.Repo, evidence *partEvidence, joined bool) error {
+	ignored, ignoredErr := s.ignoredPaths(ctx, repo)
+	undeclared, artifactErr := s.listUndeclaredArtifacts(repo.Dir)
+	files := limitNotInBranch(slices.Concat(ignored, undeclared))
+	saved, saveErr := s.saveSmallPartFiles(st, repo, files, joined)
+	evidence.files = mergeEvidencePaths(evidence.files, files)
+	evidence.saved = mergeEvidencePaths(evidence.saved, saved)
+	err := errors.Join(ignoredErr, artifactErr, saveErr)
+	if err != nil {
+		err = fmt.Errorf("could not save all attempt evidence: %w", err)
+	}
+	return err
+}
+
+func mergeEvidencePaths(current, paths []string) []string {
+	for _, name := range paths {
+		if !slices.Contains(current, name) {
+			current = append(current, name)
+		}
+	}
+	return current
+}
+
+func (s *session) saveSmallPartFiles(st *store.Step, repo gitrepo.Repo, files []string, joined bool) ([]string, error) {
 	root, err := os.OpenRoot(repo.Dir)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	undeclared := s.undeclaredArtifactsIn(repo.Dir)
-	files := limitNotInBranch(slices.Concat(ignored, undeclared))
 	evidence := s.evidenceDir(st.ID, st.Attempt)
 	var saved []string
+	var failures []error
 	for _, name := range files[:min(len(files), maxNotInBranch)] {
 		destination := filepath.Join(evidence, "not_in_branch")
 		rel := strings.TrimSuffix(name, "/")
@@ -63,34 +116,37 @@ func (s *session) savePartEvidence(ctx context.Context, st *store.Step, repo git
 			destination = filepath.Join(evidence, "artifacts")
 			rel = strings.TrimPrefix(rel, artifactsDir+"/")
 		}
-		copied, err := saveSmallPath(root, name, destination, rel, s.cfg.Worktree.Copy)
+		copied, err := saveSmallPath(root, name, destination, rel, s.cfg.Worktree.Copy, joined)
 		if err != nil {
-			return files, "", err
-		}
-		if copied {
+			failures = append(failures, err)
+		} else if copied {
 			saved = append(saved, name)
 		}
 	}
-	if len(files) == 0 {
-		return nil, "", nil
-	}
-	warning := fmt.Sprintf("these files from %s are not in the branch: %s", st.ID, strings.Join(files, ", "))
-	if len(saved) > 0 {
-		warning += fmt.Sprintf(". Saved in the attempt evidence at %s: %s", evidence, strings.Join(saved, ", "))
-	}
-	return files, warning, nil
+	return saved, errors.Join(failures...)
 }
 
 var errLargeEvidence = errors.New("path exceeds the attempt evidence limits")
 
 // Save a file or small directory as a unit, bounded by the artifact size and
 // path limits. Stop scanning when either limit is reached.
-func saveSmallPath(root *os.Root, name, destination, rel string, copied []string) (bool, error) {
+func saveSmallPath(root *os.Root, name, destination, rel string, copied []string, joined bool) (bool, error) {
 	name = strings.TrimSuffix(name, "/")
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// WalkDir stats its starting path. Check the link itself first.
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return false, nil
+	}
 	var paths []string
 	var size int64
 	count := 0
-	err := fs.WalkDir(root.FS(), name, func(path string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(root.FS(), name, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -104,8 +160,11 @@ func saveSmallPath(root *os.Root, name, destination, rel string, copied []string
 		if count > maxNotInBranch {
 			return errLargeEvidence
 		}
-		if !entry.Type().IsRegular() {
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -125,11 +184,17 @@ func saveSmallPath(root *os.Root, name, destination, rel string, copied []string
 		return false, err
 	}
 	for _, path := range paths {
+		target := filepath.Join(destination, filepath.FromSlash(rel+strings.TrimPrefix(path, name)))
+		if joined && exists(target) {
+			// Preserve the agent's evidence if switching to the joined tree
+			// replaced an excluded tracked file.
+			continue
+		}
 		data, err := root.ReadFile(path)
 		if err != nil {
 			return false, err
 		}
-		if err := writeFile(filepath.Join(destination, filepath.FromSlash(rel+strings.TrimPrefix(path, name))), data); err != nil {
+		if err := writeFile(target, data); err != nil {
 			return false, err
 		}
 	}

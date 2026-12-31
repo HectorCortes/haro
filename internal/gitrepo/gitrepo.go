@@ -61,9 +61,17 @@ func (r Repo) git(ctx context.Context, args ...string) (string, error) {
 }
 
 func (r Repo) gitInput(ctx context.Context, input string, args ...string) (string, error) {
+	out, _, err := r.gitCommand(ctx, "", input, args...)
+	return out, err
+}
+
+func (r Repo) gitCommand(ctx context.Context, index, input string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(CleanEnv(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -71,9 +79,9 @@ func (r Repo) gitInput(ctx context.Context, input string, args ...string) (strin
 		if msg == "" {
 			msg = err.Error()
 		}
-		return stdout.String(), &Error{Args: args, Output: msg, cause: err}
+		return stdout.String(), stderr.String(), &Error{Args: args, Output: msg, cause: err}
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // Root returns the top directory of the repository that contains dir.
@@ -311,7 +319,12 @@ func (r Repo) NestedWithLocalWork(ctx context.Context) ([]string, error) {
 // embedded lists repositories staged since a commit that are not submodules:
 // the branch would only keep a reference to them.
 func (r Repo) embedded(ctx context.Context, since string) ([]string, error) {
-	out, err := r.git(ctx, "diff", "--cached", "--raw", "-z", "--no-renames", "--ignore-submodules=none", since, "--")
+	return r.embeddedChanges(ctx, "--cached", since)
+}
+
+func (r Repo) embeddedChanges(ctx context.Context, revs ...string) ([]string, error) {
+	args := append([]string{"diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none"}, revs...)
+	out, err := r.git(ctx, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -434,65 +447,50 @@ func (r Repo) HasConflicts(ctx context.Context) (bool, error) {
 // and identity apply. It refuses repositories embedded since a commit, and
 // does nothing when there is nothing to commit.
 func (r Repo) CommitAll(ctx context.Context, message, since string, exclude []string) error {
-	return r.commitAll(ctx, message, since, exclude, nil)
+	_, err := r.CommitJoined(ctx, message, since, exclude)
+	return err
 }
 
-// SavePart commits a temporary snapshot without hooks or signing.
-func (r Repo) SavePart(ctx context.Context, base string, exclude []string) error {
-	return r.commitAll(ctx, "Haro part snapshot", base, exclude, []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgSign=false"})
-}
-
-func (r Repo) commitAll(ctx context.Context, message, since string, exclude, options []string) error {
+// CommitJoined also returns successful hook output for a join that needs retrying.
+func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude []string) (string, error) {
 	changes, err := r.Changes(ctx, exclude)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if embedded, err := r.embedded(ctx, since); err != nil {
-		return err
+		return "", err
 	} else if len(embedded) > 0 {
-		return fmt.Errorf("%s: another git repository; its content cannot be committed", strings.Join(embedded, ", "))
+		return "", fmt.Errorf("%s: another git repository; its content cannot be committed", strings.Join(embedded, ", "))
 	}
 	_, notMerging := r.git(ctx, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")
 	if len(changes) == 0 && notMerging != nil {
-		return nil
+		return "", nil
 	}
 	for _, p := range changes {
 		if strings.HasSuffix(p, "/") {
-			return fmt.Errorf("%s is another git repository; its content cannot be committed", p)
+			return "", fmt.Errorf("%s is another git repository; its content cannot be committed", p)
 		}
 	}
 	// The agent may have staged excluded paths itself.
 	if len(exclude) > 0 {
 		if _, err := r.git(ctx, append([]string{"reset", "--quiet"}, excluded(exclude)...)...); err != nil {
-			return err
+			return "", err
 		}
 	}
 	// Exact paths, because git add rejects exclusions that are also ignored,
 	// and only unstaged ones, because it rejects deletions already staged.
 	unstaged, err := r.status(ctx, false, true, exclude)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(unstaged) > 0 {
 		if _, err := r.gitInput(ctx, strings.Join(unstaged, "\x00"), "--literal-pathspecs", "add", "--all",
 			"--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
-			return err
+			return "", err
 		}
 	}
-	_, err = r.git(ctx, append(options, "commit", "--quiet", "--message", message)...)
-	return err
-}
-
-// RestorePart returns the saved tree to uncommitted work on base, preserving
-// unrelated working-tree edits such as tracked paths in worktree.ignore.
-func (r Repo) RestorePart(ctx context.Context, base, saved string) error {
-	if saved != "" {
-		if _, err := r.git(ctx, "reset", "--merge", saved); err != nil {
-			return err
-		}
-	}
-	_, err := r.git(ctx, "reset", "--mixed", base)
-	return err
+	out, diagnostics, err := r.gitCommand(ctx, "", "", "commit", "--quiet", "--message", message)
+	return strings.TrimSpace(diagnostics + out), err
 }
 
 // ApplyPart stages the saved change on the current branch tip in a detached worktree.

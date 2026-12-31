@@ -36,3 +36,10 @@ Real Git trials verified the restoration sequence. After a conflicting `cherry-p
 - A prior close controls the reopened agent's prompt. An earlier item commit prevents leaving the item out even if a later close made no commit. Parallel steps with approval or reported failure get detached retry commands in `next`.
 - A real Git regression test found that `reset --hard` discarded edits to tracked files excluded by `worktree.ignore`. Rollback now uses `reset --merge` before resetting the index to the original base. The test verifies both the saved part and the excluded edits survive a conflict.
 - After the review fixes, the full simulated suite, the targeted race suite, and both comparisons against v0.7.0 passed. The state version refusal also passed.
+
+## Hook and evidence follow-up
+
+- `reset --merge` refused to restore files a hook edited after applying an earlier part. The journal now records a full snapshot through a temporary Git index before the join changes the part. This includes tracked paths excluded from the branch commit. Rollback saves the hook's diff and resets hard to the snapshot, then mixed to the original base. The join checks for untracked paths in the way before changing the part.
+- If a hook changes files and the first commit fails or leaves work uncommitted, the join makes one retry with those edits. Both attempts stay on the detached worktree until a single successful commit can advance the branch.
+- Evidence lists symlinks without following them. If a path cannot be saved, closure, reopen and skip retain the folder and warn. The regressions exercise both hook outcomes, staging, creation and deletion, a kill during the hook, a blocked join, setup and agent links, and evidence failures across all three operations.
+- The full simulated suite, the parallel-writing and state-migration race tests, both v0.7.0 comparisons, and the state-version refusal passed.

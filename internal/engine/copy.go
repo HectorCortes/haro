@@ -358,6 +358,7 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 			if isPart(def) {
 				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
+				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
 			}
 			continue
 		}
@@ -380,6 +381,7 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 				_ = os.Remove(s.copyMarker(st.ID))
 				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
+				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
 			}
 			continue
 		}
