@@ -195,9 +195,9 @@ func (e *Engine) DescribeWorkflow(ctx context.Context, name string) (*WorkflowDe
 	}
 	description := &WorkflowDescription{Workflow: w}
 	description.Warnings = append(description.Warnings, w.ParallelWarnings()...)
-	if group := parallelGroup(w); group != "" {
+	if scope := parallelWritingScope(w); scope.active() {
 		if links, err := e.repo.Gitlinks(ctx, "HEAD"); err == nil && len(links) > 0 {
-			description.Warnings = append(description.Warnings, parallelSubmodules(group).Message)
+			description.Warnings = append(description.Warnings, parallelSubmodules(scope).Message)
 		}
 	}
 	steps, alone, items := w.Concurrency()
@@ -559,7 +559,12 @@ func done(status string) bool { return status == completed || status == skipped 
 // dependencies and, unless it is awaiting close, the steps ordered before it.
 func (s *session) blockers(def *workflow.Step) []string {
 	deps := def.DependsOn
-	if s.conflictWriter(def) != nil {
+	if def.Consolidator && len(def.Parts) > 0 {
+		deps = slices.DeleteFunc(slices.Clone(deps), func(id string) bool {
+			other := s.flow.Step(id)
+			return unitOf(other) == unitOf(def) && isPart(other)
+		})
+	} else if s.conflictWriter(def) != nil {
 		// The conflicted writer cannot close until this step runs. Later
 		// writers of the same item also wait for that close.
 		deps = s.flow.Step(def.Group).DependsOn
@@ -688,30 +693,10 @@ type readyEntry struct {
 // for a list that nobody will make. A writing step waits while anything runs or
 // while another writing step waits to be closed. A read-only step waits only
 // while a writing step runs.
-func (s *session) readyEntries() (ready []readyEntry, noList []string) {
-	running := len(s.runningSteps()) > 0
-	writingRunning := len(s.runningWriting()) > 0
-	exclusiveRunning := len(s.runningExclusive()) > 0
-	writingWaiting := slices.ContainsFunc(s.steps, func(st store.Step) bool {
-		if st.Status != awaitingClose {
-			return false
-		}
-		def := s.flow.Step(st.ID)
-		return def != nil && !hasOwnFolder(def)
-	})
+func (s *session) readyEntries(ctx context.Context) (ready []readyEntry, noList []string) {
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		if s.waitingConsolidation(&st, def) {
-			continue
-		}
-		if s.exec.Cancelled || s.joinErrors[st.ID] != nil || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
-			continue
-		}
-		if hasOwnLock(def) {
-			if hasOwnFolder(def) && exclusiveRunning || !hasOwnFolder(def) && (writingRunning || writingWaiting) || s.itemWriter(def) != nil {
-				continue
-			}
-		} else if running || writingWaiting {
+		if (st.Status != pending && st.Status != failed) || s.transitionBlocker(ctx, &st, def, offerStart, nil) != nil {
 			continue
 		}
 		if def.Type == workflow.Group {
@@ -723,6 +708,105 @@ func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 		ready = append(ready, readyEntry{st, def})
 	}
 	return ready, noList
+}
+
+type stepTransition int
+
+const (
+	startStep stepTransition = iota
+	offerStart
+	closeStep
+	skipStep
+	reopenStep
+)
+
+// transitionBlocker is shared by mutations and the commands offered in status.
+// The caller handles request-specific options such as feedback and accepted edits.
+func (s *session) transitionBlocker(ctx context.Context, st *store.Step, def *workflow.Step, action stepTransition, affected func(string) bool) error {
+	if s.exec.Cancelled {
+		return s.cancelledError()
+	}
+	if err := s.joinErrors[st.ID]; err != nil && (action != skipStep || isPart(def)) {
+		return err
+	}
+	switch action {
+	case closeStep:
+		if st.Status != awaitingClose {
+			return fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", st.ID, st.Status)
+		}
+		if k := s.consolidator(def); activeConsolidation(k) {
+			return fail("step_open", "%s must be closed or reopened first", k.ID)
+		}
+		if writer := s.conflictWriter(def); writer != nil {
+			if err := s.joinErrors[writer.ID]; err != nil {
+				return err
+			}
+			return s.partCloseBlocker(s.flow.Step(writer.ID))
+		}
+		if isPart(def) {
+			return s.partCloseBlocker(def)
+		}
+		return nil
+	case reopenStep:
+		var blocked []string
+		for _, r := range s.steps {
+			if r.Status == running && (r.ID == st.ID || affected(r.ID)) {
+				blocked = append(blocked, r.ID)
+			}
+		}
+		if len(blocked) > 0 {
+			return fail("steps_running", "cannot reopen %s while these steps are running: %s", st.ID, strings.Join(blocked, ", ")).with("steps", blocked)
+		}
+		if st.Status != completed && st.Status != failed && st.Status != awaitingClose {
+			return fail("invalid_state", "%s is %s; only finished steps can be reopened", st.ID, st.Status)
+		}
+		return nil
+	case skipStep:
+		if isPart(def) && (st.Status == running || done(st.Status)) {
+			return fail("invalid_state", "cannot skip %s while it is %s", st.ID, st.Status)
+		}
+		return nil
+	}
+	if s.waitingConsolidation(st, def) {
+		return fail("invalid_state", "%s has no conflict to solve", st.ID)
+	}
+	deps := s.blockers(def)
+	if len(def.Parts) > 0 && (def.Type == workflow.Command || def.ReadOnly) {
+		k, err := s.pendingRepairForCheck(ctx, def)
+		if err != nil {
+			return err
+		}
+		if k != "" && !slices.Contains(deps, k) {
+			deps = append(deps, k)
+		}
+	}
+	if len(deps) > 0 {
+		return fail("dependencies_pending", "%s depends on unfinished steps: %s", st.ID, strings.Join(deps, ", ")).with("steps", deps)
+	}
+	if hasOwnLock(def) {
+		if st.Status == running {
+			names := s.runningSteps()
+			return fail("steps_running", "%s is already running: %s", st.ID, strings.Join(names, ", ")).with("steps", names)
+		}
+		if names := s.runningExclusive(); len(names) > 0 {
+			return fail("steps_running", "%s cannot run while another step is running: %s", st.ID, strings.Join(names, ", ")).with("steps", names)
+		}
+		if other := s.itemWriter(def); other != nil {
+			return fail("step_open", "%s must be closed or reopened first", other.ID)
+		}
+		if action == offerStart && len(def.Parts) == 0 && !hasOwnFolder(def) && len(s.runningWriting()) > 0 {
+			return fail("steps_running", "%s must wait for other writers", st.ID)
+		}
+		if hasOwnFolder(def) {
+			return nil
+		}
+	} else if running := s.runningSteps(); len(running) > 0 {
+		return fail("steps_running", "%s cannot run while other steps are running: %s", st.ID, strings.Join(running, ", ")).with("steps", running)
+	}
+	if open := s.openWriting(); open != nil && open.ID != st.ID {
+		return fail("step_open", "%s must be closed or reopened first: all steps share one worktree", open.ID)
+	}
+	return nil
 }
 
 func (s *session) view(ctx context.Context) (*StatusView, error) {
@@ -819,9 +903,13 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		v.Warnings = append(v.Warnings, fmt.Sprintf("could not list commits made outside Haro: %v", err))
 	}
 	v.OutsideCommits, v.EarlierOutsideCommits = outside, earlier
-	ready, noList := s.readyEntries()
+	ready, noList := s.readyEntries(ctx)
+	free := max(0, s.cfg.MaxParallel-len(s.runningInSlots()))
 	for _, r := range ready {
 		if c := consolidations[r.st.ID]; c != nil && (c.Used >= c.Allowed || retryJoins[r.st.ID]) {
+			continue
+		}
+		if len(r.def.Parts) > 0 && usesParallelSlot(r.def) && free == 0 {
 			continue
 		}
 		v.Ready = append(v.Ready, r.st.ID)
@@ -838,7 +926,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			if st.Status == awaitingClose && s.joinErrors[st.ID] == nil {
 				if def := s.flow.Step(st.ID); isPart(def) {
 					k := s.consolidator(def)
-					if activeConsolidation(k) {
+					if activeConsolidation(k) || len(def.Parts) > 0 && s.transitionBlocker(ctx, &st, def, closeStep, nil) != nil {
 						continue
 					}
 					if st.Reason == joinConflict || markedConflicts[st.ID] {
@@ -868,7 +956,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 						}
 						continue
 					}
-					if s.partCloseBlocker(def) != nil {
+					if s.transitionBlocker(ctx, &st, def, closeStep, nil) != nil {
 						continue
 					}
 				}
@@ -876,10 +964,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s%s", id, st.ID, acceptEdits[st.ID]))
 			}
 		}
-		free := s.cfg.MaxParallel - len(s.runningInSlots())
-		if free < 0 {
-			free = 0
-		}
+		var starts []*workflow.Step
 		for _, r := range ready {
 			if retryJoins[r.st.ID] {
 				continue
@@ -895,9 +980,16 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				detach = " --detach"
 			}
 			detach += acceptEdits[r.st.ID]
-			if k := s.consolidationForFailedCheck(r.def); k != nil && r.st.Status == failed {
+			if k := s.consolidationForFailedCheck(r.def, events); k != nil && r.st.Status == failed {
+				kd := s.flow.Step(k.ID)
+				affected, err := s.reopenAffected(ctx, kd)
+				if err != nil {
+					return nil, err
+				}
 				if c := consolidations[k.ID]; c != nil && c.Used < c.Allowed {
-					v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s --cascade --feedback <text>", id, k.ID))
+					if len(kd.Parts) == 0 || s.transitionBlocker(ctx, k, kd, reopenStep, affected) == nil {
+						v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s --cascade --feedback <text>", id, k.ID))
+					}
 				} else {
 					v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, k.ID))
 				}
@@ -905,6 +997,12 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			switch {
 			case shown(r.st) == awaitingApproval:
 				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID))
+				if len(r.def.Parts) > 0 && usesParallelSlot(r.def) {
+					if free == 0 {
+						continue
+					}
+					free--
+				}
 				if s.flow.Compare == nil {
 					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 				} else {
@@ -918,13 +1016,25 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					}
 					continue
 				}
-				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
-					fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
+				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id))
+				if len(r.def.Parts) > 0 && usesParallelSlot(r.def) {
+					if free == 0 {
+						continue
+					}
+					free--
+				}
+				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 			case hasOwnLock(r.def):
 				if free == 0 && usesParallelSlot(r.def) {
 					continue
 				}
+				if !r.def.ReadOnly && slices.ContainsFunc(starts, func(other *workflow.Step) bool {
+					return !other.ReadOnly && (len(r.def.Parts) > 0 || len(other.Parts) > 0) && !workflow.WritersMayOverlap(*r.def, *other)
+				}) {
+					continue
+				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach%s", id, r.st.ID, acceptEdits[r.st.ID]))
+				starts = append(starts, r.def)
 				if r.st.Reason != reportedFailure { // that one needs a decision first
 					readOnlyStarts = append(readOnlyStarts, r.st.ID)
 				}
@@ -946,6 +1056,10 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		}
 		for _, name := range closing {
 			if s.flow.Compare == nil {
+				st, def, _ := s.step(name)
+				if len(def.Parts) > 0 && s.transitionBlocker(ctx, st, def, startStep, nil) != nil {
+					continue
+				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, name))
 			} else {
 				v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, name))
@@ -1060,21 +1174,14 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			return nil, err
 		}
 	}
-	if s.exec.Cancelled {
-		return nil, s.cancelledError()
+	if err := s.transitionBlocker(ctx, st, def, skipStep, nil); err != nil {
+		return nil, err
 	}
 	if s.flow.Compare != nil && (isCompareCandidate(def) || isCompareCheck(def)) && judgesActive(s.flow, s.steps) {
 		return nil, fail("invalid_state", "cannot skip %s while a judge step is running, awaiting close or completed; skip the judge steps first", step)
 	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
-	if isPart(def) {
-		if err := s.joinErrors[step]; err != nil {
-			return nil, err
-		}
-		if st.Status == running || done(st.Status) {
-			return nil, fail("invalid_state", "cannot skip %s while it is %s", step, st.Status)
-		}
-	} else if discardsChanges(def) {
+	if !isPart(def) && discardsChanges(def) {
 		if s.flow.Compare != nil {
 			if st.Status == running || st.Status == skipped {
 				return nil, fail("invalid_state", "%s is %s; only a pending or finished step can be skipped", step, st.Status)
@@ -1082,29 +1189,44 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		} else if st.Status != pending && st.Status != failed {
 			return nil, fail("invalid_state", "only a pending read-only step, or one that failed or was cancelled, can be skipped; %s is %s", step, st.Status)
 		}
-	} else if !reported && (st.Status != pending || st.Attempt > 0) {
+	} else if !isPart(def) && !reported && (st.Status != pending || st.Attempt > 0) {
 		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
 	}
 	var checkSteps []*store.Step
+	var optionalConsolidation *store.Step
+	var optionalDecision store.Step
 	if isPart(def) && !def.Consolidator {
-		joined, err := s.itemHasJoinedCommit(ctx, def)
-		if err != nil {
-			return nil, err
-		}
-		if joined {
-			return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", def.Item.ID, step)
-		}
-		for i := range s.steps {
-			other := &s.steps[i]
-			otherDef := s.flow.Step(other.ID)
-			if other.ID == st.ID || otherDef.Group != def.Group || otherDef.Item.ID != def.Item.ID {
-				continue
+		if skippedConsolidator == "" && !exists(s.partConflictPath(st.ID)) && s.childHasClosedWriter(def) {
+			optionalConsolidation = s.consolidator(def)
+			if k := optionalConsolidation; k != nil {
+				events, err := s.st.Events(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				next := *st
+				next.Status = skipped
+				facts, err := s.consolidationFacts(events, s.flow.Step(k.ID), map[string]store.Step{st.ID: next}, "", nil, repairRequested(events, k.ID))
+				if err != nil {
+					return nil, err
+				}
+				// Skipping this writer cannot remove another writer's conflict or repair.
+				optionalDecision = decideConsolidation(*k, facts, facts.conflict != "" || facts.repair.Writer != "")
 			}
-			if other.ID != skippedConsolidator && (other.Status == running || other.Status == awaitingClose) {
-				return nil, fail("step_open", "%s must be closed or reopened first", other.ID)
+		} else {
+			joined, err := s.itemHasJoinedCommit(ctx, def)
+			if err != nil {
+				return nil, err
 			}
-			if !done(other.Status) {
-				checkSteps = append(checkSteps, other)
+			if joined {
+				unit := unitOf(def)
+				if len(def.Parts) == 0 || unit.item != "" {
+					return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", unit.item, step)
+				}
+				return nil, fail("invalid_state", "included workflow %s already has a commit on the branch; run %s so its work is checked", unit.name, step)
+			}
+			checkSteps, err = s.unitOmission(st, def, skippedConsolidator)
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -1178,6 +1300,12 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			detail["was_status"], detail["was_reason"] = wasStatus, wasReason
 		}
 		tx.Event(id, st.ID, "step_skipped", detail)
+		if optionalConsolidation != nil {
+			if optionalDecision.Status == skipped && optionalConsolidation.Status != skipped {
+				tx.Event(id, optionalDecision.ID, "step_skipped", map[string]any{"reason": optionalDecision.Reason})
+			}
+			tx.SaveStep(id, &optionalDecision)
+		}
 		for _, chk := range checkSteps {
 			if chk.Status == skipped {
 				continue
@@ -1185,7 +1313,11 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			prevStatus, prevReason := chk.Status, chk.Reason
 			chk.Status, chk.Reason = skipped, "the candidate "+step+" was skipped"
 			if isPart(def) {
-				chk.Reason = "the part " + def.Item.ID + " was left out"
+				unit := unitOf(def)
+				chk.Reason = "the part " + unit.item + " was left out"
+				if unit.item == "" {
+					chk.Reason = "the included workflow " + unit.name + " was left out"
+				}
 			}
 			if chk.ID == skippedConsolidator {
 				chk.Reason = reason
@@ -1215,7 +1347,29 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	}); err != nil {
 		return nil, err
 	}
+	if optionalConsolidation != nil {
+		*optionalConsolidation = optionalDecision
+	}
 	return s.finish(ctx)
+}
+
+func (s *session) unitOmission(st *store.Step, def *workflow.Step, consolidator string) ([]*store.Step, error) {
+	unit := unitOf(def)
+	var steps []*store.Step
+	for i := range s.steps {
+		other := &s.steps[i]
+		otherDef := s.flow.Step(other.ID)
+		if other.ID == st.ID || !unit.contains(otherDef) {
+			continue
+		}
+		if other.ID != consolidator && (other.Status == running || other.Status == awaitingClose) {
+			return nil, fail("step_open", "%s must be closed or reopened first", other.ID)
+		}
+		if !done(other.Status) {
+			steps = append(steps, other)
+		}
+	}
+	return steps, nil
 }
 
 // ReopenView is the result of reopening a step.
@@ -1223,6 +1377,25 @@ type ReopenView struct {
 	Reopened string      `json:"reopened"`
 	Reset    []string    `json:"reset"`
 	State    *StatusView `json:"execution"`
+}
+
+func (s *session) reopenAffected(ctx context.Context, def *workflow.Step) (func(string) bool, error) {
+	var checks map[string]bool
+	if def.Consolidator && len(def.Parts) > 0 && s.conflictWriter(def) == nil {
+		events, err := s.st.Events(ctx, s.exec.ID)
+		if err != nil {
+			return nil, err
+		}
+		repair := repairRequested(events, def.ID)
+		if repair.Writer == "" {
+			repair, err = s.lastConsolidatedWriter(events, def)
+			if err != nil {
+				return nil, err
+			}
+		}
+		checks = s.includedRepairChecks(def, repair.Writer)
+	}
+	return func(other string) bool { return s.flow.Ancestors(other)[def.ID] || checks[other] }, nil
 }
 
 // Reopen returns closed work to pending, with feedback for the next attempt.
@@ -1257,17 +1430,12 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if strings.TrimSpace(feedback) == "" && st.Reason != joinConflict && (!isPart(def) || !exists(s.partConflictPath(step))) {
 		return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 	}
-	var blocked []string
-	for _, r := range s.steps {
-		if r.Status == running && (r.ID == step || s.flow.Ancestors(r.ID)[step]) {
-			blocked = append(blocked, r.ID)
-		}
+	affected, err := s.reopenAffected(ctx, def)
+	if err != nil {
+		return nil, err
 	}
-	if len(blocked) > 0 {
-		return nil, fail("steps_running", "cannot reopen %s while these steps are running: %s", step, strings.Join(blocked, ", ")).with("steps", blocked)
-	}
-	if st.Status != completed && st.Status != failed && st.Status != awaitingClose {
-		return nil, fail("invalid_state", "%s is %s; only finished steps can be reopened", step, st.Status)
+	if err := s.transitionBlocker(ctx, st, def, reopenStep, affected); err != nil {
+		return nil, err
 	}
 	if err := s.checkConsolidationBudget(ctx, def); err != nil {
 		return nil, err
@@ -1285,7 +1453,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		if s.flow.Step(d.ID).Consolidator {
 			continue
 		}
-		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && d.Status != skipped {
+		if affected(d.ID) && d.Status != pending && d.Status != skipped {
 			reset = append(reset, d)
 			view.Reset = append(view.Reset, d.ID)
 			next := *d
@@ -1294,7 +1462,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 				next.Reason = wasClosed
 			}
 			projected[d.ID] = next
-		} else if s.flow.Ancestors(d.ID)[step] && d.Status == pending && (d.Reason == accessDecided || d.Reason == wasClosed && !s.remakesList(step, d.ID)) {
+		} else if affected(d.ID) && d.Status == pending && (d.Reason == accessDecided || d.Reason == wasClosed && !s.remakesList(step, d.ID)) {
 			stale = append(stale, d)
 		}
 	}

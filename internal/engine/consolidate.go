@@ -27,9 +27,10 @@ func (s *session) consolidator(writer *workflow.Step) *store.Step {
 	if !isPart(writer) || writer.Consolidator {
 		return nil
 	}
-	for _, member := range s.flow.Step(writer.Group).Steps {
-		if member.Consolidator {
-			st, _, _ := s.step(workflow.ItemStep(member.ID, writer.Item.ID))
+	for i := range s.steps {
+		st := &s.steps[i]
+		def := s.flow.Step(st.ID)
+		if def.Consolidator && unitOf(def) == unitOf(writer) && slices.Contains(def.DependsOn, writer.ID) {
 			return st
 		}
 	}
@@ -42,7 +43,7 @@ func (s *session) conflictWriter(def *workflow.Step) *store.Step {
 	}
 	for _, id := range def.DependsOn {
 		st, writer, err := s.step(id)
-		if err == nil && isPart(writer) && writer.Group == def.Group && st.Status == awaitingClose && exists(s.partConflictPath(id)) {
+		if err == nil && isPart(writer) && unitOf(writer) == unitOf(def) && st.Status == awaitingClose && exists(s.partConflictPath(id)) {
 			return st
 		}
 	}
@@ -309,7 +310,10 @@ type ConsolidationView struct {
 }
 
 func (s *session) asksBeforeConsolidation(def *workflow.Step) bool {
-	policy := s.flow.Step(def.Group).Consolidate
+	policy := def.Consolidate
+	if policy == nil && def.Group != "" {
+		policy = s.flow.Step(def.Group).Consolidate
+	}
 	return policy != nil && policy.Ask
 }
 
@@ -410,20 +414,67 @@ func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, e
 	return v, gitrepo.Repo{}, nil
 }
 
-func (s *session) consolidationForFailedCheck(def *workflow.Step) *store.Step {
-	if !def.Parallel || def.Item == nil || def.Type != workflow.Command && !discardsChanges(def) {
+func (s *session) consolidationForFailedCheck(def *workflow.Step, events []store.Event) *store.Step {
+	if !def.Parallel || unitOf(def).name == "" || def.Type != workflow.Command && !discardsChanges(def) {
 		return nil
 	}
 	ancestors := s.flow.Ancestors(def.ID)
-	for _, d := range s.flow.Step(def.Group).Steps {
-		if d.Consolidator {
-			id := workflow.ItemStep(d.ID, def.Item.ID)
-			if st, _, err := s.step(id); err == nil && st.Status == completed && ancestors[id] {
+	for i := range s.steps {
+		st := &s.steps[i]
+		d := s.flow.Step(st.ID)
+		if !d.Consolidator || unitOf(d) != unitOf(def) || st.Status != completed {
+			continue
+		}
+		if ancestors[d.ID] {
+			return st
+		}
+		if len(def.Parts) > 0 {
+			repair, err := s.lastConsolidatedWriter(events, d)
+			if err == nil && s.includedRepairChecks(d, repair.Writer)[def.ID] {
 				return st
 			}
 		}
 	}
 	return nil
+}
+
+func (s *session) includedRepairChecks(def *workflow.Step, writer string) map[string]bool {
+	checks := map[string]bool{}
+	if writer == "" {
+		return checks
+	}
+	for _, st := range s.steps {
+		step := s.flow.Step(st.ID)
+		if unitOf(step) != unitOf(def) || step.Type != workflow.Command && !step.ReadOnly || !s.flow.Ancestors(step.ID)[writer] {
+			continue
+		}
+		used := slices.ContainsFunc(s.steps, func(other store.Step) bool {
+			later := s.flow.Step(other.ID)
+			return other.Status == completed && unitOf(later) == unitOf(def) && !later.Consolidator && isPart(later) && s.flow.Ancestors(other.ID)[step.ID]
+		})
+		if !used {
+			checks[step.ID] = true
+		}
+	}
+	return checks
+}
+
+func (s *session) pendingRepairForCheck(ctx context.Context, check *workflow.Step) (string, error) {
+	for i := range s.steps {
+		st := &s.steps[i]
+		step := s.flow.Step(st.ID)
+		if !step.Consolidator || unitOf(step) != unitOf(check) || done(st.Status) || s.waitingConsolidation(st, step) || s.conflictWriter(step) != nil {
+			continue
+		}
+		events, err := s.st.Events(ctx, s.exec.ID)
+		if err != nil {
+			return "", err
+		}
+		if repair := repairRequested(events, step.ID); s.includedRepairChecks(step, repair.Writer)[check.ID] {
+			return step.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *session) consolidationChoices(ctx context.Context, def *workflow.Step, writer *store.Step) ([]string, error) {
@@ -440,10 +491,18 @@ func (s *session) consolidationChoices(ctx context.Context, def *workflow.Step, 
 	if err != nil {
 		return nil, err
 	}
-	if !joined {
+	if !joined && s.canOmitConflict(writer, def) {
 		choices = append(choices, fmt.Sprintf("haro step skip %s %s --reason <text>", s.exec.ID, def.ID))
 	}
 	return choices, nil
+}
+
+func (s *session) canOmitConflict(writer *store.Step, def *workflow.Step) bool {
+	if len(def.Parts) == 0 {
+		return true
+	}
+	_, err := s.unitOmission(writer, s.flow.Step(writer.ID), def.ID)
+	return err == nil
 }
 
 func (s *session) repairConflictChoices(step string, budget consolidationBudget) []string {
@@ -581,12 +640,6 @@ func compareConsolidation(ctx context.Context, repo gitrepo.Repo, r *partConflic
 
 func (s *session) closeConsolidation(ctx context.Context, st, writer *store.Step, message string, accept bool) (*StepResult, error) {
 	def := s.flow.Step(writer.ID)
-	if err := s.joinErrors[writer.ID]; err != nil {
-		return nil, err
-	}
-	if err := s.partCloseBlocker(def); err != nil {
-		return nil, err
-	}
 	repo, err := s.stepRepo(writer.ID)
 	if err != nil {
 		return nil, err
@@ -595,7 +648,7 @@ func (s *session) closeConsolidation(ctx context.Context, st, writer *store.Step
 		return nil, fail("worktree_missing", "the folder of %s is gone; reopen the writing step", writer.ID)
 	}
 	s.stepWT = repo
-	if err := checkPartIndex(ctx, repo, def.Group, s.uncommitted()); err != nil {
+	if err := checkPartIndex(ctx, repo, s.partGitlinkScope(def), s.uncommitted()); err != nil {
 		return nil, err
 	}
 	record, err := s.readPartConflict(writer.ID)
@@ -681,7 +734,7 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	dir := consolidationDir(def.Group)
+	dir := consolidationDir(unitOf(def).name)
 	if err := checkArtifactsDir(root); err != nil {
 		return err
 	}
@@ -707,14 +760,42 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 		}
 		return filepath.Join(repo.Dir, filepath.FromSlash(filename)), nil
 	}
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return err
+	}
 	part := func(step, name, patch string, attempt int) error {
 		filename, err := writePatch(name, patch)
 		if err != nil {
 			return err
 		}
 		var body strings.Builder
-		if source := s.flow.Step(step); source != nil && source.Item != nil {
-			fmt.Fprintf(&body, "Item %s: %s\n\n%s\n\n", source.Item.ID, source.Item.Title, source.Item.Details)
+		if source := s.flow.Step(step); source != nil {
+			if source.Item != nil {
+				fmt.Fprintf(&body, "Item %s: %s\n\n%s\n\n", source.Item.ID, source.Item.Title, source.Item.Details)
+			}
+			if len(def.Parts) > 0 && source.From != "" {
+				fmt.Fprintf(&body, "Included workflow %s, as %s.\n\n%s\n\n", source.From, strings.ReplaceAll(source.ArtifactDir(), "/", "."), source.InstructionsText)
+				_, completed, _ := attemptStart("", step, attempt, events)
+				for i, input := range slices.Concat(source.Requires, source.Uses) {
+					producer := s.flow.Producer(input)
+					if producer == nil || completed[producer.ID] == 0 {
+						continue
+					}
+					data, err := s.artifactAt(ctx, producer.ID, completed[producer.ID], s.flow.SourceArtifact(input))
+					if err != nil {
+						return err
+					}
+					file := path.Join(dir, fmt.Sprintf("%s-input-%d-%s", name, i+1, path.Base(input)))
+					if err := root.Remove(file); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+					if err := root.WriteFile(file, data, 0o644); err != nil {
+						return err
+					}
+					fmt.Fprintf(&body, "Input %s: %s\n", input, filepath.Join(repo.Dir, filepath.FromSlash(file)))
+				}
+			}
 		}
 		fmt.Fprintf(&body, "Diff: %s\n", filename)
 		attempts, err := s.st.Attempts(ctx, s.exec.ID, step)
@@ -758,10 +839,6 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 		section("Previous solution", "Diff: "+file)
 	}
 	base, _ := s.copyCommit(writer.ID)
-	events, err := s.st.Events(ctx, s.exec.ID)
-	if err != nil {
-		return err
-	}
 	for _, event := range events {
 		if event.Type != "step_completed" || event.Step == writer.ID {
 			continue
@@ -814,7 +891,7 @@ func (s *session) solversOfItem(events []store.Event, def *workflow.Step, projec
 		if err != nil {
 			return nil, err
 		}
-		if !isPart(writer) || writer.Consolidator || writer.Group != def.Group || writer.Item.ID != def.Item.ID {
+		if !isPart(writer) || writer.Consolidator || unitOf(writer) != unitOf(def) {
 			continue
 		}
 		if next, ok := projected[id]; ok {

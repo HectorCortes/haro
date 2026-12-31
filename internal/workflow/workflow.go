@@ -94,7 +94,10 @@ type Step struct {
 	Group string `yaml:"-" json:"-"`
 	Item  *Item  `yaml:"-" json:"-"`
 	// After orders included workflows and items without creating dependencies.
-	After []string `yaml:"-" json:"after,omitempty"`
+	After       []string `yaml:"-" json:"after,omitempty"`
+	Parts       []string `yaml:"-" json:"parts,omitempty"`
+	ClosesAfter []string `yaml:"-" json:"closes_after,omitempty"`
+	InOrder     bool     `yaml:"-" json:"in_order,omitempty"`
 	// Set by Repeat in a group: the steps of the items in its list.
 	Repeated []string `yaml:"-" json:"-"`
 	// Compare is set only in the stored definition of a comparison. A
@@ -351,7 +354,7 @@ func load(base *os.Root, name, node string, stack []string, knownHarness func(st
 	if err := w.addConsolidators(base, dir); err != nil {
 		return nil, err
 	}
-	if err := w.expand(children); err != nil {
+	if err := w.expand(base, dir, children); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -596,7 +599,7 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		if err := s.Consolidate.validate(knownHarness); err != nil {
 			return err
 		}
-		if s.ForEach == "" || !s.Parallel || s.Type == Include {
+		if !s.Parallel || s.ForEach == "" && s.Type != Include {
 			return errors.New(misplacedConsolidate)
 		}
 	}
@@ -616,7 +619,7 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		return nil
 	}
 	if s.Parallel {
-		return errors.New("parallel: only a group with for_each can have it")
+		return errors.New("parallel: only a group with for_each or an included workflow can have it")
 	}
 	if s.TimeoutSeconds < 0 {
 		return errors.New("timeout_seconds: must be positive")

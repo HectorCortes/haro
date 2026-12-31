@@ -12,6 +12,7 @@ import (
 )
 
 func TestParallelByHandRecovery(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"cherry-pick --no-commit", "reset --mixed", "reset --soft", "recorded conflict",
 		"accepted", "advanced", "accepted after move", "new conflict", "hook refused"} {
 		t.Run(phase, func(t *testing.T) {
@@ -290,6 +291,7 @@ func TestParallelUncheckedWarning(t *testing.T) {
 }
 
 func TestParallelByHandLeave(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"skip", "reopen", "feedback", "cascade"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
@@ -377,6 +379,7 @@ func TestParallelByHandPatchSurvivesStaleConflict(t *testing.T) {
 }
 
 func TestParallelRetiresUnjoinedPart(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cascade", "changed item"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
@@ -401,6 +404,7 @@ func TestParallelRetiresUnjoinedPart(t *testing.T) {
 }
 
 func TestParallelPromptAfterFailedReplacement(t *testing.T) {
+	t.Parallel()
 	for _, keep := range []bool{false, true} {
 		t.Run(fmt.Sprintf("kept=%t", keep), func(t *testing.T) {
 			t.Parallel()
@@ -431,6 +435,7 @@ func TestParallelPromptAfterFailedReplacement(t *testing.T) {
 }
 
 func TestParallelNestedRepository(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"unborn", "committed", "staged"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()

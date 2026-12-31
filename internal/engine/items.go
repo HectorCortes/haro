@@ -187,7 +187,7 @@ func (s *session) lists(def *workflow.Step, files map[string][]byte) (map[string
 
 func (s *session) parallelList(name string) bool {
 	return slices.ContainsFunc(s.flow.Steps, func(group workflow.Step) bool {
-		return group.ForEach == name && group.Parallel
+		return group.ForEach == name && group.Parallel && !group.InOrder
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 )
 
 func TestParallelWritingJoinsInListOrder(t *testing.T) {
+	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
 	flow = strings.Replace(flow, "test ! -f broken", "test -f t1.txt && { test $HARO_ITEM = t1 || test -f t2.txt; }", 1)
 	p, _ := newParallel(t, flow, "")
@@ -43,6 +44,7 @@ touch `+item+`.txt`)
 }
 
 func TestParallelWritingConflict(t *testing.T) {
+	t.Parallel()
 	for _, resolution := range []string{"reopen", "skip"} {
 		t.Run(resolution, func(t *testing.T) {
 			flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
@@ -81,6 +83,7 @@ func TestParallelWritingConflict(t *testing.T) {
 }
 
 func TestParallelWritingCancellationKeepsThePart(t *testing.T) {
+	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
 	p, sync := newParallel(t, flow, "")
 	p.list(items("t1", "t2"))
@@ -113,6 +116,7 @@ echo notes > .haro/artifacts/task/t2/notes.md`)
 }
 
 func TestParallelWritingHooksSeeJoinedCode(t *testing.T) {
+	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
 	p := newProject(t, flow)
 	p.list(items("t1", "t2"))

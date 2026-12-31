@@ -26,7 +26,7 @@ func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup boo
 			if s.Consolidate == nil {
 				return fmt.Errorf("steps.%s.%s", s.ID, invalidConsolidate)
 			}
-			if s.ForEach == "" || !s.Parallel || s.Type == Include {
+			if !s.Parallel || s.ForEach == "" && s.Type != Include {
 				return fmt.Errorf("steps.%s.%s", s.ID, misplacedConsolidate)
 			}
 		}
@@ -36,12 +36,15 @@ func checkIncludeFields(steps []Step, syntax []map[string]yaml.Node, inGroup boo
 			}
 			for field := range fields {
 				switch field {
-				case "id", "type", "depends_on", "workflow", "with":
+				case "id", "type", "depends_on", "workflow", "with", "parallel", "consolidate":
 				default:
-					return fmt.Errorf("steps.%s.type: a workflow step has only id, type, depends_on, workflow and with", s.ID)
+					return fmt.Errorf("steps.%s.type: a workflow step has only id, type, depends_on, workflow, with, parallel and consolidate", s.ID)
 				}
 			}
 			continue
+		}
+		if _, has := fields["parallel"]; has && s.ForEach == "" {
+			return fmt.Errorf("steps.%s.parallel: only a group with for_each or an included workflow can have it", s.ID)
 		}
 		_, hasWorkflow := fields["workflow"]
 		_, hasWith := fields["with"]
@@ -128,7 +131,7 @@ type includedGuide struct {
 	text string
 }
 
-func (w *Workflow) expand(children map[string]*Workflow) error {
+func (w *Workflow) expand(base *os.Root, dir string, children map[string]*Workflow) error {
 	if len(children) == 0 {
 		return nil
 	}
@@ -141,6 +144,9 @@ func (w *Workflow) expand(children map[string]*Workflow) error {
 		}
 		for _, leaf := range child.Steps {
 			leaf = prefixStep(s.ID, child.Name, leaf)
+			if s.Parallel {
+				leaf.Parts = append([]string{s.ID}, leaf.Parts...)
+			}
 			if err := checkIncludedName(leaf.ID); err != nil {
 				return err
 			}
@@ -154,6 +160,25 @@ func (w *Workflow) expand(children map[string]*Workflow) error {
 				leaf.DependsOn = s.DependsOn
 			}
 			parts[s.ID] = append(parts[s.ID], leaf)
+		}
+		if s.Parallel {
+			for _, name := range child.Inputs {
+				if err := checkConsolidationArtifact(path.Join(s.ID, name)); err != nil {
+					return fmt.Errorf("steps.%s.inputs: %w", s.ID, err)
+				}
+			}
+			for _, leaf := range (&Workflow{Steps: parts[s.ID]}).All() {
+				for _, name := range leaf.Produces {
+					if err := checkConsolidationArtifact(name); err != nil {
+						return fmt.Errorf("steps.%s.produces: %w", leaf.ID, err)
+					}
+				}
+			}
+			leaves, err := w.includedConsolidators(base, dir, s, parts[s.ID])
+			if err != nil {
+				return err
+			}
+			parts[s.ID] = leaves
 		}
 		w.includeInputs(s, child)
 		if child.hasGuide {
@@ -186,6 +211,9 @@ func (w *Workflow) expand(children map[string]*Workflow) error {
 		}
 	}
 	w.Steps = steps
+	if err := w.validateParallelIncludes(parts, children); err != nil {
+		return err
+	}
 	var guide strings.Builder
 	guide.WriteString(w.ownGuide)
 	for _, part := range w.includedGuides {
@@ -234,6 +262,7 @@ func prefixStep(node, child string, s Step) Step {
 		s.From = child
 	}
 	s.DependsOn, s.After = prefix(s.DependsOn, "."), prefix(s.After, ".")
+	s.Parts, s.ClosesAfter = prefix(s.Parts, "."), prefix(s.ClosesAfter, ".")
 	s.Requires, s.Uses, s.Produces = prefix(s.Requires, "/"), prefix(s.Uses, "/"), prefix(s.Produces, "/")
 	if s.ForEach != "" {
 		s.ForEach = path.Join(node, s.ForEach)

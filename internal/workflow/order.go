@@ -12,6 +12,27 @@ func (w *Workflow) ParallelWarnings() []string {
 		return step.Type == Command || step.Type == Agent && step.ReadOnly
 	}
 	var warnings []string
+	unchecked := map[string][]string{}
+	var nodes []string
+	for _, writer := range w.Steps {
+		if len(writer.Parts) == 0 || !partWriter(writer) {
+			continue
+		}
+		if slices.ContainsFunc(w.Steps, func(step Step) bool {
+			return check(step) && w.Ancestors(step.ID)[writer.ID]
+		}) {
+			continue
+		}
+		node := writer.Parts[len(writer.Parts)-1]
+		if len(unchecked[node]) == 0 {
+			nodes = append(nodes, node)
+		}
+		unchecked[node] = append(unchecked[node], writer.ID)
+	}
+	for _, node := range nodes {
+		warnings = append(warnings, fmt.Sprintf("no step checks the joined code of %s after %s: add a command or a read-only step that depends on them, in the included workflow or after it",
+			node, strings.Join(unchecked[node], ", ")))
+	}
 	for _, group := range w.Steps {
 		if group.Type != Group || !group.Parallel {
 			continue
@@ -63,25 +84,36 @@ type ConcurrentItems struct {
 func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, items []ConcurrentItems) {
 	var leaves []Step
 	parallel := map[string]bool{}
-	groups := map[string]string{}
 	dependencies := make(map[string][]string)
 	order := make(map[string][]string)
+	key := func(id, group string) string {
+		if group != "" && w.Step(id) != nil {
+			return ItemStep(id, "")
+		}
+		return id
+	}
 	for _, s := range w.Steps {
-		leaves = append(leaves, s.Steps...)
+		for _, member := range s.Steps {
+			member.Group, member.Parts, member.InOrder = s.ID, s.Parts, s.InOrder
+			leaves = append(leaves, member)
+		}
 		if s.Type != Group {
 			leaves = append(leaves, s)
 		}
 		dependencies[s.ID] = slices.Clone(s.DependsOn)
 		var across []string
 		for _, member := range s.Steps {
-			parallel[member.ID] = s.Parallel
-			groups[member.ID] = s.ID
-			if s.Parallel && member.Type == Agent {
+			id := key(member.ID, s.ID)
+			parallel[id] = s.Parallel
+			if s.Parallel && !s.InOrder && member.Type == Agent {
 				across = append(across, member.ID)
 			}
-			dependencies[s.ID] = append(dependencies[s.ID], member.ID)
-			dependencies[member.ID] = slices.Concat(s.DependsOn, member.DependsOn)
-			order[member.ID] = slices.Concat(s.After, member.After)
+			dependencies[s.ID] = append(dependencies[s.ID], id)
+			dependencies[id] = slices.Clone(s.DependsOn)
+			for _, d := range member.DependsOn {
+				dependencies[id] = append(dependencies[id], key(d, s.ID))
+			}
+			order[id] = slices.Concat(s.After, member.After)
 		}
 		if len(across) > 0 {
 			items = append(items, ConcurrentItems{Group: s.ID, Steps: across})
@@ -96,19 +128,20 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, ite
 	comesAfter := transitiveOrder(scheduled)
 	for _, s := range leaves {
 		var with []string
-		shared := s.ReadOnly || parallel[s.ID]
+		id := key(s.ID, s.Group)
+		shared := s.ReadOnly || parallel[id] || s.Parallel
 		for _, other := range leaves {
-			if s.ID == other.ID {
+			otherID := key(other.ID, other.Group)
+			if id == otherID {
 				continue
 			}
-			if !shared && !dependsOn[s.ID][other.ID] && !dependsOn[other.ID][s.ID] {
+			if !shared && !dependsOn[id][otherID] && !dependsOn[otherID][id] {
 				alone = append(alone, s.ID)
 				break
 			}
-			otherShared := other.ReadOnly || parallel[other.ID]
-			writersShareFolder := !s.ReadOnly && !other.ReadOnly &&
-				(groups[s.ID] == groups[other.ID] || s.Type == Command && other.Type == Command)
-			if shared && otherShared && !writersShareFolder && !comesAfter[s.ID][other.ID] && !comesAfter[other.ID][s.ID] {
+			otherShared := other.ReadOnly || parallel[otherID] || other.Parallel
+			writersShareFolder := !s.ReadOnly && !other.ReadOnly && !WritersMayOverlap(s, other)
+			if shared && otherShared && !writersShareFolder && !comesAfter[id][otherID] && !comesAfter[otherID][id] {
 				with = append(with, other.ID)
 			}
 		}
@@ -149,7 +182,9 @@ func (w *Workflow) orderIncludes(parts map[string][]Step) {
 		})
 		s := w.Steps[i] // dependencies were already validated
 		placed[s.ID] = true
-		if !slices.ContainsFunc(parts[s.ID], changesCode) {
+		parallel := s.Type == Include && s.Parallel
+		writes := slices.ContainsFunc(parts[s.ID], changesCode)
+		if !writes && !parallel {
 			continue
 		}
 		ancestors := w.Ancestors(s.ID)
@@ -160,12 +195,99 @@ func (w *Workflow) orderIncludes(parts map[string][]Step) {
 			for j := range parts[s.ID] {
 				leaf := &parts[s.ID][j]
 				for _, before := range parts[earlier.ID] {
-					leaf.After = append(leaf.After, before.ID)
+					if parallel && earlier.Type == Include && earlier.Parallel {
+						if waitsForEarlierInclude(*leaf) {
+							leaf.After = append(leaf.After, before.ID)
+						}
+						for j := range leaf.Steps {
+							member := &leaf.Steps[j]
+							if waitsForEarlierInclude(*member) {
+								member.After = append(member.After, before.ID)
+							}
+						}
+						if leaf.Type == Group || partWriter(*leaf) || leaf.Consolidator {
+							leaf.ClosesAfter = append(leaf.ClosesAfter, before.ID)
+						}
+					} else if writes && slices.ContainsFunc(parts[earlier.ID], changesCode) {
+						leaf.After = append(leaf.After, before.ID)
+					}
 				}
 			}
 		}
 		writers = append(writers, s)
 	}
+}
+
+func waitsForEarlierInclude(step Step) bool {
+	return step.Type == Command && !step.ReadOnly || step.Consolidator
+}
+
+// WritersMayOverlap checks whether writers belong to independently writable
+// units. Their dependencies and ordering constraints are checked separately.
+func WritersMayOverlap(a, b Step) bool {
+	if a.Type == Command && b.Type == Command {
+		return false
+	}
+	for i := range min(len(a.Parts), len(b.Parts)) {
+		if a.Parts[i] != b.Parts[i] {
+			return true
+		}
+	}
+	if a.Group != "" && b.Group != "" && !a.InOrder && !b.InOrder {
+		return a.Group != b.Group || a.Item != nil && b.Item != nil && a.Item.ID != b.Item.ID
+	}
+	return (len(a.Parts) == 0 || len(b.Parts) == 0) && a.Group != b.Group
+}
+
+func (w *Workflow) validateParallelIncludes(parts map[string][]Step, children map[string]*Workflow) error {
+	var nodes []string
+	for _, leaf := range w.Steps {
+		if len(leaf.Parts) == 0 || children[leaf.Parts[0]] == nil {
+			continue
+		}
+		node := leaf.Parts[0]
+		if !slices.Contains(nodes, node) {
+			nodes = append(nodes, node)
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	if len(nodes) == 1 {
+		return fmt.Errorf("steps.%s.parallel: only %s has it; another included workflow that can run at the same time needs parallel: true too", nodes[0], nodes[0])
+	}
+	count := len(w.Steps)
+	for _, group := range w.Steps {
+		if len(group.Parts) == 0 {
+			continue
+		}
+		for _, member := range group.Steps {
+			if member.Consolidator {
+				count++
+			}
+		}
+	}
+	if count > maxIncludedSteps {
+		return fmt.Errorf("steps: with the included workflows there are %d; the limit is %d", count, maxIncludedSteps)
+	}
+	edges := make(map[string][]string, len(w.Steps))
+	for _, leaf := range w.Steps {
+		edges[leaf.ID] = slices.Concat(leaf.DependsOn, leaf.After)
+	}
+	before := transitiveOrder(edges)
+	for _, id := range nodes {
+		overlaps := slices.ContainsFunc(nodes, func(other string) bool {
+			return other != id && slices.ContainsFunc(parts[id], func(a Step) bool {
+				return slices.ContainsFunc(parts[other], func(b Step) bool {
+					return !a.Consolidator && !b.Consolidator && !before[a.ID][b.ID] && !before[b.ID][a.ID]
+				})
+			})
+		})
+		if !overlaps {
+			return fmt.Errorf("steps.%s.parallel: %s never runs at the same time as another included workflow with parallel: true; remove it, or change depends_on or the order of the steps between them", id, id)
+		}
+	}
+	return nil
 }
 
 func changesCode(s Step) bool {
