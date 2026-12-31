@@ -102,6 +102,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	}
 	s.stepWT = repo
 	s.freshCopy, s.reusedCopy = false, false
+	s.replacedPart = nil
 	if err := s.claim(repo.Dir); err != nil {
 		return fail("setup_failed", "preparing the copy of %s: %v", def.ID, err)
 	}
@@ -120,6 +121,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			return fail("setup_failed", "reading the folder record of %s: %v", def.ID, err)
 		}
 		forceNew = forceNew || retired != nil
+		s.replacedPart = retired
 	}
 	if exists(repo.Dir) {
 		if !marked {
@@ -160,11 +162,6 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			return nil
 		}
 	}
-	if isPart(def) {
-		if err := os.Remove(s.partRetiredPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fail("setup_failed", "clearing the old folder record of %s: %v", def.ID, err)
-		}
-	}
 	_ = os.Remove(s.copyMarker(def.ID))
 	starting, err := lock.Wait(ctx, s.state("worktrees.lock"))
 	if err != nil {
@@ -194,6 +191,11 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
+	}
+	if isPart(def) {
+		if err := os.Remove(s.partRetiredPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail("setup_failed", "clearing the old folder record of %s: %v", def.ID, err)
+		}
 	}
 	if err := writeOnce(marker, commit); err != nil {
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)

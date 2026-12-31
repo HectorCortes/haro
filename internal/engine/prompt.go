@@ -296,9 +296,15 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 				changes = "Its changes are still in this copy: review them and continue from there."
 			}
 		} else if isPart(def) && s.freshCopy {
-			joined, err := s.partJoined(ctx, def.ID, last.Number, false)
-			if err != nil {
-				return "", err
+			var joined bool
+			if s.replacedPart != nil {
+				joined = s.replacedPart.Joined
+			} else {
+				var err error
+				joined, err = s.partJoined(ctx, def.ID, last.Number, false)
+				if err != nil {
+					return "", err
+				}
 			}
 			if joined {
 				changes = "Its work was already joined and is in this folder."

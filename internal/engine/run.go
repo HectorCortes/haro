@@ -82,6 +82,7 @@ func newAttemptView(a store.Attempt, evidence string) AttemptView {
 
 // StepResult is the outcome of running or closing a step.
 type StepResult struct {
+	joinedByHand     bool
 	Step             string           `json:"step"`
 	Status           string           `json:"status"`
 	Reason           string           `json:"reason,omitempty"`
@@ -383,7 +384,7 @@ func (s *session) closeCommandStep(ctx context.Context, st *store.Step, def *wor
 	if def.Type != workflow.Command || st.Status != awaitingClose {
 		return nil
 	}
-	if err := s.closeStep(ctx, st, def, "", res); err != nil {
+	if err := s.closeStep(ctx, st, def, "", res, nil); err != nil {
 		var known *Error
 		if !errors.As(err, &known) {
 			return err

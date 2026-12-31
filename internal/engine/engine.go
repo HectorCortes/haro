@@ -194,8 +194,9 @@ func (e *Engine) DescribeWorkflow(ctx context.Context, name string) (*WorkflowDe
 		s.InstructionsText, s.Skills = "", nil
 	}
 	description := &WorkflowDescription{Workflow: w}
+	description.Warnings = append(description.Warnings, w.ParallelWarnings()...)
 	if group := parallelGroup(w); group != "" {
-		if found, err := e.repo.HasGitlinks(ctx, "HEAD"); err == nil && found {
+		if links, err := e.repo.Gitlinks(ctx, "HEAD"); err == nil && len(links) > 0 {
 			description.Warnings = append(description.Warnings, parallelSubmodules(group).Message)
 		}
 	}
@@ -255,6 +256,7 @@ type session struct {
 	partWarnings []string
 	partExcluded []string
 	joinErrors   map[string]error
+	replacedPart *retiredPart
 	started      func(attempt int) // RunOptions.Started, until it is called
 }
 
@@ -598,6 +600,7 @@ func (s *session) status() string {
 
 // StepView is the public state of a step.
 type StepView struct {
+	writingPart bool
 	ID          string   `json:"id"`
 	Type        string   `json:"type"`
 	Status      string   `json:"status"`
@@ -701,6 +704,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Since: s.flow.Since, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
 	v.Warnings = append(v.Warnings, s.partWarnings...)
 	v.NotInBranch = s.partExcluded
+	markedConflicts := map[string]bool{}
 	for _, st := range s.steps {
 		if err := s.joinErrors[st.ID]; err != nil {
 			v.Warnings = append(v.Warnings, err.Error())
@@ -711,10 +715,21 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			step.Item = def.Item.ID
 		}
 		if isPart(def) {
+			step.writingPart = true
 			if repo, err := s.stepRepo(st.ID); err == nil && exists(repo.Dir) {
 				step.Worktree = repo.Dir
 				step.Uncommitted, _ = repo.Changes(ctx, s.uncommitted())
-				step.Conflicts = s.partConflicts(st.ID)
+				record, err := s.readPartConflict(st.ID)
+				if err != nil {
+					return nil, err
+				}
+				if record != nil {
+					markedConflicts[st.ID] = true
+					step.Conflicts = record.Files
+					if st.Status == awaitingClose {
+						step.Reason = joinConflict
+					}
+				}
 			}
 		}
 		step.Items = s.items(def)
@@ -767,10 +782,13 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		for _, st := range s.steps {
 			if st.Status == awaitingClose && s.joinErrors[st.ID] == nil {
 				if def := s.flow.Step(st.ID); isPart(def) {
-					if st.Reason == joinConflict {
+					if st.Reason == joinConflict || markedConflicts[st.ID] {
 						v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s", id, st.ID))
 						if joined, err := s.itemHasJoinedCommit(ctx, def); err == nil && !joined {
 							v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, st.ID))
+						}
+						if markedConflicts[st.ID] && s.partCloseBlocker(def) == nil {
+							v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s --accept-changes", id, st.ID))
 						}
 						continue
 					}
@@ -1147,14 +1165,16 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		return nil, fail("cascade_required", "reopening %s also resets %s; repeat with --cascade to accept",
 			step, strings.Join(view.Reset, ", ")).with("affected", view.Reset)
 	}
-	if isPart(def) && (st.Status == completed || st.Reason == joinConflict) {
+	if isPart(def) && (st.Status == completed || st.Reason == joinConflict || exists(s.partConflictPath(step))) {
 		if err := s.leavePart(ctx, st, true); err != nil {
 			return nil, fail("patch_failed", "%v", err)
+		}
+		if err := s.retirePart(st); err != nil {
+			return nil, err
 		}
 		_ = os.Remove(s.partConflictPath(step))
 		_ = os.Remove(s.copyMarker(step))
 		_ = os.Remove(s.partCopiedPath(step))
-		_ = os.Remove(s.partRetiredPath(step))
 	}
 	for _, d := range reset {
 		if isPart(s.flow.Step(d.ID)) {

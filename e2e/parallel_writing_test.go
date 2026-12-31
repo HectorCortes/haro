@@ -59,7 +59,7 @@ func TestParallelWritingConflict(t *testing.T) {
 			conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
 			dir := get(conflict, "error.details.worktree")
 			want(t, "conflicting files", get(conflict, "error.details.files"), "[app.txt]")
-			want(t, "restored part", p.read(filepath.Join(dir, "app.txt")), "t2\n")
+			contains(t, "marked part", p.read(filepath.Join(dir, "app.txt")), "<<<<<<<", "t1\n", "=======", "t2\n", ">>>>>>>")
 			want(t, "branch left at first item", p.read(filepath.Join(main, "app.txt")), "t1\n")
 			status := p.ok("status", id)
 			want(t, "reported files", get(status, "steps.4.conflicts"), "[app.txt]")

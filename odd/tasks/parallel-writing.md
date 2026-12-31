@@ -246,3 +246,4 @@ The first release with any of them needs a rehearsal with real agents that inclu
 ## Progress
 
 - PR 1a adds parallel list items and ordered joins with reopen or skip on conflict. PR 1b retains those choices and adds manual resolution and `consolidate: ask`.
+- PR 1b adds marked conflict folders, manual closes, join results in reports, and warnings for unchecked joined code. See [the PR 1b log](parallel-writing-pr1b.md).

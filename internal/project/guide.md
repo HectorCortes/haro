@@ -134,7 +134,9 @@ In a `parallel: true` group, start the writing parts that `steps next` offers, e
 
 Remove `parallel: true` before starting an execution with Git submodules or when the work adds or updates one.
 
-If closing returns `join_conflict`, tell the user which files it names. Never solve a conflict yourself. Ask whether to reopen the part and have it written again on the joined code, or skip it with a reason if the item has no commit on the branch. Once an item has a commit on the branch, run the reopened part again and run its checks. Manual resolution and the `consolidate` key are deferred.
+If closing returns `join_conflict`, give the user the folder and file names, including files without marks. Git marks both versions in the folder and Haro saves the agent's original work as `changes.patch`. Ask the user whether to reopen and have the part written again on the joined code, skip it with a reason if the item has no commit on the branch, or solve it by hand. Never edit those files yourself, even if the user asks you to choose a side. Wait and use `--accept-changes` only after the user says they solved it. Then run the item's checks.
+
+A part reset with an earlier step starts in a new folder when run again, with its unjoined work saved as a patch. `consolidate: ask` is valid on parallel groups and uses the same choices as omitting the field. The report's `joined` value shows whether Git joined the part, the user solved it by hand, the part was written again, or it was left out. If `workflows describe` or `doctor` warns about unchecked joined code, it names the writers that have no dependent command or read-only step in or after their group.
 
 When a part closes, is skipped, or is written again, check `not_in_branch` and the locations in its warnings. Small ignored files go into the attempt evidence, together with outputs and patches from skipped or replaced attempts. Links and large ignored paths are listed. Haro reports where it keeps folders with evidence it could not save, edited `worktree.copy` files, or nested repositories with local work.
 
