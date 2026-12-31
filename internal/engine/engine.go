@@ -731,6 +731,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v.Warnings = append(v.Warnings, s.partWarnings...)
 	v.NotInBranch = s.partExcluded
 	markedConflicts := map[string]bool{}
+	retryJoins := map[string]bool{}
 	consolidations := map[string]*ConsolidationView{}
 	var events []store.Event
 	if slices.ContainsFunc(s.flow.Steps, func(def workflow.Step) bool { return def.Consolidator }) {
@@ -761,6 +762,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if record != nil {
 					markedConflicts[st.ID] = true
 					step.Conflicts = record.Files
+					if k := s.consolidator(def); k != nil && st.Status == awaitingClose && !activeConsolidation(k) {
+						retryJoins[k.ID] = s.canRetryConflict(ctx, repo, record)
+					}
 				}
 			}
 		}
@@ -812,7 +816,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v.OutsideCommits, v.EarlierOutsideCommits = outside, earlier
 	ready, noList := s.readyEntries()
 	for _, r := range ready {
-		if c := consolidations[r.st.ID]; c != nil && c.Used >= c.Allowed {
+		if c := consolidations[r.st.ID]; c != nil && (c.Used >= c.Allowed || retryJoins[r.st.ID]) {
 			continue
 		}
 		v.Ready = append(v.Ready, r.st.ID)
@@ -834,7 +838,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					}
 					if st.Reason == joinConflict || markedConflicts[st.ID] {
 						if k != nil {
-							if c := consolidations[k.ID]; c != nil && c.Used >= c.Allowed {
+							if retryJoins[k.ID] && s.partCloseBlocker(def) == nil {
+								v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, st.ID))
+							} else if c := consolidations[k.ID]; c != nil && c.Used >= c.Allowed {
 								choices, err := s.consolidationChoices(ctx, s.flow.Step(k.ID), &st)
 								if err != nil {
 									return nil, err
@@ -865,6 +871,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			free = 0
 		}
 		for _, r := range ready {
+			if retryJoins[r.st.ID] {
+				continue
+			}
 			if c := consolidations[r.st.ID]; c != nil && c.Used >= c.Allowed {
 				if c.Step == "" || s.conflictWriter(r.def) == nil {
 					v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID))
@@ -1147,6 +1156,17 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		}
 	}
 	st.Status, st.Reason = skipped, reason
+	if def.Consolidator {
+		events, err := s.st.Events(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		facts, err := s.consolidationFacts(events, def, nil, "", nil, consolidationRepair{})
+		if err != nil {
+			return nil, err
+		}
+		*st = decideConsolidation(*st, facts, false)
+	}
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
 		detail := map[string]any{"reason": reason}
@@ -1165,6 +1185,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			}
 			if chk.ID == skippedConsolidator {
 				chk.Reason = reason
+			}
+			if s.flow.Step(chk.ID).Consolidator {
+				*chk = decideConsolidation(*chk, consolidationFacts{omitted: chk.Reason}, false)
 			}
 			tx.SaveStep(id, chk)
 			detail := map[string]any{"reason": chk.Reason, "candidate": step}
@@ -1245,54 +1268,83 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if err := s.checkConsolidationBudget(ctx, def); err != nil {
 		return nil, err
 	}
-	resetConsolidation := s.consolidator(def)
-	// Reopening a writer resets its consolidation step when the conflict it was
-	// solving is void, or when the part that the consolidation solved is
-	// written again. The close of another writer's work leaves the decision,
-	// and a repair request for work that is still present, alone.
-	keepConsolidation := (*store.Step)(nil)
-	if resetConsolidation != nil && st.Reason != joinConflict && !exists(s.partConflictPath(step)) {
-		events, err := s.st.Events(ctx, s.exec.ID)
-		if err != nil {
-			return nil, err
-		}
-		solvers, err := s.solversOfItem(events, s.flow.Step(resetConsolidation.ID), st.ID, nil)
-		if err != nil {
-			return nil, err
-		}
-		// The writers that depend on this one are written again with it.
-		rewritesSolved := slices.ContainsFunc(s.flow.Step(resetConsolidation.ID).DependsOn, func(writer string) bool {
-			return (writer == step || s.flow.Ancestors(writer)[step]) && solvers[writer].by == resetConsolidation.ID
-		})
-		if !rewritesSolved {
-			keepConsolidation, resetConsolidation = resetConsolidation, nil
-		}
-	}
 	view := &ReopenView{Reopened: step, Reset: []string{}}
 	// Stale ones have a session that knows the old work, or were closed before
 	// something else than their list changed.
 	var reset, stale []*store.Step
+	projected := map[string]store.Step{}
+	next := *st
+	next.Status, next.Reason, next.Feedback = pending, "", feedback
+	projected[step] = next
 	for i := range s.steps {
 		d := &s.steps[i]
-		if d == resetConsolidation || d == keepConsolidation {
-			if d == resetConsolidation && (d.Status == completed || d.Status == failed || d.Status == awaitingClose) {
-				// Like any other step whose work the reopen discards, it is
-				// listed.
-				view.Reset = append(view.Reset, d.ID)
-			}
+		if s.flow.Step(d.ID).Consolidator {
 			continue
 		}
-		dDef := s.flow.Step(d.ID)
-		if dDef.Consolidator && s.remakesList(step, d.ID) && s.itemWritersDone(dDef) {
-			continue
-		}
-		resetSkipped := dDef.Consolidator && (d.Reason == cleanJoin || d.Reason == manualJoin) && !s.remakesList(step, d.ID)
-		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && (d.Status != skipped || resetSkipped) {
+		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && d.Status != skipped {
 			reset = append(reset, d)
 			view.Reset = append(view.Reset, d.ID)
+			next := *d
+			next.Status, next.Reason = pending, ""
+			if d.Status == completed && s.remakesList(step, d.ID) {
+				next.Reason = wasClosed
+			}
+			projected[d.ID] = next
 		} else if s.flow.Ancestors(d.ID)[step] && d.Status == pending && (d.Reason == accessDecided || d.Reason == wasClosed && !s.remakesList(step, d.ID)) {
 			stale = append(stale, d)
 		}
+	}
+	var consolidations []store.Step
+	var request consolidationRepair
+	var reopenReason string
+	var events []store.Event
+	for _, k := range s.steps {
+		kd := s.flow.Step(k.ID)
+		if !kd.Consolidator || k.ID != step && !s.flow.Ancestors(k.ID)[step] || k.Reason == removedFromList {
+			continue
+		}
+		if events == nil {
+			events, err = s.st.Events(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+		}
+		repair := repairRequested(events, k.ID)
+		before, err := s.consolidationFacts(events, kd, nil, "", nil, repair)
+		if err != nil {
+			return nil, err
+		}
+		if k.ID == step && before.conflict == "" {
+			repair = before.repair
+			if repair.Writer == "" {
+				repair, err = s.lastConsolidatedWriter(events, kd)
+				if err != nil {
+					return nil, err
+				}
+			}
+			repair.Feedback = feedback
+			request = repair
+		}
+		after, err := s.consolidationFacts(events, kd, projected, "", nil, repair)
+		if err != nil {
+			return nil, err
+		}
+		if k.ID != step && before.conflict == after.conflict && before.repair == after.repair &&
+			(before.repair.Writer != "" || before == after || s.remakesList(step, k.ID) && before.conflict == "") {
+			continue
+		}
+		decided := decideConsolidation(k, after, false)
+		if k.ID != step && before.conflict == after.conflict && before.repair == after.repair &&
+			decided.Status == k.Status && decided.Reason == k.Reason && decided.Feedback == k.Feedback {
+			continue
+		}
+		if k.ID == step {
+			reopenReason = decided.Reason
+			projected[step] = decided
+		} else if k.Status == completed || k.Status == failed || k.Status == awaitingClose {
+			view.Reset = append(view.Reset, k.ID)
+		}
+		consolidations = append(consolidations, decided)
 	}
 	if len(view.Reset) > 0 && !cascade {
 		return nil, fail("cascade_required", "reopening %s also resets %s; repeat with --cascade to accept",
@@ -1318,44 +1370,35 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			}
 		}
 	}
-	if resetConsolidation != nil {
-		if err := s.retirePart(resetConsolidation); err != nil {
+	for _, k := range consolidations {
+		old, _, _ := s.step(k.ID)
+		if err := s.retirePart(old); err != nil {
 			return nil, err
 		}
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {
-		st.Status, st.Reason, st.Feedback = pending, "", feedback
-		if def.Consolidator {
-			st.Reason = reopenedConsolidation
-			if s.conflictWriter(def) != nil {
-				st.Reason = joinConflict
-			}
-		}
+		*st = projected[step]
 		tx.SaveStep(id, st)
 		detail := map[string]any{"feedback": feedback, "reset": view.Reset}
 		if def.Consolidator {
-			detail["reason"] = st.Reason
+			detail["reason"] = reopenReason
+			detail["writer"], detail["writer_attempt"] = request.Writer, request.Attempt
 		}
 		tx.Event(id, step, "step_reopened", detail)
-		if resetConsolidation != nil {
-			resetConsolidation.Status, resetConsolidation.Reason, resetConsolidation.Feedback = pending, "", ""
-			// Another writer of the item may still be in conflict.
-			if s.conflictWriter(s.flow.Step(resetConsolidation.ID)) != nil {
-				resetConsolidation.Reason = joinConflict
+		for _, k := range consolidations {
+			if k.ID != step {
+				old, _, _ := s.step(k.ID)
+				*old = k
+				tx.SaveStep(id, old)
+				tx.Event(id, k.ID, "step_reset", map[string]any{"because_of": step})
 			}
-			tx.SaveStep(id, resetConsolidation)
-			tx.Event(id, resetConsolidation.ID, "step_reset", map[string]any{"because_of": step})
 		}
 		for _, d := range stale {
 			d.Reason = ""
 			tx.SaveStep(id, d)
 		}
 		for _, d := range reset {
-			reason := ""
-			if d.Status == completed && s.remakesList(step, d.ID) {
-				reason = wasClosed
-			}
-			d.Status, d.Reason = pending, reason
+			*d = projected[d.ID]
 			tx.SaveStep(id, d)
 			tx.Event(id, d.ID, "step_reset", map[string]any{"because_of": step})
 		}

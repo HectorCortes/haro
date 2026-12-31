@@ -68,12 +68,8 @@ func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Ste
 		if err != nil {
 			return nil, err
 		}
-		for _, event := range slices.Backward(events) {
-			if event.Type == joinConflict && slices.Contains(def.DependsOn, event.Step) {
-				writer, _, _ = s.step(event.Step)
-				break
-			}
-		}
+		repair := repairRequested(events, def.ID)
+		writer, _, _ = s.step(repair.Writer)
 	}
 	if writer != nil {
 		original := s.flow.Step(writer.ID)
@@ -122,11 +118,29 @@ func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Ste
 			return fail("branch_moved", "the branch moved after the conflict of %s. Join it again first: haro step complete %s %s", writer.ID, s.exec.ID, writer.ID)
 		}
 	}
-	if record.Edited {
-		record.Seen = snapshot
+	if accept {
+		if err := record.seeSolution(ctx, repo, snapshot, solutionUser); err != nil {
+			return err
+		}
 		return s.writePartConflict(ctx, writer.ID, record)
 	}
 	return nil
+}
+
+func (s *session) canRetryConflict(ctx context.Context, repo gitrepo.Repo, r *partConflictRecord) bool {
+	if r.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) {
+		return false
+	}
+	snapshot, err := repo.PartSnapshot(ctx, r.Marked, s.uncommitted())
+	if err != nil {
+		return false
+	}
+	marked, err := repo.PartChangedPaths(ctx, r.Marked, snapshot)
+	if err != nil || len(marked) != 0 {
+		return false
+	}
+	seen, err := repo.PartChangedPaths(ctx, cmp.Or(r.Seen, r.Marked), snapshot)
+	return err == nil && len(seen) == 0
 }
 
 func (s *session) checkConsolidationEdits(ctx context.Context, repo gitrepo.Repo, writer string, record *partConflictRecord, accept bool) (string, error) {
@@ -134,20 +148,98 @@ func (s *session) checkConsolidationEdits(ctx context.Context, repo gitrepo.Repo
 	if err != nil {
 		return "", err
 	}
-	seen := cmp.Or(record.Seen, record.Marked)
-	if snapshot != seen {
-		files, err := repo.PartChangedPaths(ctx, seen, snapshot)
-		if err != nil {
-			return "", err
-		}
-		if len(files) > 0 {
-			if !accept {
-				return "", changedConsolidationFiles(repo, writer, files)
-			}
-			record.Edited = true
-		}
+	files, err := repo.PartChangedPaths(ctx, cmp.Or(record.Seen, record.Marked), snapshot)
+	if err != nil {
+		return "", err
+	}
+	if len(files) > 0 && !accept {
+		return "", changedConsolidationFiles(repo, writer, files)
 	}
 	return snapshot, nil
+}
+
+type solutionAuthor uint8
+
+const (
+	solutionAgent solutionAuthor = 1 << iota
+	solutionUser
+)
+
+// seeSolution records which side changed each file since the last observed
+// tree. Returning to a known version also restores its attribution.
+func (r *partConflictRecord) seeSolution(ctx context.Context, repo gitrepo.Repo, snapshot string, author solutionAuthor) error {
+	before := cmp.Or(r.Seen, r.Marked)
+	paths, err := repo.PartChangedPaths(ctx, before, snapshot)
+	if err != nil {
+		return err
+	}
+	for _, file := range paths {
+		original, err := repo.PartPathVersion(ctx, r.Marked, file)
+		if err != nil {
+			return err
+		}
+		old, err := repo.PartPathVersion(ctx, before, file)
+		if err != nil {
+			return err
+		}
+		next, err := repo.PartPathVersion(ctx, snapshot, file)
+		if err != nil {
+			return err
+		}
+		if r.Authors == nil {
+			r.Authors = make(map[string]map[string]solutionAuthor)
+		}
+		versions := r.Authors[file]
+		if versions == nil {
+			versions = map[string]solutionAuthor{original: 0}
+			r.Authors[file] = versions
+		}
+		if _, known := versions[next]; !known {
+			versions[next] = versions[old] | author
+		}
+	}
+	if len(paths) > 0 {
+		r.Draft = author&solutionAgent != 0
+	}
+	r.Seen = snapshot
+	return nil
+}
+
+func (s *session) attributeResolution(ctx context.Context, repo gitrepo.Repo, writer string, r *partConflictRecord, snapshot string, accept bool) error {
+	if r.Authors == nil && r.Seen != "" { // conflicts stored before attribution was tracked
+		seen := r.Seen
+		r.Seen = ""
+		author := solutionAgent
+		if r.Edited {
+			author |= solutionUser
+		}
+		if err := r.seeSolution(ctx, repo, seen, author); err != nil {
+			return err
+		}
+	}
+	files, err := repo.PartChangedPaths(ctx, cmp.Or(r.Seen, r.Marked), snapshot)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 && !accept {
+		return changedConsolidationFiles(repo, writer, files)
+	}
+	if err := r.seeSolution(ctx, repo, snapshot, solutionUser); err != nil {
+		return err
+	}
+	r.Edited = false
+	for file, versions := range r.Authors {
+		version, err := repo.PartPathVersion(ctx, snapshot, file)
+		if err != nil {
+			return err
+		}
+		author := versions[version]
+		r.Edited = r.Edited || author&solutionUser != 0
+		if author&solutionAgent != 0 {
+			r.ConsolidatedBy = s.consolidator(s.flow.Step(writer)).ID
+		}
+	}
+	return nil
 }
 
 func changedConsolidationFiles(repo gitrepo.Repo, writer string, files []string) error {
@@ -169,8 +261,11 @@ func (s *session) seeConsolidationFolder(ctx context.Context, writer *store.Step
 	if err != nil || record == nil {
 		return err
 	}
-	record.Seen, err = repo.PartSnapshot(ctx, record.Marked, s.uncommitted())
+	snapshot, err := repo.PartSnapshot(ctx, record.Marked, s.uncommitted())
 	if err != nil {
+		return err
+	}
+	if err := record.seeSolution(ctx, repo, snapshot, solutionAgent); err != nil {
 		return err
 	}
 	if err := s.writePartConflict(ctx, writer.ID, record); err != nil {
@@ -278,6 +373,15 @@ func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, e
 		}
 		return v, repo, nil
 	}
+	solvers, err := s.solversOfItem(events, def, nil, "", nil)
+	if err != nil {
+		return nil, gitrepo.Repo{}, err
+	}
+	repair := repairRequested(events, def.ID)
+	target := ""
+	if solver := solvers[repair.Writer]; solver.closed && solver.by == def.ID && solver.attempt == repair.Attempt {
+		target = repair.Writer
+	}
 	for _, event := range slices.Backward(events) {
 		if event.Step != def.ID || event.Type != "step_completed" {
 			continue
@@ -289,7 +393,7 @@ func (s *session) consolidationStatus(ctx context.Context, def *workflow.Step, e
 		if err := json.Unmarshal(event.Detail, &detail); err != nil {
 			return nil, gitrepo.Repo{}, err
 		}
-		if detail.Writer != "" {
+		if solver := solvers[detail.Writer]; solver.closed && solver.by == def.ID && (target == "" || target == detail.Writer) {
 			v.Step = detail.Writer
 			if detail.Changes != nil {
 				v.consolidationChanges = *detail.Changes
@@ -394,11 +498,22 @@ func (s *session) allowConsolidation(ctx context.Context, st *store.Step, def *w
 		}
 		return nil, fail("invalid_state", "%s still has %d %s; run it", st.ID, left, attempts)
 	}
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := s.consolidationFacts(events, def, nil, "", nil, repairRequested(events, st.ID))
+	if err != nil {
+		return nil, err
+	}
+	decided := decideConsolidation(*st, facts, facts.conflict != "" || facts.repair.Writer != "" || st.Status == completed)
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
+		tx.SaveStep(s.exec.ID, &decided)
 		tx.Event(s.exec.ID, st.ID, "consolidation_allowed", map[string]any{"allowed": budget.Allowed + 1})
 	}); err != nil {
 		return nil, err
 	}
+	*st = decided
 	return s.view(ctx)
 }
 
@@ -494,7 +609,12 @@ func (s *session) closeConsolidation(ctx context.Context, st, writer *store.Step
 	if err != nil {
 		return nil, err
 	}
-	record.ConsolidatedBy = st.ID
+	if err := s.attributeResolution(ctx, repo, writer.ID, record, snapshot, accept); err != nil {
+		return nil, err
+	}
+	if record.ConsolidatedBy == "" {
+		record.Edited = true
+	}
 	record.CheckedSnapshot = snapshot
 	res := &StepResult{Step: st.ID, Attempts: []AttemptView{}}
 	if err := s.closeStep(ctx, writer, def, message, res, record); err != nil {
@@ -653,16 +773,18 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 // partSolver says who closed a part the last time, from the close that Haro
 // already recorded for it.
 type partSolver struct {
-	closed bool
-	byHand bool
-	by     string
+	closed   bool
+	conflict bool
+	byHand   bool
+	by       string
+	attempt  int
 }
 
 // solversOfItem reports, for every writer of the item, how its present close
 // was solved. The close that is being recorded comes from result; the others
 // come from the close that Haro already recorded, so a second record cannot
 // disagree with it.
-func (s *session) solversOfItem(events []store.Event, def *workflow.Step, closed string, result *StepResult) (map[string]partSolver, error) {
+func (s *session) solversOfItem(events []store.Event, def *workflow.Step, projected map[string]store.Step, closed string, result *StepResult) (map[string]partSolver, error) {
 	latest := map[string]int{}
 	for i, event := range events {
 		if event.Type == "step_completed" && slices.Contains(def.DependsOn, event.Step) {
@@ -671,14 +793,23 @@ func (s *session) solversOfItem(events []store.Event, def *workflow.Step, closed
 	}
 	solvers := make(map[string]partSolver, len(def.DependsOn))
 	for _, id := range def.DependsOn {
-		solver := partSolver{}
+		st, writer, err := s.step(id)
+		if err != nil {
+			return nil, err
+		}
+		if !isPart(writer) || writer.Consolidator || writer.Group != def.Group || writer.Item.ID != def.Item.ID {
+			continue
+		}
+		if next, ok := projected[id]; ok {
+			st = &next
+		}
+		solver := partSolver{attempt: st.Attempt}
 		if id == closed && result != nil {
 			solver.closed, solver.by, solver.byHand = true, result.consolidatedBy, result.joinedByHand
-		} else if st, _, err := s.step(id); err != nil {
-			return nil, err
 		} else {
 			solver.closed = done(st.Status)
-			if st.Status == completed {
+			solver.conflict = st.Status == awaitingClose && exists(s.partConflictPath(id))
+			if st.Status == completed || st.Reason == wasClosed {
 				if i, ok := latest[id]; ok {
 					var detail struct {
 						Joined   string `json:"joined"`
@@ -696,19 +827,14 @@ func (s *session) solversOfItem(events []store.Event, def *workflow.Step, closed
 	return solvers, nil
 }
 
-func (s *session) itemWritersDone(def *workflow.Step) bool {
-	for _, id := range def.DependsOn {
-		st, _, err := s.step(id)
-		if err != nil || !done(st.Status) {
-			return false
-		}
-	}
-	return true
+type consolidationRepair struct {
+	Writer   string `json:"writer"`
+	Attempt  int    `json:"writer_attempt"`
+	Feedback string `json:"feedback"`
 }
 
-// repairRequested reports whether the last change of the consolidation step was
-// a repair request that no later close of it has finished.
-func repairRequested(events []store.Event, step string) bool {
+// A join of another writer can interrupt a repair without satisfying it.
+func repairRequested(events []store.Event, step string) consolidationRepair {
 	for _, event := range slices.Backward(events) {
 		if event.Step != step {
 			continue
@@ -716,61 +842,91 @@ func repairRequested(events []store.Event, step string) bool {
 		switch event.Type {
 		case "step_reopened":
 			var detail struct {
+				consolidationRepair
 				Reason string `json:"reason"`
 			}
-			if err := json.Unmarshal(event.Detail, &detail); err != nil {
-				return false
+			if json.Unmarshal(event.Detail, &detail) == nil && detail.Reason == reopenedConsolidation {
+				return detail.consolidationRepair
 			}
-			return detail.Reason == reopenedConsolidation
-		case "step_completed", "step_reset", "step_skipped":
-			return false
+		case "step_completed":
+			var detail struct{ Writer string }
+			if json.Unmarshal(event.Detail, &detail) == nil && detail.Writer == "" {
+				return consolidationRepair{}
+			}
+		case "step_skipped":
+			return consolidationRepair{}
 		}
 	}
-	return false
+	return consolidationRepair{}
 }
 
-// consolidationAfterClose decides the consolidation step again from the present
-// closes of all its writers, so the result does not depend on the order in
-// which they close: completed when it solved any of them, skipped when they
-// are all closed and it solved none, and pending otherwise. A repair request
-// for work that is still present survives the close of another writer; writing
-// again the part that it solved drops it, because that close replaces the one
-// it was asked to repair.
-func (s *session) consolidationAfterClose(ctx context.Context, st store.Step, writer string, result *StepResult) (store.Step, error) {
-	if result == nil || st.Status == running {
-		return st, nil
-	}
-	def := s.flow.Step(st.ID)
-	events, err := s.st.Events(ctx, s.exec.ID)
+type consolidationFacts struct {
+	conflict               string
+	repair                 consolidationRepair
+	solved, manual, closed bool
+	omitted                string
+}
+
+func (s *session) consolidationFacts(events []store.Event, def *workflow.Step, projected map[string]store.Step, writer string, result *StepResult, repair consolidationRepair) (consolidationFacts, error) {
+	solvers, err := s.solversOfItem(events, def, projected, writer, result)
 	if err != nil {
-		return st, err
+		return consolidationFacts{}, err
 	}
-	solvers, err := s.solversOfItem(events, def, writer, result)
-	if err != nil {
-		return st, err
-	}
-	if repairRequested(events, st.ID) && solvers[writer].by != st.ID {
-		for _, id := range def.DependsOn {
-			if id != writer && solvers[id].by == st.ID {
-				return st, nil // the request belongs to work that is still present
-			}
-		}
-	}
-	solved, joined, all := false, false, true
+	facts := consolidationFacts{closed: true}
 	for _, id := range def.DependsOn {
-		solved = solved || solvers[id].by == st.ID
-		joined = joined || solvers[id].byHand
-		all = all && solvers[id].closed
+		solver, ok := solvers[id]
+		if !ok {
+			continue
+		}
+		if facts.conflict == "" && solver.conflict {
+			facts.conflict = id
+		}
+		facts.solved = facts.solved || solver.by == def.ID && solver.closed
+		facts.manual = facts.manual || solver.byHand && solver.closed
+		facts.closed = facts.closed && solver.closed
 	}
-	st.Status, st.Reason, st.Feedback, st.Commit = pending, "", "", ""
+	if solver := solvers[repair.Writer]; solver.by == def.ID && solver.attempt == repair.Attempt {
+		facts.repair = repair
+	}
+	return facts, nil
+}
+
+func decideConsolidation(st store.Step, facts consolidationFacts, keepAttempt bool) store.Step {
+	if st.Status == running || keepAttempt {
+		return st
+	}
+	previous := st.Status
+	st.Status, st.Reason, st.Feedback = pending, "", ""
 	switch {
-	case solved:
+	case facts.omitted != "":
+		st.Status, st.Reason = skipped, facts.omitted
+	case facts.conflict != "":
+		st.Reason = joinConflict
+	case facts.repair.Writer != "":
+		st.Reason, st.Feedback = reopenedConsolidation, facts.repair.Feedback
+	case facts.solved:
 		st.Status = completed
-	case all:
+	case facts.closed:
 		st.Status, st.Reason = skipped, cleanJoin
-		if joined {
+		if facts.manual {
 			st.Reason = manualJoin
 		}
 	}
-	return st, nil
+	if previous != completed || st.Status != completed {
+		st.Commit = ""
+	}
+	return st
+}
+
+func (s *session) lastConsolidatedWriter(events []store.Event, def *workflow.Step) (consolidationRepair, error) {
+	solvers, err := s.solversOfItem(events, def, nil, "", nil)
+	if err != nil {
+		return consolidationRepair{}, err
+	}
+	for _, event := range slices.Backward(events) {
+		if solver := solvers[event.Step]; event.Type == "step_completed" && solver.by == def.ID && solver.closed {
+			return consolidationRepair{Writer: event.Step, Attempt: solver.attempt}, nil
+		}
+	}
+	return consolidationRepair{}, nil
 }

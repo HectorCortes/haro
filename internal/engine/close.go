@@ -182,8 +182,11 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		execution.HeadCommit = head
 	}
 	res.Artifacts = artifacts
-	var steps []store.Step
-	steps, res.Items = s.relist(lists)
+	steps, items, err := s.relist(ctx, lists)
+	if err != nil {
+		return err
+	}
+	res.Items = items
 	if len(lists) > 0 {
 		if err := s.retireRelistedParts(steps); err != nil {
 			return err
@@ -193,29 +196,47 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 	k := s.consolidator(s.flow.Step(st.ID))
 	var closedK store.Step
 	if k != nil {
-		decided, err := s.consolidationAfterClose(ctx, *k, st.ID, res)
+		events, err := s.st.Events(ctx, id)
 		if err != nil {
 			return err
 		}
-		closedK = decided
+		def := s.flow.Step(k.ID)
+		repair := repairRequested(events, k.ID)
+		before, err := s.consolidationFacts(events, def, nil, "", nil, repair)
+		if err != nil {
+			return err
+		}
+		after, err := s.consolidationFacts(events, def, nil, st.ID, res, repair)
+		if err != nil {
+			return err
+		}
+		closedK = decideConsolidation(*k, after, before.repair.Writer != "" && before.conflict == "" && after.conflict == "" && before.repair == after.repair)
+	} else if def := s.flow.Step(st.ID); def.Consolidator {
+		events, err := s.st.Events(ctx, id)
+		if err != nil {
+			return err
+		}
+		facts, err := s.consolidationFacts(events, def, nil, "", nil, consolidationRepair{})
+		if err != nil {
+			return err
+		}
+		decided := decideConsolidation(closed, facts, false)
+		closed.Status, closed.Reason, closed.Feedback = decided.Status, decided.Reason, decided.Feedback
 	}
-	err := s.st.Update(ctx, func(tx *store.Tx) {
+	err = s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
 			tx.SaveArtifact(id, st.ID, st.Attempt, a)
 		}
 		if len(lists) > 0 {
-			tx.PlaceSteps(id, steps)
+			s.placeRelistedSteps(tx, steps)
 		}
 		tx.SaveStep(id, &closed)
 		if k != nil {
 			tx.SaveStep(id, &closedK)
-			if closedK.Status != k.Status { // only the close that decides it
-				switch closedK.Status {
-				case completed:
-					tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
-				case skipped:
-					tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
-				}
+			if res.consolidatedBy == k.ID {
+				tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
+			} else if closedK.Status == skipped && closedK.Status != k.Status {
+				tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
 			}
 		}
 		tx.SaveExecution(&execution)
@@ -272,8 +293,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	if len(discarded) > 0 && keep == "" && s.flow.Compare == nil {
 		res.Warning = discardedChangesWarning(st.ID, s.exec.Branch, s.evidenceDir(st.ID, st.Attempt), discarded)
 	}
-	var steps []store.Step
-	steps, res.Items = s.relist(lists)
+	steps, items, err := s.relist(ctx, lists)
+	if err != nil {
+		return err
+	}
+	res.Items = items
 	if len(lists) > 0 {
 		if err := s.retireRelistedParts(steps); err != nil {
 			return err
@@ -287,7 +311,7 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 		tx.SaveStep(id, st)
 		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "discarded_changes": discarded})
 		if len(lists) > 0 {
-			tx.PlaceSteps(id, steps)
+			s.placeRelistedSteps(tx, steps)
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
 	})

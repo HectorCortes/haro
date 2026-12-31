@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
@@ -754,7 +756,8 @@ func TestConsolidationTwoWritersWorkWrittenAgain(t *testing.T) {
 	// The other writer's work, written again.
 	p.ok("step", "reopen", id, "finish_part@t2", "--feedback", "rewrite the note")
 	p.agent("finish_part@t2", "echo revised > second.txt")
-	p.closed(id, "finish_part@t2")
+	p.consolidationNext(id, "run", "finish_part@t2", "")
+	p.consolidationNext(id, "complete", "finish_part@t2", "")
 	want(t, "decision survives another writer", p.status(id, k), "completed")
 
 	// The part that the consolidation solved, written again.
@@ -765,8 +768,10 @@ func TestConsolidationTwoWritersWorkWrittenAgain(t *testing.T) {
 	// The second writer depends on the first: the cascade reset it too.
 	p.writer("t2", "echo revised > app.txt")
 	p.agent("finish_part@t2", "echo revised-note > second.txt")
-	p.closed(id, "implement@t2")
-	p.closed(id, "finish_part@t2")
+	p.consolidationNext(id, "run", "implement@t2", "")
+	p.consolidationNext(id, "complete", "implement@t2", "")
+	p.consolidationNext(id, "run", "finish_part@t2", "")
+	p.consolidationNext(id, "complete", "finish_part@t2", "")
 	state, reason := stepState(t, p, id, k)
 	want(t, "solved part rewritten", state, "skipped")
 	want(t, "clean join", reason, "joined without a conflict")
@@ -808,7 +813,8 @@ func TestConsolidationTwoWritersListMadeAgain(t *testing.T) {
 	want(t, "first writer solved", p.status(id, k), "completed")
 	p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "remake the list")
 	p.list(items("t1=", "t2="))
-	p.closed(id, "specify")
+	p.consolidationNext(id, "run", "specify", "")
+	p.consolidationNext(id, "complete", "specify", "")
 	want(t, "writer restored", p.status(id, "implement@t2"), "completed")
 	want(t, "second writer restored", p.status(id, "finish_part@t2"), "completed")
 	want(t, "decision kept by relist", p.status(id, k), "completed")
@@ -846,31 +852,118 @@ func TestConsolidationTwoWritersRepairAfterCleanJoin(t *testing.T) {
 // A repair request for work that is still present survives the other writer's
 // work being written again and joining cleanly.
 func TestConsolidationTwoWritersKeepRepairOnOtherClose(t *testing.T) {
+	for _, join := range []string{"clean", "hand", "agent", "retry", "failed then hand"} {
+		t.Run(join, func(t *testing.T) {
+			t.Parallel()
+			checkRepairOnOtherClose(t, join)
+		})
+	}
+}
+
+func checkRepairOnOtherClose(t *testing.T, join string) {
 	const k = "consolidate@t2"
 	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
 	p.step("awaiting_close", id, "implement@t2")
 	p.twoWriterItem(id, "t1")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent(k, `echo solution > app.txt; touch broken`)
-	p.closed(id, k)
+	p.consolidationNext(id, "run", k, "")
+	p.consolidationNext(id, "complete", k, "")
 	p.closed(id, "finish_part@t2")
-	p.step("failed", id, "test@t2")
-	p.ok("step", "reopen", id, k, "--cascade", "--feedback", "remove the broken file")
+	p.consolidationNext(id, "run", "test@t2", "")
+	p.consolidationNext(id, "reopen", k, "remove the broken file")
 	// The other writer's work is written again while the repair waits.
 	p.ok("step", "reopen", id, "finish_part@t2", "--cascade", "--feedback", "rewrite the note")
-	p.agent("finish_part@t2", "echo revised > second.txt")
-	p.closed(id, "finish_part@t2")
+	const second = "finish_part@t2"
+	p.agent(second, "echo revised > second.txt")
+	p.step("awaiting_close", id, second)
+	if join == "clean" {
+		p.ok("step", "complete", id, second)
+	} else {
+		p.outsideCommit(main, "second.txt", "outside")
+		conflict := p.fails("join_conflict", "step", "complete", id, second)
+		switch join {
+		case "agent":
+			p.agent(k, "echo joint > second.txt")
+			p.consolidationNext(id, "run", k, "")
+			p.consolidationNext(id, "complete", k, "")
+		case "retry":
+			p.outsideCommit(main, "second.txt", "revised")
+			p.consolidationNext(id, "complete", second, "")
+		default:
+			if join == "failed then hand" {
+				p.agent(k, `RESULT='{"outcome":"fail","summary":"need help","findings":[]}'`)
+				p.consolidationNext(id, "run", k, "")
+				p.consolidationNext(id, "allow", k, "")
+			}
+			p.write(filepath.Join(get(conflict, "error.details.worktree"), "second.txt"), "joint\n")
+			p.ok("step", "complete", id, second, "--accept-changes")
+		}
+	}
 	status, reason := stepState(t, p, id, k)
 	want(t, "repair request kept", status, "pending")
 	want(t, "still reopened", reason, "reopened")
 	p.agent(k, `test -f broken || exit 3; rm broken`)
-	p.step("awaiting_close", id, k)
+	if join == "agent" {
+		p.consolidationNext(id, "allow", k, "")
+	}
+	p.consolidationNext(id, "run", k, "")
 	contains(t, "feedback kept", p.prompt(k), "remove the broken file")
-	p.ok("step", "complete", id, k)
-	p.step("completed", id, "test@t2")
+	p.consolidationNext(id, "complete", k, "")
+	p.consolidationNext(id, "run", "test@t2", "")
 	if _, err := os.Stat(filepath.Join(main, "broken")); !os.IsNotExist(err) {
 		t.Fatalf("broken file after repair: %v", err)
 	}
+	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+func (p *proj) consolidationNext(id, action, step, feedback string) {
+	p.t.Helper()
+	status := p.ok("status", id)
+	first := get(status, "next.0")
+	args := strings.Fields(strings.ReplaceAll(first, "<text>", "FEEDBACK"))
+	if len(args) < 5 || !slices.Equal(args[:5], []string{"haro", "step", action, id, step}) {
+		p.t.Fatalf("want %s %s as first action, got %s", action, step, get(status, "next"))
+	}
+	for i, arg := range args {
+		if arg == "FEEDBACK" {
+			args[i] = feedback
+		}
+	}
+	p.ok(args[1:]...)
+	if slices.Contains(args, "--detach") {
+		p.ok("step", "wait", id, step)
+	}
+}
+
+func TestConsolidationTwoWritersReplacesStaleRepair(t *testing.T) {
+	const k, first, second = "consolidate@t2", "implement@t2", "finish_part@t2"
+	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
+	p.step("awaiting_close", id, first)
+	p.twoWriterItem(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, first)
+	p.agent(k, "echo joint > app.txt; touch broken")
+	p.closed(id, k)
+	p.step("awaiting_close", id, second)
+	p.outsideCommit(main, "second.txt", "outside")
+	p.fails("join_conflict", "step", "complete", id, second)
+	p.agent(k, "echo joint > second.txt")
+	p.closed(id, k)
+	p.consolidationNext(id, "run", "test@t2", "")
+	p.consolidationNext(id, "allow", k, "")
+	p.consolidationNext(id, "reopen", k, "feedback for the second writer")
+	p.ok("step", "reopen", id, second, "--cascade", "--feedback", "rewrite the note")
+	p.agent(second, "echo revised > second.txt")
+	p.consolidationNext(id, "run", second, "")
+	p.consolidationNext(id, "complete", second, "")
+	p.consolidationNext(id, "run", "test@t2", "")
+	p.consolidationNext(id, "reopen", k, "feedback for the first writer")
+	want(t, "repair is about the remaining solution", get(getStep(p.ok("status", id), k), "consolidation.step"), first)
+	p.agent(k, "rm broken")
+	p.consolidationNext(id, "run", k, "")
+	contains(t, "new repair feedback", p.prompt(k), "feedback for the first writer")
+	p.consolidationNext(id, "complete", k, "")
+	p.consolidationNext(id, "run", "test@t2", "")
 	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
 }
 
@@ -908,6 +1001,7 @@ func TestConsolidationAcceptsAFailedDraft(t *testing.T) {
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent(k, `echo solution > app.txt; RESULT='{"outcome":"fail","summary":"not sure about it","findings":[]}'`)
 	p.step("failed", id, k)
+	time.Sleep(time.Second) // A new snapshot of the same tree can have a different commit ID.
 	draft := p.fails("agent_draft", "step", "complete", id, "implement@t2")
 	contains(t, "draft explained", get(draft, "error.message"), "draft", "haro step run "+id+" "+k)
 	contains(t, "files of the draft", get(draft, "error.details.files"), "app.txt")
@@ -921,4 +1015,81 @@ func TestConsolidationAcceptsAFailedDraft(t *testing.T) {
 	contains(t, "trailer", p.git("-C", main, "log", "-1", "--format=%B"), "Haro-Consolidated-By: "+k)
 	p.step("completed", id, "test@t2")
 	want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+}
+
+func TestConsolidationAttributesAcceptedEdits(t *testing.T) {
+	const k, w = "consolidate@t2", "implement@t2"
+	for _, agentWrites := range []bool{false, true} {
+		name := "user only"
+		if agentWrites {
+			name = "agent and user"
+		}
+		t.Run(name, func(t *testing.T) {
+			p, id, main := parallelConflictProject(t, "")
+			conflict := p.fails("join_conflict", "step", "complete", id, w)
+			folder := get(conflict, "error.details.worktree")
+			p.write(filepath.Join(folder, "app.txt"), "user's solution\n")
+			work := ":"
+			if agentWrites {
+				work = "echo addition > agent.txt"
+			}
+			p.agent(k, work+`; RESULT='{"outcome":"fail","summary":"check the draft","findings":[]}'`)
+			want(t, "attempt ends", get(p.ok("step", "run", id, k, "--accept-changes"), "status"), "failed")
+			if agentWrites {
+				p.fails("agent_draft", "step", "complete", id, w)
+			} else {
+				p.fails("join_conflict", "step", "complete", id, w)
+			}
+			p.ok("step", "complete", id, w, "--accept-changes")
+			writer := getStep(p.ok("report", id), w)
+			want(t, "user edited", get(writer, "joined"), "by_hand")
+			by := ""
+			if agentWrites {
+				by = k
+			}
+			want(t, "agent's contribution", get(writer, "joined_by"), by)
+			message := p.git("-C", main, "log", "-1", "--format=%B")
+			if agentWrites {
+				contains(t, "trailer", message, "Haro-Consolidated-By: "+k)
+			} else {
+				lacks(t, "no trailer", message, "Haro-Consolidated-By:")
+			}
+		})
+	}
+}
+
+func TestConsolidationAttributesEditsAfterAttempt(t *testing.T) {
+	const k, w = "consolidate@t2", "implement@t2"
+	for _, keepAgent := range []bool{false, true} {
+		name := "replaced agent changes"
+		if keepAgent {
+			name = "kept agent changes"
+		}
+		t.Run(name, func(t *testing.T) {
+			p, id, main := parallelConflictProject(t, "")
+			conflict := p.fails("join_conflict", "step", "complete", id, w)
+			folder := get(conflict, "error.details.worktree")
+			p.write(filepath.Join(folder, "app.txt"), "user's solution\n")
+			p.agent(k, "echo addition > agent.txt")
+			p.step("awaiting_close", id, k, "--accept-changes")
+			p.write(filepath.Join(folder, "note.txt"), "user's addition\n")
+			if !keepAgent {
+				if err := os.Remove(filepath.Join(folder, "agent.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.fails("changed_by_hand", "step", "complete", id, k)
+			p.ok("step", "complete", id, k, "--accept-changes")
+			writer := getStep(p.ok("report", id), w)
+			want(t, "user edited", get(writer, "joined"), "by_hand")
+			message := p.git("-C", main, "log", "-1", "--format=%B")
+			if keepAgent {
+				want(t, "agent contribution kept", get(writer, "joined_by"), k)
+				contains(t, "agent trailer", message, "Haro-Consolidated-By: "+k)
+			} else {
+				want(t, "agent contribution removed", get(writer, "joined_by"), "")
+				lacks(t, "agent trailer", message, "Haro-Consolidated-By:")
+			}
+		})
+	}
 }

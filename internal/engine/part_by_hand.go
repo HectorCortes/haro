@@ -20,15 +20,17 @@ type partConflictRecord struct {
 	Base, Original, Tip, Marked string
 	Attempt                     int
 	ByHand                      bool
-	AgentPatch                  string                `json:",omitempty"`
-	Seen                        string                `json:",omitempty"`
-	Edited                      bool                  `json:",omitempty"`
-	SavedArtifacts              bool                  `json:",omitempty"`
-	Earlier                     *partResolution       `json:",omitempty"`
-	Retry                       bool                  `json:"-"`
-	CheckedSnapshot             string                `json:"-"`
-	ConsolidatedBy              string                `json:"-"`
-	Changes                     *consolidationChanges `json:"-"`
+	AgentPatch                  string                               `json:",omitempty"`
+	Seen                        string                               `json:",omitempty"`
+	Edited                      bool                                 `json:",omitempty"`
+	Authors                     map[string]map[string]solutionAuthor `json:",omitempty"`
+	Draft                       bool                                 `json:",omitempty"`
+	SavedArtifacts              bool                                 `json:",omitempty"`
+	Earlier                     *partResolution                      `json:",omitempty"`
+	Retry                       bool                                 `json:"-"`
+	CheckedSnapshot             string                               `json:"-"`
+	ConsolidatedBy              string                               `json:"-"`
+	Changes                     *consolidationChanges                `json:"-"`
 }
 
 // partResolution describes Original when it is an earlier solution that
@@ -108,11 +110,24 @@ func (s *session) saveConflictState(ctx context.Context, st *store.Step, record 
 		return nil
 	}
 	st.Reason = joinConflict
+	k := s.consolidator(s.flow.Step(st.ID))
+	var decided store.Step
+	if k != nil {
+		events, err := s.st.Events(ctx, s.exec.ID)
+		if err != nil {
+			return err
+		}
+		facts, err := s.consolidationFacts(events, s.flow.Step(k.ID), nil, "", nil, repairRequested(events, k.ID))
+		if err != nil {
+			return err
+		}
+		decided = decideConsolidation(*k, facts, false)
+	}
 	return s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(s.exec.ID, st)
-		if k := s.consolidator(s.flow.Step(st.ID)); k != nil {
-			k.Status, k.Reason = pending, joinConflict
-			tx.SaveStep(s.exec.ID, k)
+		if k != nil {
+			*k = decided
+			tx.SaveStep(s.exec.ID, &decided)
 		}
 		if logEvent {
 			tx.Event(s.exec.ID, st.ID, joinConflict, map[string]any{"attempt": st.Attempt, "files": record.Files})
@@ -278,35 +293,38 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 	if err != nil {
 		return nil, err
 	}
-	// A folder that the agent left as it stands holds a draft, not the user's
-	// edits: the last attempt recorded it in Seen, and nothing was accepted
-	// over it since.
-	draft := func() bool {
-		return record.Seen != "" && !record.Edited && snapshot == record.Seen
+	k := s.consolidator(s.flow.Step(st.ID))
+	draft := record.Draft || record.Authors == nil && record.Seen != "" && !record.Edited
+	if k != nil {
+		seen := record.Seen
+		if err := s.attributeResolution(ctx, repo, st.ID, record, snapshot, accept); err != nil {
+			return nil, err
+		}
+		record.Seen = seen
 	}
 	if !accept {
-		if snapshot != record.Marked {
-			files, err := repo.PartChangedPaths(ctx, record.Marked, snapshot)
-			if err != nil {
-				return nil, err
-			}
-			if len(files) > 0 {
-				if k := s.consolidator(s.flow.Step(st.ID)); k != nil && draft() {
-					return nil, fail("agent_draft", "the folder of %s holds the draft that the last attempt of %s left, not the user's edits: %s. Let the agent try again with 'haro step run %s %s', or solve the conflict by hand, edit the files there and close the step with --accept-changes.",
-						st.ID, k.ID, brief(files), s.exec.ID, k.ID).with("files", files).with("worktree", repo.Dir)
-				}
+		files, err := repo.PartChangedPaths(ctx, record.Marked, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			if k == nil {
 				return nil, fail("changed_by_hand", "files in the folder of %s changed after the conflict, while no agent was running: %s. If the user solved the conflict there, repeat with --accept-changes. It is only for the user's own edits.",
 					st.ID, brief(files)).with("files", files).with("worktree", repo.Dir)
 			}
+			if draft && record.ConsolidatedBy != "" {
+				return nil, fail("agent_draft", "the folder of %s holds the draft that the last attempt of %s left: %s. Let the agent try again with 'haro step run %s %s', or review the draft and close the step with --accept-changes.",
+					st.ID, k.ID, brief(files), s.exec.ID, k.ID).with("files", files).with("worktree", repo.Dir)
+			}
+			return nil, s.conflictAnswer(ctx, st, repo.Dir, record)
 		}
-		generated := s.consolidator(s.flow.Step(st.ID)) != nil
-		if record.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) || record.ByHand && !generated {
+		if record.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) || record.ByHand && k == nil {
 			if err := s.saveConflictState(ctx, st, record, nil); err != nil {
 				return nil, err
 			}
 			return nil, s.conflictAnswer(ctx, st, repo.Dir, record)
 		}
-		if generated {
+		if k != nil {
 			record.Retry = true
 			record.CheckedSnapshot = snapshot
 			if earlier := record.Earlier; earlier != nil {
@@ -319,19 +337,17 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 		if err := s.writeJoin(ctx, st.ID, partJoin{Base: record.Base, Original: record.Original, Attempt: st.Attempt}); err != nil {
 			return nil, err
 		}
-		_, err := s.recoverPart(ctx, st.ID)
+		_, err = s.recoverPart(ctx, st.ID)
 		return nil, err
 	}
-	if k := s.consolidator(s.flow.Step(st.ID)); k != nil && draft() {
-		// The user accepted the agent's draft as it stands: the agent stays
-		// the author of the solution, not the user alone.
-		record.ConsolidatedBy = k.ID
+	if record.ConsolidatedBy != "" {
 		if record.Changes, err = compareConsolidation(ctx, repo, record, snapshot); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if k == nil {
 		record.Edited = true
 	}
+	record.CheckedSnapshot = snapshot
 	return record, checkPartMarks(ctx, repo, record, nil)
 }
 
