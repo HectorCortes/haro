@@ -208,6 +208,16 @@ func (e *Engine) doctorProject(ctx context.Context) ([]DoctorCheck, []*workflow.
 	case missingConfig == nil || missingConfig.Code != "not_initialized":
 		checks = append(checks, DoctorCheck{Check: "workflows", Status: doctorError, Found: "No workflows were found.", Do: "Run haro workflows add feature."})
 	}
+	if repository.Status == doctorOK && slices.ContainsFunc(workflows.valid, func(w *workflow.Workflow) bool { return parallelGroup(w) != "" }) {
+		found, err := doctorTask(ctx, func() (bool, error) { return projectRepo.HasGitlinks(ctx, "HEAD") })()
+		if err == nil && found {
+			for _, flow := range workflows.valid {
+				if group := parallelGroup(flow); group != "" {
+					checks = append(checks, DoctorCheck{Check: "parallel", Name: flow.Name, Status: doctorWarning, Found: parallelSubmodules(group).Message})
+				}
+			}
+		}
+	}
 	return checks, workflows.valid, cfgErr == nil && len(workflows.valid) > 0
 }
 

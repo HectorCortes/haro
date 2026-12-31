@@ -45,7 +45,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
 	}
-	if def.ReadOnly {
+	if hasOwnFolder(def) {
 		repo, err := s.stepRepo(step)
 		if err != nil {
 			return nil, fail("worktree_missing", "the copy with the work of %s is gone; run the step again", step)
@@ -58,7 +58,9 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 		if !exists(s.wt.Dir) {
 			return nil, fail("worktree_missing", "the worktree with the work of %s is gone; run the step again", step)
 		}
-		if strays := s.strays(ctx); len(strays) > 0 && !acceptChanges {
+	}
+	if !discardsChanges(def) && !acceptChanges {
+		if strays := s.strays(ctx, s.active()); len(strays) > 0 {
 			return nil, fail("unexpected_files", "%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml and close the step again; if they are, repeat with --accept-changes", step, brief(strays)).with("files", strays)
 		}
 	}
@@ -73,18 +75,30 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 // the step as completed, with the steps that its lists ask for. If it is cut
 // short, closing again continues safely.
 func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.Step, message string, res *StepResult) error {
-	if def.ReadOnly {
+	if discardsChanges(def) {
 		return s.closeCopy(ctx, st, def, res)
 	}
-	if _, err := s.checkBranch(ctx); err != nil {
-		return err
+	if isPart(def) {
+		if err := s.partCloseBlocker(def); err != nil {
+			return err
+		}
+	} else {
+		if _, err := s.checkBranch(ctx); err != nil {
+			return err
+		}
 	}
-	if conflicts, err := s.wt.HasConflicts(ctx); err != nil {
+	repo := s.active()
+	if isPart(def) {
+		if err := checkPartGitlinks(ctx, repo, "", def.Group); err != nil {
+			return err
+		}
+	}
+	if conflicts, err := repo.HasConflicts(ctx); err != nil {
 		return err
 	} else if conflicts {
 		return fail("unresolved_conflicts", "the worktree has unresolved merge conflicts")
 	}
-	if err := s.wt.Reveal(ctx); err != nil {
+	if err := repo.Reveal(ctx); err != nil {
 		return err
 	}
 	artifacts, lists, err := s.keepArtifacts(st, def)
@@ -95,41 +109,88 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		message = fmt.Sprintf("haro(%s): %s", s.exec.Workflow, st.ID)
 	}
 	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
-	if err := s.wt.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
-		return fail("commit_failed", "%v", err)
+	var head string
+	previousHead := s.exec.HeadCommit
+	if isPart(def) {
+		head, err = s.joinPart(ctx, st, message)
+		if err == nil {
+			join, readErr := s.readJoin(st.ID)
+			previousHead, err = join.Tip, readErr
+			res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
+		}
+	} else {
+		if err := repo.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
+			return fail("commit_failed", "%v", err)
+		}
+		if left, err := repo.Changes(ctx, s.uncommitted()); err != nil {
+			return err
+		} else if len(left) > 0 {
+			return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
+		}
+		head, err = s.checkBranch(ctx)
 	}
-	if left, err := s.wt.Changes(ctx, s.uncommitted()); err != nil {
-		return err
-	} else if len(left) > 0 {
-		return fail("commit_incomplete", "some changes are still uncommitted: %s", brief(left))
-	}
-	head, err := s.checkBranch(ctx)
 	if err != nil {
 		return err
 	}
-	st.Status, st.Reason, st.Commit = completed, "", ""
-	if head != s.exec.HeadCommit {
-		st.Commit = head
+	if !isPart(def) {
+		res.NotInBranch = s.notInBranch(ctx)
 	}
-	s.exec.HeadCommit = head
-	res.Artifacts, res.NotInBranch = artifacts, s.notInBranch(ctx)
+	if err := s.recordClose(ctx, st, head, previousHead, artifacts, lists, res); err != nil {
+		return err
+	}
+	if isPart(def) {
+		if err := s.clearJoin(st.ID); err != nil {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not remove the recorded join journal of %s: %v", st.ID, err))
+		}
+		_ = os.Remove(s.partConflictPath(st.ID))
+	}
+	return nil
+}
+
+func (s *session) recordClose(ctx context.Context, st *store.Step, head, previousHead string, artifacts []store.Artifact, lists map[string][]workflow.Item, res *StepResult) error {
+	closed, execution := *st, *s.exec
+	closed.Status, closed.Reason, closed.Commit = completed, "", ""
+	if isPart(s.flow.Step(st.ID)) {
+		if err := s.retirePart(&closed); err != nil {
+			return err
+		}
+	}
+	if head != previousHead {
+		closed.Commit = head
+	}
+	// Recovery can finish recording an earlier join after the branch advanced.
+	if !s.repo.IsAncestor(ctx, head, execution.HeadCommit) {
+		execution.HeadCommit = head
+	}
+	res.Artifacts = artifacts
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
+	if len(lists) > 0 {
+		if err := s.retireRelistedParts(steps); err != nil {
+			return err
+		}
+	}
 	id := s.exec.ID
-	err = s.st.Update(ctx, func(tx *store.Tx) {
+	err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
 			tx.SaveArtifact(id, st.ID, st.Attempt, a)
 		}
-		tx.SaveStep(id, st)
-		tx.SaveExecution(s.exec)
-		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": st.Commit, "not_in_branch": res.NotInBranch})
 		if len(lists) > 0 {
 			tx.PlaceSteps(id, steps)
+		}
+		tx.SaveStep(id, &closed)
+		tx.SaveExecution(&execution)
+		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch})
+		if len(lists) > 0 {
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
 	})
-	if err != nil || len(lists) == 0 {
+	if err != nil {
 		return err
+	}
+	*st, *s.exec = closed, execution
+	if len(lists) == 0 {
+		return nil
 	}
 	return s.read(context.WithoutCancel(ctx))
 }
@@ -155,6 +216,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	}
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
+	if len(lists) > 0 {
+		if err := s.retireRelistedParts(steps); err != nil {
+			return err
+		}
+	}
 	id := s.exec.ID
 	err = s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
@@ -181,15 +247,29 @@ func discardedChangesWarning(step, branch, evidence string, changes []string) st
 // notInBranch lists files present in the worktree that git or the project
 // configuration ignore, so nobody assumes they were kept.
 func (s *session) notInBranch(ctx context.Context) []string {
-	ignored, _ := s.wt.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
+	ignored, _ := s.ignoredPaths(ctx, s.wt)
+	return limitNotInBranch(append(ignored, s.undeclaredArtifacts()...))
+}
+
+func (s *session) ignoredPaths(ctx context.Context, repo gitrepo.Repo) ([]string, error) {
+	ignored, err := repo.Ignored(ctx, append([]string{artifactsDir}, s.cfg.Worktree.Copy...))
 	for _, p := range s.cfg.Worktree.Ignore {
 		// Git may ignore the same path, a folder above it or files inside it.
-		if !exists(filepath.Join(s.wt.Dir, filepath.FromSlash(p))) || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
+		name := filepath.Join(repo.Dir, filepath.FromSlash(p))
+		present := exists(name)
+		if repo.Dir != s.wt.Dir {
+			_, statErr := os.Lstat(name)
+			present = !errors.Is(statErr, fs.ErrNotExist)
+		}
+		if !present || slices.ContainsFunc(ignored, func(i string) bool { return within(p, i) }) {
 			continue
 		}
 		ignored = append(slices.DeleteFunc(ignored, func(i string) bool { return within(i, p) }), p)
 	}
-	ignored = append(ignored, s.undeclaredArtifacts()...)
+	return ignored, err
+}
+
+func limitNotInBranch(ignored []string) []string {
 	if extra := len(ignored) - maxNotInBranch; extra > 0 {
 		ignored = append(ignored[:maxNotInBranch], fmt.Sprintf("and %d more", extra))
 	}
@@ -204,10 +284,26 @@ func within(p, dir string) bool {
 // undeclaredArtifacts lists files in the artifacts folder that neither a step
 // declares nor Haro writes.
 func (s *session) undeclaredArtifacts() []string {
+	return s.undeclaredArtifactsIn(s.wt.Dir)
+}
+
+func (s *session) undeclaredArtifactsIn(dir string) []string {
+	list, _ := s.listUndeclaredArtifacts(dir)
+	return list
+}
+
+func (s *session) listUndeclaredArtifacts(dir string) ([]string, error) {
 	var list []string
-	base := filepath.Join(s.wt.Dir, filepath.FromSlash(artifactsDir))
-	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	base := filepath.Join(dir, filepath.FromSlash(artifactsDir))
+	var failures []error
+	err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				failures = append(failures, err)
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if name, err := filepath.Rel(base, p); err == nil && name != workflow.ChangesFile && s.flow.Producer(filepath.ToSlash(name)) == nil {
@@ -215,7 +311,7 @@ func (s *session) undeclaredArtifacts() []string {
 		}
 		return nil
 	})
-	return list
+	return list, errors.Join(append(failures, err)...)
 }
 
 // readProduced returns the files of an earlier attempt that a step produces.
@@ -558,7 +654,11 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(data, &before); err != nil {
 		return "", err
 	}
-	now, err := s.copiedFiles()
+	return s.editedCopies(s.wt.Dir, before)
+}
+
+func (s *session) editedCopies(dir string, before map[string]string) (string, error) {
+	now, err := s.copiedFiles(dir)
 	if err != nil {
 		return "", err
 	}

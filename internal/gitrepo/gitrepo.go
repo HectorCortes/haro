@@ -1,5 +1,5 @@
-// Package gitrepo wraps the git operations Haro needs. It never merges,
-// pushes, rewrites history or deletes branches.
+// Package gitrepo wraps the git operations Haro needs, including fast-forward
+// updates of the execution branch when a part is joined.
 package gitrepo
 
 import (
@@ -61,9 +61,17 @@ func (r Repo) git(ctx context.Context, args ...string) (string, error) {
 }
 
 func (r Repo) gitInput(ctx context.Context, input string, args ...string) (string, error) {
+	out, _, err := r.gitCommand(ctx, "", input, args...)
+	return out, err
+}
+
+func (r Repo) gitCommand(ctx context.Context, index, input string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(CleanEnv(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -71,9 +79,9 @@ func (r Repo) gitInput(ctx context.Context, input string, args ...string) (strin
 		if msg == "" {
 			msg = err.Error()
 		}
-		return stdout.String(), &Error{Args: args, Output: msg, cause: err}
+		return stdout.String(), stderr.String(), &Error{Args: args, Output: msg, cause: err}
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // Root returns the top directory of the repository that contains dir.
@@ -245,6 +253,12 @@ func (r Repo) RemoveWorktree(ctx context.Context, path string) error {
 	return err
 }
 
+// MoveWorktree preserves a worktree and its Git registration at a new path.
+func (r Repo) MoveWorktree(ctx context.Context, from, to string) error {
+	_, err := r.git(ctx, "worktree", "move", "--", from, to)
+	return err
+}
+
 // Reveal clears the index flags that hide changes from git status, for files
 // that exist. Flags of files left out by a sparse checkout are kept.
 func (r Repo) Reveal(ctx context.Context) error {
@@ -305,7 +319,12 @@ func (r Repo) NestedWithLocalWork(ctx context.Context) ([]string, error) {
 // embedded lists repositories staged since a commit that are not submodules:
 // the branch would only keep a reference to them.
 func (r Repo) embedded(ctx context.Context, since string) ([]string, error) {
-	out, err := r.git(ctx, "diff", "--cached", "--raw", "-z", "--no-renames", "--ignore-submodules=none", since, "--")
+	return r.embeddedChanges(ctx, "--cached", since)
+}
+
+func (r Repo) embeddedChanges(ctx context.Context, revs ...string) ([]string, error) {
+	args := append([]string{"diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none"}, revs...)
+	out, err := r.git(ctx, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -428,43 +447,91 @@ func (r Repo) HasConflicts(ctx context.Context) (bool, error) {
 // and identity apply. It refuses repositories embedded since a commit, and
 // does nothing when there is nothing to commit.
 func (r Repo) CommitAll(ctx context.Context, message, since string, exclude []string) error {
+	_, err := r.CommitJoined(ctx, message, since, exclude)
+	return err
+}
+
+// CommitJoined also returns successful hook output for a join that needs retrying.
+func (r Repo) CommitJoined(ctx context.Context, message, since string, exclude []string) (string, error) {
 	changes, err := r.Changes(ctx, exclude)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if embedded, err := r.embedded(ctx, since); err != nil {
-		return err
+		return "", err
 	} else if len(embedded) > 0 {
-		return fmt.Errorf("%s: another git repository; its content cannot be committed", strings.Join(embedded, ", "))
+		return "", fmt.Errorf("%s: another git repository; its content cannot be committed", strings.Join(embedded, ", "))
 	}
 	_, notMerging := r.git(ctx, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")
 	if len(changes) == 0 && notMerging != nil {
-		return nil
+		return "", nil
 	}
 	for _, p := range changes {
 		if strings.HasSuffix(p, "/") {
-			return fmt.Errorf("%s is another git repository; its content cannot be committed", p)
+			return "", fmt.Errorf("%s is another git repository; its content cannot be committed", p)
 		}
 	}
 	// The agent may have staged excluded paths itself.
 	if len(exclude) > 0 {
 		if _, err := r.git(ctx, append([]string{"reset", "--quiet"}, excluded(exclude)...)...); err != nil {
-			return err
+			return "", err
 		}
 	}
 	// Exact paths, because git add rejects exclusions that are also ignored,
 	// and only unstaged ones, because it rejects deletions already staged.
 	unstaged, err := r.status(ctx, false, true, exclude)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(unstaged) > 0 {
 		if _, err := r.gitInput(ctx, strings.Join(unstaged, "\x00"), "--literal-pathspecs", "add", "--all",
 			"--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
-			return err
+			return "", err
 		}
 	}
-	_, err = r.git(ctx, "commit", "--quiet", "--message", message)
+	out, diagnostics, err := r.gitCommand(ctx, "", "", "commit", "--quiet", "--message", message)
+	return strings.TrimSpace(diagnostics + out), err
+}
+
+// ApplyPart stages the saved change on the current branch tip in a detached worktree.
+func (r Repo) ApplyPart(ctx context.Context, tip, saved string) ([]string, error) {
+	if _, err := r.git(ctx, "-c", "core.hooksPath="+os.DevNull, "checkout", "--detach", "--no-overwrite-ignore", tip); err != nil {
+		return nil, err
+	}
+	_, err := r.git(ctx, "-c", "rerere.enabled=false", "cherry-pick", "--no-commit", saved)
+	if err == nil {
+		return nil, nil
+	}
+	out, listErr := r.git(ctx, "diff", "--name-only", "--diff-filter=U", "-z")
+	if out == "" {
+		return nil, errors.Join(err, listErr)
+	}
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), errors.Join(err, listErr)
+}
+
+// AdvancePart fast-forwards a checked-out execution branch or advances its ref
+// if its worktree no longer exists.
+func (r Repo) AdvancePart(ctx context.Context, main Repo, branch, tip, joined string) error {
+	if joined == tip {
+		return nil
+	}
+	if _, err := os.Stat(main.Dir); errors.Is(err, fs.ErrNotExist) {
+		where, err := r.CheckedOutAt(ctx, branch)
+		if err != nil {
+			return err
+		}
+		if where != "" && where != main.Dir {
+			return fmt.Errorf("%s is checked out at %s", branch, where)
+		}
+		_, err = r.git(ctx, "update-ref", "refs/heads/"+branch, joined, tip)
+		return err
+	} else if err != nil {
+		return err
+	}
+	if main.CurrentBranch(ctx) != branch || r.BranchCommit(ctx, branch) != tip {
+		return fmt.Errorf("%s moved while joining the part", branch)
+	}
+	_, err := main.git(ctx, "-c", "core.hooksPath="+os.DevNull, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", joined)
 	return err
 }
 

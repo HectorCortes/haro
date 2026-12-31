@@ -2,17 +2,25 @@ package workflow
 
 import "slices"
 
-// ConcurrentStep names a read-only step and the steps that can run with it.
+// ConcurrentStep names a step and the steps that can run with it.
 type ConcurrentStep struct {
 	Step string   `json:"step"`
 	With []string `json:"with"`
 }
 
+// ConcurrentItems lists steps that can overlap between items of a group.
+type ConcurrentItems struct {
+	Group string   `json:"group"`
+	Steps []string `json:"steps"`
+}
+
 // Concurrency describes the normal order of the loaded definition. Group
 // members are described for one item, and a dependency on the group waits
 // for every member.
-func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string) {
+func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, items []ConcurrentItems) {
 	var leaves []Step
+	parallel := map[string]bool{}
+	groups := map[string]string{}
 	dependencies := make(map[string][]string)
 	order := make(map[string][]string)
 	for _, s := range w.Steps {
@@ -21,10 +29,19 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string) {
 			leaves = append(leaves, s)
 		}
 		dependencies[s.ID] = slices.Clone(s.DependsOn)
+		var across []string
 		for _, member := range s.Steps {
+			parallel[member.ID] = s.Parallel
+			groups[member.ID] = s.ID
+			if s.Parallel && member.Type == Agent {
+				across = append(across, member.ID)
+			}
 			dependencies[s.ID] = append(dependencies[s.ID], member.ID)
 			dependencies[member.ID] = slices.Concat(s.DependsOn, member.DependsOn)
 			order[member.ID] = slices.Concat(s.After, member.After)
+		}
+		if len(across) > 0 {
+			items = append(items, ConcurrentItems{Group: s.ID, Steps: across})
 		}
 		order[s.ID] = s.After
 	}
@@ -36,15 +53,19 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string) {
 	comesAfter := transitiveOrder(scheduled)
 	for _, s := range leaves {
 		var with []string
+		shared := s.ReadOnly || parallel[s.ID]
 		for _, other := range leaves {
 			if s.ID == other.ID {
 				continue
 			}
-			if !s.ReadOnly && !dependsOn[s.ID][other.ID] && !dependsOn[other.ID][s.ID] {
+			if !shared && !dependsOn[s.ID][other.ID] && !dependsOn[other.ID][s.ID] {
 				alone = append(alone, s.ID)
 				break
 			}
-			if s.ReadOnly && other.ReadOnly && !comesAfter[s.ID][other.ID] && !comesAfter[other.ID][s.ID] {
+			otherShared := other.ReadOnly || parallel[other.ID]
+			writersShareFolder := !s.ReadOnly && !other.ReadOnly &&
+				(groups[s.ID] == groups[other.ID] || s.Type == Command && other.Type == Command)
+			if shared && otherShared && !writersShareFolder && !comesAfter[s.ID][other.ID] && !comesAfter[other.ID][s.ID] {
 				with = append(with, other.ID)
 			}
 		}
@@ -52,7 +73,7 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string) {
 			together = append(together, ConcurrentStep{Step: s.ID, With: with})
 		}
 	}
-	return together, alone
+	return together, alone, items
 }
 
 func transitiveOrder(edges map[string][]string) map[string]map[string]bool {

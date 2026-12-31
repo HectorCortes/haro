@@ -78,6 +78,7 @@ type Step struct {
 	// ForEach names the artifact with the list of a group, and Steps are the
 	// ones repeated for each of its items.
 	ForEach  string            `yaml:"for_each" json:"for_each,omitempty"`
+	Parallel bool              `yaml:"parallel" json:"parallel,omitempty"`
 	Steps    []Step            `yaml:"steps" json:"steps,omitempty"`
 	Workflow string            `yaml:"workflow" json:"workflow,omitempty"`
 	With     map[string]string `yaml:"with" json:"with,omitempty"`
@@ -595,10 +596,13 @@ func (s Step) validate(knownHarness func(string) bool) error {
 		if s.ForEach == "" || len(s.Steps) == 0 {
 			return errors.New("for_each: a group needs for_each and steps")
 		}
-		if !reflect.DeepEqual(s, Step{ID: s.ID, DependsOn: s.DependsOn, ForEach: s.ForEach, Steps: s.Steps}) {
-			return errors.New("for_each: a group has only id, depends_on, for_each and steps")
+		if !reflect.DeepEqual(s, Step{ID: s.ID, DependsOn: s.DependsOn, ForEach: s.ForEach, Parallel: s.Parallel, Steps: s.Steps}) {
+			return errors.New("for_each: a group has only id, depends_on, for_each, parallel and steps")
 		}
 		return nil
+	}
+	if s.Parallel {
+		return errors.New("parallel: only a group with for_each can have it")
 	}
 	if s.TimeoutSeconds < 0 {
 		return errors.New("timeout_seconds: must be positive")

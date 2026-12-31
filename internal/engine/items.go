@@ -70,6 +70,9 @@ func (s *session) read(ctx context.Context) error {
 
 // work returns a step that can run: a group is only the steps of its items.
 func (s *session) work(id string) (*store.Step, *workflow.Step, error) {
+	if err := s.joinErrors[id]; err != nil {
+		return nil, nil, err
+	}
 	st, def, err := s.step(id)
 	if err == nil && def.Type == workflow.Group {
 		return nil, nil, groupError(def)
@@ -154,7 +157,7 @@ func (s *session) lastList(name string) []workflow.Item {
 			continue
 		}
 		for _, id := range g.Repeated {
-			if it := *s.flow.Step(id).Item; !slices.Contains(list, it) {
+			if it := *s.flow.Step(id).Item; !slices.ContainsFunc(list, it.SameWork) {
 				list = append(list, it)
 			}
 		}
@@ -170,7 +173,7 @@ func (s *session) lists(def *workflow.Step, files map[string][]byte) (map[string
 		if !s.repeats(name) {
 			continue
 		}
-		items, complete, err := workflow.ParseItems(files[name], s.lastList(name))
+		items, complete, err := workflow.ParseItems(files[name], s.lastList(name), s.parallelList(name))
 		if err == nil && len(complete) > maxArtifact {
 			err = fmt.Errorf("with all its items complete it is larger than %d bytes", maxArtifact)
 		}
@@ -180,6 +183,12 @@ func (s *session) lists(def *workflow.Step, files map[string][]byte) (map[string
 		lists[name], files[name] = items, complete
 	}
 	return lists, nil
+}
+
+func (s *session) parallelList(name string) bool {
+	return slices.ContainsFunc(s.flow.Steps, func(group workflow.Step) bool {
+		return group.ForEach == name && group.Parallel
+	})
 }
 
 // relist returns the steps of the execution, in order, as some new lists leave
@@ -202,6 +211,24 @@ func (s *session) relist(lists map[string][]workflow.Item) ([]store.Step, ItemCh
 	return steps, changes
 }
 
+func (s *session) retireRelistedParts(steps []store.Step) error {
+	for _, next := range steps {
+		if next.Item == nil || next.Status != pending && next.Reason != removedFromList {
+			continue
+		}
+		old, def, err := s.step(next.ID)
+		if err != nil || !isPart(def) {
+			continue
+		}
+		if !next.Item.SameWork(*old.Item) || (next.Reason == removedFromList) != (old.Reason == removedFromList) {
+			if err := s.retirePart(old); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, changes *ItemChanges) []store.Step {
 	note := func(list *[]string, item string) {
 		if !slices.Contains(*list, item) {
@@ -220,7 +247,7 @@ func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, chang
 			case st.Item == nil || st.Reason == removedFromList:
 				st.Status, st.Reason = pending, ""
 				note(&changes.Added, it.ID)
-			case *st.Item != it:
+			case !st.Item.SameWork(it):
 				st.Status, st.Reason = pending, ""
 				note(&changes.Changed, it.ID)
 			case st.Status == pending && st.Reason == wasClosed:

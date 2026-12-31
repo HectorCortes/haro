@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -105,29 +107,62 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	}
 	ready, marked := s.copyCommit(def.ID)
 	forceNew := forceNewFeedback || st.Feedback != ""
+	if isPart(def) {
+		forceNew = forceNewFeedback
+	}
 	if s.flow.Compare != nil && !continuing {
 		forceNew = true // a repeated comparison step starts again in a clean copy
+	}
+	var retired *retiredPart
+	if isPart(def) {
+		retired, err = s.retiredPart(def.ID)
+		if err != nil {
+			return fail("setup_failed", "reading the folder record of %s: %v", def.ID, err)
+		}
+		forceNew = forceNew || retired != nil
 	}
 	if exists(repo.Dir) {
 		if !marked {
 			if err := s.removeCopy(ctx, repo.Dir); err != nil {
 				return fail("setup_failed", "the unfinished copy of %s could not be removed: %v", def.ID, err)
 			}
-		} else if forceNew || ready != commit && !continuing {
+		} else if forceNew || !isPart(def) && ready != commit && !continuing {
 			older := st.Attempt - 1
 			if older < 1 {
 				older = 1
 			}
-			_, keep := s.saveCopyChanges(ctx, st.ID, older, repo)
-			if keep != "" {
-				return fail("setup_failed", "the previous copy of %s at %s was kept because %s; move or delete that folder and repeat the step", def.ID, repo.Dir, keep)
-			}
-			if err := s.removeCopy(ctx, repo.Dir); err != nil {
-				return fail("setup_failed", "the previous copy of %s could not be removed: %v", def.ID, err)
+			if isPart(def) {
+				prior := *st
+				prior.Attempt = older
+				if !exists(s.partConflictPath(def.ID)) {
+					prior.Status = completed
+				}
+				if retired != nil {
+					prior.Attempt, prior.Status = retired.Attempt, pending
+					if retired.Joined {
+						prior.Status = completed
+					}
+				}
+				if err := s.leavePart(ctx, &prior, true); err != nil {
+					return fail("setup_failed", "%v", err)
+				}
+			} else {
+				_, keep := s.saveCopyChanges(ctx, st.ID, older, repo)
+				if keep != "" {
+					return fail("setup_failed", "the previous copy of %s at %s was kept because %s; move or delete that folder and repeat the step", def.ID, repo.Dir, keep)
+				}
+				if err := s.removeCopy(ctx, repo.Dir); err != nil {
+					return fail("setup_failed", "the previous copy of %s could not be removed: %v", def.ID, err)
+				}
 			}
 		} else {
 			s.reusedCopy = true
 			return nil
+		}
+	}
+	if isPart(def) {
+		if err := os.Remove(s.partRetiredPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail("setup_failed", "clearing the old folder record of %s: %v", def.ID, err)
 		}
 	}
 	_ = os.Remove(s.copyMarker(def.ID))
@@ -164,6 +199,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
 	}
+	if isPart(def) {
+		_ = os.Remove(s.partConflictPath(def.ID))
+	}
 	return nil
 }
 
@@ -178,6 +216,17 @@ func (s *session) prepareCopy(ctx context.Context, st *store.Step, def *workflow
 		if err != nil {
 			return s.stopped(ctx, fail("setup_failed", "preparing the copy of %s failed at %q: %v", def.ID, line, err).with("output", redact.Visible(out)))
 		}
+	}
+	if isPart(def) {
+		copied, err := s.copiedFiles(s.active().Dir)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(copied)
+		if err != nil {
+			return err
+		}
+		return writeFile(s.partCopiedPath(def.ID), data)
 	}
 	return nil
 }
@@ -200,6 +249,10 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 	_ = os.MkdirAll(evidence, 0o700)
 	judge := isCompareJudge(s.flow.Step(step))
 	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"), judge)
+	return s.saveCopyPatch(ctx, step, attempt, repo)
+}
+
+func (s *session) saveCopyPatch(ctx context.Context, step string, attempt int, repo gitrepo.Repo) ([]string, string) {
 	nested, err := repo.NestedWithLocalWork(ctx)
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
@@ -218,7 +271,7 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 		}
 		base = head
 	}
-	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(evidence, "changes.patch"))
+	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(s.evidenceDir(step, attempt), "changes.patch"))
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
 	}
@@ -309,7 +362,10 @@ func (s *session) restorePreviousProduced(ctx context.Context, st *store.Step, d
 func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		if def == nil || !def.ReadOnly || !done(st.Status) {
+		if def == nil || !hasOwnFolder(def) || !done(st.Status) {
+			continue
+		}
+		if isPart(def) && s.joinErrors[st.ID] != nil {
 			continue
 		}
 		repo, err := s.stepRepo(st.ID)
@@ -319,6 +375,36 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 		}
 		if !exists(repo.Dir) {
 			_ = os.Remove(s.copyMarker(st.ID))
+			if isPart(def) {
+				_ = os.Remove(s.partCopiedPath(st.ID))
+				_ = os.Remove(s.partConflictPath(st.ID))
+				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
+				_ = os.Remove(s.partRetiredPath(st.ID))
+			}
+			continue
+		}
+		if isPart(def) {
+			if st.Status == completed {
+				var keep string
+				keep, err = s.partKeepReason(ctx, st.ID, repo)
+				if err == nil && keep != "" {
+					err = fmt.Errorf("%s", keep)
+				}
+				if err == nil {
+					err = s.removeCopy(ctx, repo.Dir)
+				}
+			} else {
+				err = s.leavePart(ctx, &st, false)
+			}
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("the folder of %s was kept at %s: %v", st.ID, repo.Dir, err))
+			} else if !exists(repo.Dir) {
+				_ = os.Remove(s.copyMarker(st.ID))
+				_ = os.Remove(s.partCopiedPath(st.ID))
+				_ = os.Remove(s.partConflictPath(st.ID))
+				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
+				_ = os.Remove(s.partRetiredPath(st.ID))
+			}
 			continue
 		}
 		outcome, ok := s.copyOutcomes[st.ID]

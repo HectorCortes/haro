@@ -502,8 +502,8 @@ func TestInvalidGroups(t *testing.T) {
 	for name, c := range map[string]struct{ yaml, message string }{
 		"no list":            {group("depends_on: [list], steps: [" + inner + "]"), "for_each"},
 		"no steps":           {group("depends_on: [list], for_each: l.json"), "for_each"},
-		"other fields":       {group(good + ", run: x"), "only id, depends_on, for_each and steps"},
-		"type":               {group(good + ", type: group"), "only id, depends_on, for_each and steps"},
+		"other fields":       {group(good + ", run: x"), "only id, depends_on, for_each, parallel and steps"},
+		"type":               {group(good + ", type: group"), "only id, depends_on, for_each, parallel and steps"},
 		"nested":             {group("depends_on: [list], for_each: l.json, steps: [{id: h, for_each: l.json, steps: [" + inner + "]}]"), "steps.h.for_each: a group cannot be inside another"},
 		"unknown list":       {group("depends_on: [list], for_each: z.json, steps: [" + inner + "]"), `steps.g.for_each: no step produces "z.json"`},
 		"not a dependency":   {group("for_each: l.json, steps: [" + inner + "]"), "not in depends_on"},

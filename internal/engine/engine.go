@@ -174,16 +174,18 @@ func (e *Engine) Workflow(name string) (*workflow.Workflow, error) {
 type WorkflowDescription struct {
 	*workflow.Workflow
 	AtTheSameTime *WorkflowConcurrency `json:"at_the_same_time,omitempty"`
+	Warnings      []string             `json:"warnings,omitempty"`
 }
 
 type WorkflowConcurrency struct {
-	MaxParallel  int                       `json:"max_parallel"`
-	Steps        []workflow.ConcurrentStep `json:"steps,omitempty"`
-	Alone        []string                  `json:"alone,omitempty"`
-	AloneBecause string                    `json:"alone_because,omitempty"`
+	MaxParallel  int                        `json:"max_parallel"`
+	Steps        []workflow.ConcurrentStep  `json:"steps,omitempty"`
+	Items        []workflow.ConcurrentItems `json:"items,omitempty"`
+	Alone        []string                   `json:"alone,omitempty"`
+	AloneBecause string                     `json:"alone_because,omitempty"`
 }
 
-func (e *Engine) DescribeWorkflow(name string) (*WorkflowDescription, error) {
+func (e *Engine) DescribeWorkflow(ctx context.Context, name string) (*WorkflowDescription, error) {
 	w, err := e.Workflow(name)
 	if err != nil {
 		return nil, err
@@ -192,9 +194,14 @@ func (e *Engine) DescribeWorkflow(name string) (*WorkflowDescription, error) {
 		s.InstructionsText, s.Skills = "", nil
 	}
 	description := &WorkflowDescription{Workflow: w}
-	steps, alone := w.Concurrency()
-	if len(steps) > 0 || len(alone) > 0 {
-		view := &WorkflowConcurrency{MaxParallel: e.cfg.MaxParallel, Steps: steps, Alone: alone}
+	if group := parallelGroup(w); group != "" {
+		if found, err := e.repo.HasGitlinks(ctx, "HEAD"); err == nil && found {
+			description.Warnings = append(description.Warnings, parallelSubmodules(group).Message)
+		}
+	}
+	steps, alone, items := w.Concurrency()
+	if len(steps) > 0 || len(alone) > 0 || len(items) > 0 {
+		view := &WorkflowConcurrency{MaxParallel: e.cfg.MaxParallel, Steps: steps, Alone: alone, Items: items}
 		if len(alone) > 0 {
 			view.AloneBecause = "they do not have read_only: true. Add it only to a step that does not have to change code: its changes are discarded"
 		}
@@ -245,6 +252,9 @@ type session struct {
 	reusedCopy   bool
 	copyWarning  string
 	copyOutcomes map[string]copyOutcome
+	partWarnings []string
+	partExcluded []string
+	joinErrors   map[string]error
 	started      func(attempt int) // RunOptions.Started, until it is called
 }
 
@@ -306,12 +316,12 @@ func (e *Engine) open(ctx context.Context, id string) (*session, error) {
 // busyWait says how long a command may wait for a busy execution.
 func (e *Engine) busyWait(ctx context.Context, id string) time.Duration {
 	s, err := e.load(ctx, id)
-	if err != nil || !slices.ContainsFunc(s.flow.All(), func(def *workflow.Step) bool { return def.ReadOnly }) {
+	if err != nil || !slices.ContainsFunc(s.flow.All(), hasOwnLock) {
 		return openWait
 	}
 	if slices.ContainsFunc(s.steps, func(st store.Step) bool {
 		def := s.flow.Step(st.ID)
-		return st.Status == running && def != nil && !def.ReadOnly
+		return st.Status == running && def != nil && !hasOwnLock(def)
 	}) {
 		return openWait
 	}
@@ -341,6 +351,7 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 		l.Release()
 		return nil, err
 	}
+	s.settleJoins(ctx)
 	return s, nil
 }
 
@@ -384,6 +395,7 @@ func (s *session) lockState(ctx context.Context) error {
 		s.close()
 		return err
 	}
+	s.settleJoins(ctx)
 	return nil
 }
 
@@ -400,7 +412,7 @@ func (s *session) settleInterrupted(ctx context.Context) error {
 			continue
 		}
 		var held *lock.Lock
-		if def := s.flow.Step(st.ID); def != nil && def.ReadOnly {
+		if def := s.flow.Step(st.ID); def != nil && hasOwnLock(def) {
 			if err := os.MkdirAll(filepath.Dir(s.stepLockPath(st.ID)), 0o700); err != nil {
 				return err
 			}
@@ -477,15 +489,18 @@ func (s *session) runningOf(readOnly bool) []string {
 			continue
 		}
 		def := s.flow.Step(st.ID)
-		if (def != nil && def.ReadOnly) == readOnly {
+		if (def != nil && hasOwnFolder(def)) == readOnly {
 			list = append(list, st.ID)
 		}
 	}
 	return list
 }
 
-// runningReadOnly lists the read-only steps that are running.
-func (s *session) runningReadOnly() []string { return s.runningOf(true) }
+func (s *session) runningInSlots() []string {
+	return slices.DeleteFunc(s.runningOf(true), func(id string) bool {
+		return !usesParallelSlot(s.flow.Step(id))
+	})
+}
 
 // runningWriting lists the steps that change the project and are running.
 func (s *session) runningWriting() []string { return s.runningOf(false) }
@@ -525,7 +540,7 @@ func done(status string) bool { return status == completed || status == skipped 
 // dependencies and, unless it is awaiting close, the steps ordered before it.
 func (s *session) blockers(def *workflow.Step) []string {
 	deps := def.DependsOn
-	if st, _, err := s.step(def.ID); err != nil || st.Status != awaitingClose {
+	if st, _, err := s.step(def.ID); err != nil || st.Status != awaitingClose || def.Parallel {
 		deps = slices.Concat(deps, def.After)
 	}
 	var list []string
@@ -544,7 +559,7 @@ func (s *session) openWriting() *store.Step {
 			return false
 		}
 		def := s.flow.Step(st.ID)
-		return def != nil && !def.ReadOnly
+		return def != nil && !hasOwnFolder(def)
 	})
 	if i < 0 {
 		return nil
@@ -583,14 +598,17 @@ func (s *session) status() string {
 
 // StepView is the public state of a step.
 type StepView struct {
-	ID        string   `json:"id"`
-	Type      string   `json:"type"`
-	Status    string   `json:"status"`
-	Reason    string   `json:"reason,omitempty"`
-	DependsOn []string `json:"depends_on,omitempty"`
-	Attempts  int      `json:"attempts"`
-	Commit    string   `json:"commit,omitempty"`
-	ReadOnly  bool     `json:"read_only,omitempty"`
+	ID          string   `json:"id"`
+	Type        string   `json:"type"`
+	Status      string   `json:"status"`
+	Reason      string   `json:"reason,omitempty"`
+	DependsOn   []string `json:"depends_on,omitempty"`
+	Attempts    int      `json:"attempts"`
+	Commit      string   `json:"commit,omitempty"`
+	ReadOnly    bool     `json:"read_only,omitempty"`
+	Worktree    string   `json:"worktree,omitempty"`
+	Uncommitted []string `json:"uncommitted_changes,omitempty"`
+	Conflicts   []string `json:"conflicts,omitempty"`
 	// Item is the one that a repeated step works on. Items are the ones of a group.
 	Item  string     `json:"item,omitempty"`
 	Items []ItemView `json:"items,omitempty"`
@@ -619,17 +637,18 @@ type StatusView struct {
 	Next                  []string        `json:"next"`
 	NextNote              string          `json:"-"`
 	Warnings              []string        `json:"warnings,omitempty"`
+	NotInBranch           []string        `json:"not_in_branch,omitempty"`
 }
 
 // strays lists new files that are also new in the user's checkout. Some tools
 // write in every folder where an agent starts. If git fails, closing the step
 // reports it.
-func (s *session) strays(ctx context.Context) []string {
+func (s *session) strays(ctx context.Context, repo gitrepo.Repo) []string {
 	mine, err := s.repo.Untracked(ctx, nil)
 	if err != nil || len(mine) == 0 {
 		return nil
 	}
-	theirs, _ := s.wt.Untracked(ctx, s.uncommitted())
+	theirs, _ := repo.Untracked(ctx, s.uncommitted())
 	return slices.DeleteFunc(theirs, func(p string) bool { return !slices.Contains(mine, p) })
 }
 
@@ -646,20 +665,21 @@ type readyEntry struct {
 func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 	running := len(s.runningSteps()) > 0
 	writingRunning := len(s.runningWriting()) > 0
+	exclusiveRunning := len(s.runningExclusive()) > 0
 	writingWaiting := slices.ContainsFunc(s.steps, func(st store.Step) bool {
 		if st.Status != awaitingClose {
 			return false
 		}
 		def := s.flow.Step(st.ID)
-		return def != nil && !def.ReadOnly
+		return def != nil && !hasOwnFolder(def)
 	})
 	for _, st := range s.steps {
 		def := s.flow.Step(st.ID)
-		if s.exec.Cancelled || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
+		if s.exec.Cancelled || s.joinErrors[st.ID] != nil || (st.Status != pending && st.Status != failed) || len(s.blockers(def)) > 0 {
 			continue
 		}
-		if def.ReadOnly {
-			if writingRunning {
+		if hasOwnLock(def) {
+			if hasOwnFolder(def) && exclusiveRunning || !hasOwnFolder(def) && (writingRunning || writingWaiting) || s.itemWriter(def) != nil {
 				continue
 			}
 		} else if running || writingWaiting {
@@ -679,11 +699,23 @@ func (s *session) readyEntries() (ready []readyEntry, noList []string) {
 func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Since: s.flow.Since, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
+	v.Warnings = append(v.Warnings, s.partWarnings...)
+	v.NotInBranch = s.partExcluded
 	for _, st := range s.steps {
+		if err := s.joinErrors[st.ID]; err != nil {
+			v.Warnings = append(v.Warnings, err.Error())
+		}
 		def := s.flow.Step(st.ID)
 		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}
 		if def.Item != nil {
 			step.Item = def.Item.ID
+		}
+		if isPart(def) {
+			if repo, err := s.stepRepo(st.ID); err == nil && exists(repo.Dir) {
+				step.Worktree = repo.Dir
+				step.Uncommitted, _ = repo.Changes(ctx, s.uncommitted())
+				step.Conflicts = s.partConflicts(st.ID)
+			}
 		}
 		step.Items = s.items(def)
 		if st.Status != pending && st.Status != running && st.Attempt > 0 && (def.Item == nil || !done(st.Status)) {
@@ -707,8 +739,8 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if st.Status != awaitingClose {
 					continue
 				}
-				if def := s.flow.Step(st.ID); def != nil && !def.ReadOnly {
-					if strays := s.strays(ctx); len(strays) > 0 {
+				if def := s.flow.Step(st.ID); def != nil && !hasOwnFolder(def) {
+					if strays := s.strays(ctx, s.wt); len(strays) > 0 {
 						v.Warnings = append(v.Warnings, fmt.Sprintf("%s left new files that are also uncommitted in the user's checkout, so another tool may have created them: %s. If they are not part of the task, add their path to worktree.ignore in .haro/config.yaml before closing", st.ID, brief(strays)))
 					}
 				}
@@ -733,36 +765,54 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	default:
 		var closing, readOnlyStarts []string
 		for _, st := range s.steps {
-			if st.Status == awaitingClose {
+			if st.Status == awaitingClose && s.joinErrors[st.ID] == nil {
+				if def := s.flow.Step(st.ID); isPart(def) {
+					if st.Reason == joinConflict {
+						v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s", id, st.ID))
+						if joined, err := s.itemHasJoinedCommit(ctx, def); err == nil && !joined {
+							v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, st.ID))
+						}
+						continue
+					}
+					if s.partCloseBlocker(def) != nil {
+						continue
+					}
+				}
 				closing = append(closing, st.ID)
 				v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, st.ID))
 			}
 		}
-		free := s.cfg.MaxParallel - len(s.runningReadOnly())
+		free := s.cfg.MaxParallel - len(s.runningInSlots())
 		if free < 0 {
 			free = 0
 		}
 		for _, r := range ready {
+			detach := ""
+			if hasOwnLock(r.def) && r.def.Parallel {
+				detach = " --detach"
+			}
 			switch {
 			case shown(r.st) == awaitingApproval:
 				v.Next = append(v.Next, fmt.Sprintf("haro step allow %s %s", id, r.st.ID))
 				if s.flow.Compare == nil {
-					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
+					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 				} else {
 					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
 				}
 			case r.st.Reason == reportedFailure && s.flow.Compare == nil:
 				v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s <step to fix> --cascade --feedback <text>", id),
-					fmt.Sprintf("haro step run %s %s --feedback <text>", id, r.st.ID))
-			case r.def.ReadOnly:
-				if free == 0 {
+					fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
+			case hasOwnLock(r.def):
+				if free == 0 && usesParallelSlot(r.def) {
 					continue
 				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
 				if r.st.Reason != reportedFailure { // that one needs a decision first
 					readOnlyStarts = append(readOnlyStarts, r.st.ID)
 				}
-				free--
+				if usesParallelSlot(r.def) {
+					free--
+				}
 				if s.flow.Compare != nil && r.st.Status == failed {
 					v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, r.st.ID))
 				}
@@ -772,6 +822,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		}
 		if len(readOnlyStarts) > 1 {
 			v.NextNote = fmt.Sprintf("start these read-only steps together, each with --detach, and then wait for them: haro step wait %s %s", id, strings.Join(readOnlyStarts, " "))
+			if slices.ContainsFunc(readOnlyStarts, func(id string) bool { return !discardsChanges(s.flow.Step(id)) }) {
+				v.NextNote = strings.Replace(v.NextNote, "read-only steps", "steps", 1)
+			}
 		}
 		for _, name := range closing {
 			if s.flow.Compare == nil {
@@ -804,7 +857,7 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 		if st.Status == running {
 			return true
 		}
-		return st.Status == awaitingClose && s.closesItself(&st)
+		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID)
 	})
 	if needsSettle {
 		// If the lock is free a process died: settle it before reporting. The
@@ -885,7 +938,14 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		return nil, fail("invalid_state", "cannot skip %s while a judge step is running, awaiting close or completed; skip the judge steps first", step)
 	}
 	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
-	if def.ReadOnly {
+	if isPart(def) {
+		if err := s.joinErrors[step]; err != nil {
+			return nil, err
+		}
+		if st.Status == running || done(st.Status) {
+			return nil, fail("invalid_state", "cannot skip %s while it is %s", step, st.Status)
+		}
+	} else if discardsChanges(def) {
 		if s.flow.Compare != nil {
 			if st.Status == running || st.Status == skipped {
 				return nil, fail("invalid_state", "%s is %s; only a pending or finished step can be skipped", step, st.Status)
@@ -897,6 +957,28 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 		return nil, fail("invalid_state", "only a step that never ran, or whose agent reported a failure or needs access, can be skipped; %s is %s with %d attempts", step, st.Status, st.Attempt)
 	}
 	var checkSteps []*store.Step
+	if isPart(def) {
+		joined, err := s.itemHasJoinedCommit(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+		if joined {
+			return nil, fail("invalid_state", "item %s already has a commit on the branch; run %s so its work is checked", def.Item.ID, step)
+		}
+		for i := range s.steps {
+			other := &s.steps[i]
+			otherDef := s.flow.Step(other.ID)
+			if other.ID == step || otherDef.Group != def.Group || otherDef.Item.ID != def.Item.ID {
+				continue
+			}
+			if other.Status == running || other.Status == awaitingClose {
+				return nil, fail("step_open", "%s must be closed or reopened first", other.ID)
+			}
+			if !done(other.Status) {
+				checkSteps = append(checkSteps, other)
+			}
+		}
+	}
 	if s.flow.Compare != nil {
 		for i := range s.steps {
 			chk := &s.steps[i]
@@ -909,7 +991,7 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			}
 		}
 	}
-	if def.ReadOnly {
+	if discardsChanges(def) {
 		repo, err := s.stepRepo(step)
 		if err != nil {
 			return nil, err
@@ -925,7 +1007,7 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			s.rememberCopy(step, discarded, keep)
 			s.stepWT = gitrepo.Repo{}
 		}
-	} else if reported && exists(s.wt.Dir) {
+	} else if !isPart(def) && reported && exists(s.wt.Dir) {
 		changes, err := s.wt.Changes(ctx, s.uncommitted())
 		if err != nil {
 			return nil, err
@@ -969,6 +1051,9 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			}
 			prevStatus, prevReason := chk.Status, chk.Reason
 			chk.Status, chk.Reason = skipped, "the candidate "+step+" was skipped"
+			if isPart(def) {
+				chk.Reason = "the part " + def.Item.ID + " was left out"
+			}
 			tx.SaveStep(id, chk)
 			detail := map[string]any{"reason": chk.Reason, "candidate": step}
 			if s.flow.Compare != nil {
@@ -1005,7 +1090,15 @@ type ReopenView struct {
 // Commits already made stay in the branch.
 func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade bool) (*ReopenView, error) {
 	if strings.TrimSpace(feedback) == "" {
-		return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
+		// A join conflict already explains why the part must be written again.
+		s, err := e.load(ctx, id)
+		if err != nil {
+			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
+		}
+		st, def, err := s.step(step)
+		if err != nil || !isPart(def) || st.Reason != joinConflict && !s.hasJoin(step) {
+			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
+		}
 	}
 	s, err := e.open(ctx, id)
 	if err != nil {
@@ -1015,12 +1108,15 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if s.flow.Compare != nil {
 		return nil, fail("invalid_state", "a comparison cannot be reopened; repeat a failed step or skip it")
 	}
-	st, _, err := s.work(step)
+	st, def, err := s.work(step)
 	if err != nil {
 		return nil, err
 	}
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
+	}
+	if strings.TrimSpace(feedback) == "" && st.Reason != joinConflict {
+		return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 	}
 	var blocked []string
 	for _, r := range s.steps {
@@ -1050,6 +1146,22 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if len(reset) > 0 && !cascade {
 		return nil, fail("cascade_required", "reopening %s also resets %s; repeat with --cascade to accept",
 			step, strings.Join(view.Reset, ", ")).with("affected", view.Reset)
+	}
+	if isPart(def) && (st.Status == completed || st.Reason == joinConflict) {
+		if err := s.leavePart(ctx, st, true); err != nil {
+			return nil, fail("patch_failed", "%v", err)
+		}
+		_ = os.Remove(s.partConflictPath(step))
+		_ = os.Remove(s.copyMarker(step))
+		_ = os.Remove(s.partCopiedPath(step))
+		_ = os.Remove(s.partRetiredPath(step))
+	}
+	for _, d := range reset {
+		if isPart(s.flow.Step(d.ID)) {
+			if err := s.retirePart(d); err != nil {
+				return nil, err
+			}
+		}
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {
 		st.Status, st.Reason, st.Feedback = pending, "", feedback
@@ -1100,7 +1212,7 @@ func (e *Engine) askCancelSteps(flow *workflow.Workflow, id string, steps []stri
 	asked := false
 	for _, step := range steps {
 		def := flow.Step(step)
-		readOnly := def != nil && def.ReadOnly
+		readOnly := def != nil && hasOwnLock(def)
 		if !readOnly && asked {
 			continue
 		}
@@ -1256,7 +1368,7 @@ func (e *Engine) cancelStep(ctx context.Context, id, step string) (*CancelView, 
 			return nil, notRunning
 		}
 	}
-	if s, err = e.stopStep(ctx, id, step, def.ReadOnly); err != nil {
+	if s, err = e.stopStep(ctx, id, step, hasOwnLock(def)); err != nil {
 		return nil, err
 	}
 	defer s.close()

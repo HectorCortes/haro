@@ -131,12 +131,23 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	if compareAgent {
 		place = "this copy"
 		operating = fmt.Sprintf(compareOperatingText, dir)
-	} else if def.ReadOnly {
+	} else if discardsChanges(def) {
 		place = "this copy"
 		operating = fmt.Sprintf(copyOperatingText, dir, s.wt.Dir)
+	} else if isPart(def) {
+		operating = strings.Replace(operating, fmt.Sprintf("on branch %q", s.exec.Branch), fmt.Sprintf("on no branch; Haro joins your changes to %q when its turn comes", s.exec.Branch), 1)
+		operating = strings.Replace(operating, " Haro commits your changes when the step is closed.", "", 1)
+		operating += "\n- Other items may be being written now in other folders: you do not see their work."
+	}
+	if def.Parallel && def.Item != nil {
+		for _, earlier := range def.Item.After {
+			if s.itemLeftOut(def.Group, earlier) {
+				operating += fmt.Sprintf("\n- The part %s was left out.", earlier)
+			}
+		}
 	}
 	result := fmt.Sprintf(resultText, s.resultPath())
-	if def.ReadOnly {
+	if discardsChanges(def) {
 		result = strings.ReplaceAll(result, "outside your worktree", "outside this copy")
 	}
 	operating += result
@@ -163,7 +174,12 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		}
 		for _, a := range def.Produces {
 			if s.repeats(a) {
-				operating += fmt.Sprintf(itemsText, a)
+				text := fmt.Sprintf(itemsText, a)
+				if s.parallelList(a) {
+					text = strings.Replace(text, "with exactly these fields, all of them required", "with these required fields and optional after", 1)
+					text += "\n  - after: the ids of earlier items whose finished work this one needs. For example, use \"after\": [\"t1\"] on t2 when it needs t1."
+				}
+				operating += text
 				var ids []string
 				for _, it := range s.lastList(a) {
 					ids = append(ids, it.ID)
@@ -273,11 +289,21 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	if len(attempts) > 0 {
 		last := attempts[len(attempts)-1]
 		changes := "Its changes are still in the worktree: review them and continue from there."
-		if def.ReadOnly {
+		if discardsChanges(def) {
 			if s.freshCopy {
 				changes = "Its changes from the earlier attempt were discarded; its previous report follows."
 			} else {
 				changes = "Its changes are still in this copy: review them and continue from there."
+			}
+		} else if isPart(def) && s.freshCopy {
+			joined, err := s.partJoined(ctx, def.ID, last.Number, false)
+			if err != nil {
+				return "", err
+			}
+			if joined {
+				changes = "Its work was already joined and is in this folder."
+			} else {
+				changes = "Earlier unjoined work is absent from this new folder."
 			}
 		}
 		prior := fmt.Sprintf("This step was attempted before. %s\n\nResult of attempt %d: %s", changes, last.Number, last.Status)

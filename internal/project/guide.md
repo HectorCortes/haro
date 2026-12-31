@@ -16,7 +16,7 @@ Choose a workflow by its `description`. The included `feature` is for small chan
 
 Follow the workflow's `instructions`. If the user names a branch, pass it with `--branch <name>`, and `--base <ref>` if they also say where it starts. Haro does not read the user's prompt.
 
-Read `at_the_same_time` in the workflow description before driving the execution. It shows possible read-only pairs, including full names of nested steps, and steps that run alone because they lack `read_only: true`.
+Read `at_the_same_time` in the workflow description before driving the execution. It shows possible pairs, including full names of nested steps, steps that run alone, and the steps that can overlap between items of parallel groups.
 
 A workflow with `needs` in the list cannot run on its own. If the user has a specification, pass it as the task.
 
@@ -72,7 +72,7 @@ A step marked `read_only: true` works in its own copy of the last commit of the 
 - `uncommitted_changes` and branch checks describe the execution's main folder and do not apply to the copy. The uncommitted changes of that folder are not in the copy either: every attempt of the step warns about them in `warning`, with the same exclusions as `uncommitted_changes`, and so does an attempt whose branch no longer contains a recorded commit (the copy then stays on that commit).
 - If an answer has such a `warning`, look at the files it names. If they matter to the step, commit them on the branch or close the step that made them, and then run the step again: `haro step reopen <execution> <step> --feedback "<text>"` if it is already completed, `haro step cancel <execution> <step>` first if it is running. If they do not matter, close the step as it is.
 - Several read-only steps can run at the same time. When `haro steps next` gives a `note`, start each named step with `--detach` before running the given wait command. The starts already respect `max_parallel` for the execution (2 by default). Over the limit, `step run` answers `too_many_running` with the running steps and starts nothing. `haro step wait <execution> <step> <step>...` returns when the first one stops. Close, skip or reopen each as it ends while others keep running in their own copies.
-- A step that changes the project runs alone: starting one while a read-only step runs answers `steps_running`, and so does reopening a step that a running step depends on. Wait for the running steps or cancel them first. `haro step cancel <execution> <step>` stops one; `haro cancel <execution>` stops all running steps before cancelling the execution.
+- Writing steps outside parallel groups run alone. Reopening a step that a running step depends on answers `steps_running`. Wait for the running steps or cancel them first. `haro step cancel <execution> <step>` stops one. `haro cancel <execution>` stops all running steps before cancelling the execution.
 - If a read-only step is cancelled or fails, its copy is kept so you can repeat it; `step run` reuses it or makes a new one on the last commit of the branch. A refused or cancelled step can be skipped with a reason.
 
 ## Comparing models
@@ -128,4 +128,14 @@ For long texts use `--task-file`, `--feedback-file` or `-` to read standard inpu
 
 Consult `haro quota` before choosing an agent or starting a long step, and tell the user how much of each relevant window is used, when it resets and how old the figure is. If an answer has `usage.quota`, use those figures as well. For an unknown or expired window, tell the user the reason. The figures are informational and never decide which agent runs or whether a step proceeds.
 
-The result is in the execution's branch. Haro never merges or pushes: that is the user's decision.
+The result is in the execution's branch. Haro fast-forwards that branch when it joins a parallel part. The user decides when to merge the execution's branch into their own branch or push it.
+
+In a `parallel: true` group, start the writing parts that `steps next` offers, each with `--detach`. Their folders are separate, and `max_parallel` counts them alongside read-only steps. A part may wait on earlier items listed in its `after`. Close in list order and run each item's commands in turn so they see the joined code. `not_its_turn` lists the steps to finish first.
+
+Remove `parallel: true` before starting an execution with Git submodules or when the work adds or updates one.
+
+If closing returns `join_conflict`, tell the user which files it names. Never solve a conflict yourself. Ask whether to reopen the part and have it written again on the joined code, or skip it with a reason if the item has no commit on the branch. Once an item has a commit on the branch, run the reopened part again and run its checks. Manual resolution and the `consolidate` key are deferred.
+
+When a part closes, is skipped, or is written again, check `not_in_branch` and the locations in its warnings. Small ignored files go into the attempt evidence, together with outputs and patches from skipped or replaced attempts. Links and large ignored paths are listed. Haro reports where it keeps folders with evidence it could not save, edited `worktree.copy` files, or nested repositories with local work.
+
+If a join would overwrite untracked files in the part, Haro stops and names those files. Haro retries a commit once when a hook edits the joined code and the first commit fails or leaves uncommitted changes. After an unsuccessful or interrupted join, it restores the part's work and gives the path to the saved hook changes. Use the hook output to tell the user what failed. If `status` shows `join_recovery_failed` or a join recovery warning, resolve the stated problem and retry the affected part. Other steps and execution cancellation remain available.

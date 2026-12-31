@@ -62,7 +62,8 @@ harnesses:
 #   allow: all
 #   forbid: ["git push *", "gh pr merge *", "gh release *", "gh repo *", "npm publish *"]
 
-# How many read-only steps of one execution can run at the same time. An agent
+# How many read-only steps and writing agents of parallel groups can run at
+# the same time in one execution. Commands of parallel groups are exempt. An agent
 # CLI takes from 0.6 to 1.2 GB, so four at once need up to 4.8 GB. With 1 they
 # run one at a time.
 # max_parallel: 2

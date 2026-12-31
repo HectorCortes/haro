@@ -19,19 +19,20 @@ import (
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
-const schemaVersion = 10
+const schemaVersion = 11
 
 // upgrades holds, at position n, the change from version n to n+1.
 var upgrades = [schemaVersion]string{
-	1: `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
-	2: `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
-	3: `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
-	4: `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
-	5: `ALTER TABLE steps ADD COLUMN item TEXT NOT NULL DEFAULT '';`,
-	6: approvedCommands,
-	7: "", // no table changes; read_only is part of the workflow definition
-	8: "", // no table changes; comparisons are executions with their own definition
-	9: "", // no table changes; the --since baseline is stored in the workflow definition
+	1:  `ALTER TABLE attempts ADD COLUMN result TEXT NOT NULL DEFAULT '';`,
+	2:  `ALTER TABLE attempts ADD COLUMN models_used TEXT NOT NULL DEFAULT '[]';`,
+	3:  `ALTER TABLE attempts ADD COLUMN access TEXT NOT NULL DEFAULT '[]';` + approvals,
+	4:  `ALTER TABLE attempts ADD COLUMN usage TEXT NOT NULL DEFAULT '';`,
+	5:  `ALTER TABLE steps ADD COLUMN item TEXT NOT NULL DEFAULT '';`,
+	6:  approvedCommands,
+	7:  "", // no table changes; read_only is part of the workflow definition
+	8:  "", // no table changes; comparisons are executions with their own definition
+	9:  "", // no table changes; the --since baseline is stored in the workflow definition
+	10: "", // no table changes; older builds cannot safely run a parallel group
 }
 
 const approvals = `

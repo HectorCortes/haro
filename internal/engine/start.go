@@ -67,6 +67,11 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
+	if group := parallelGroup(flow); group != "" {
+		if err := checkPartGitlinks(ctx, e.repo, exec.BaseCommit, group); err != nil {
+			return nil, err
+		}
+	}
 	if o.Since != "" {
 		flow.Since, err = e.resolveSince(ctx, o.Since, exec, isNew)
 		if err != nil {
@@ -211,7 +216,7 @@ func (s *session) ensureWorktree(ctx context.Context, step string, attempt int) 
 		missing := s.repo.BranchCommit(ctx, s.exec.Branch) == ""
 		ran := slices.ContainsFunc(s.steps, func(st store.Step) bool {
 			def := s.flow.Step(st.ID)
-			return st.Attempt > 0 && (def == nil || !def.ReadOnly)
+			return st.Attempt > 0 && (def == nil || !discardsChanges(def))
 		})
 		if missing && ran {
 			return fail("branch_missing", "branch %s no longer exists; its last recorded commit is %s", s.exec.Branch, s.exec.HeadCommit)
@@ -251,7 +256,7 @@ func (s *session) ensureWorktree(ctx context.Context, step string, attempt int) 
 			return fail("setup_failed", "preparing the worktree failed at %q: %v", line, err).with("output", redact.Visible(out))
 		}
 	}
-	copied, err := s.copiedFiles()
+	copied, err := s.copiedFiles(s.wt.Dir)
 	if err != nil {
 		return err
 	}
@@ -278,9 +283,8 @@ func (s *session) stopped(ctx context.Context, err error) error {
 }
 
 // copiedFiles returns the digest of every file under worktree.copy.
-func (s *session) copiedFiles() (map[string]string, error) {
+func (s *session) copiedFiles(dir string) (map[string]string, error) {
 	files := map[string]string{}
-	dir := s.active().Dir
 	for _, name := range s.cfg.Worktree.Copy {
 		err := filepath.WalkDir(filepath.Join(dir, filepath.FromSlash(name)), func(p string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
