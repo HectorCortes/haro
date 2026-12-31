@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -70,7 +71,13 @@ func (Adapter) Git(in agent.Invocation) []string {
 	return in.Git
 }
 
-func (Adapter) Env(agent.Invocation) []string { return nil }
+func (Adapter) Env(in agent.Invocation) []string {
+	// Antigravity can write to its temporary folder without asking.
+	if _, set := in.Env["TMPDIR"]; set || in.Scratch == "" || runtime.GOOS == "windows" {
+		return nil
+	}
+	return []string{"TMPDIR=" + in.Scratch}
+}
 
 // Usable drops folders whose names contain wildcards, which cannot be written
 // safely in a rule target. Commands and plain paths remain.

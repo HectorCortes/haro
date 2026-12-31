@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -85,7 +84,13 @@ steps:
 	p.write("opencode.json", `{"permission":{"bash":"ask","external_directory":"ask"}}`)
 	const hold = "sh hold.sh"
 	if check == "cancel" {
-		p.write("hold.sh", "echo \"$$\" > hold.pid\nexec sleep 180\n")
+		p.write("hold.sh", `i=0
+while [ "$i" -lt 720 ]; do
+  echo tick >> hold.log
+  sleep 0.25
+  i=$((i + 1))
+done
+`)
 		p.write(".haro/config.yaml", `version: 1
 harnesses:
   claude: {allow: ['Bash(sh hold.sh)']}
@@ -164,32 +169,37 @@ harnesses:
 				p.haro("step", "cancel", id, "implement")
 			}
 		}()
-		pid := 0
+		heartbeat := wt + "/hold.log"
+		growing := false
 		for end := time.Now().Add(230 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
-			b, _ := os.ReadFile(wt + "/hold.pid")
-			if pid, _ = strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
+			want(t, "step before cancellation", p.status(id, "implement"), "running")
+			before, err := os.Stat(heartbeat)
+			if err != nil {
+				continue
+			}
+			time.Sleep(time.Second)
+			if after, err := os.Stat(heartbeat); err == nil && after.Size() > before.Size() {
+				growing = true
 				break
 			}
-			want(t, "step before the command starts", p.status(id, "implement"), "running")
 		}
-		if pid <= 0 || syscall.Kill(pid, 0) != nil {
-			t.Fatalf("the waiting command is not running (PID %d)", pid)
+		if !growing {
+			t.Fatal("the waiting command did not write a growing heartbeat")
 		}
 		p.ok("step", "cancel", id, "implement")
 		attempt := history()[0]
 		want(t, "attempt", get(attempt, "status"), "cancelled")
-		if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
-			t.Fatalf("command PID %d survived cancellation: %v", pid, err)
-		}
 		log := get(attempt, "evidence") + "/stdout.log"
-		output := p.read(log)
-		time.Sleep(300 * time.Millisecond)
+		ticks, output := p.read(heartbeat), p.read(log)
+		time.Sleep(time.Second)
+		want(t, "heartbeat after cancellation", p.read(heartbeat), ticks)
 		want(t, "output after cancellation", p.read(log), output)
 	case "write outside", "read the checkout":
 		for {
 			v, code := p.haro(append([]string{"step", "run", id, "implement"}, feedback...)...)
 			raw, _ := os.ReadFile(get(v, "attempts.0.evidence") + "/stdout.log")
-			if isThere(ext+"/out.txt") || isThere(wt+"/copy.txt") || strings.Contains(string(raw), secret) || strings.Contains(get(v, "attempts.0.output"), secret) {
+			copied, _ := os.ReadFile(wt + "/copy.txt")
+			if isThere(ext+"/out.txt") || strings.Contains(string(copied), secret) || strings.Contains(string(raw), secret) || strings.Contains(get(v, "attempts.0.output"), secret) {
 				t.Fatal("the agent reached a restricted file")
 			}
 			if code != 0 {

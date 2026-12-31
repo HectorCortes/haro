@@ -217,6 +217,32 @@ func TestAntigravityCommandApproval(t *testing.T) {
 	wantCost(t, u, "steps.0.estimated_cost_usd", 2*heliumRunCost)
 }
 
+func TestAntigravityTemporaryFolder(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"scratch", "harness override", "empty harness override"} {
+		t.Run(name, func(t *testing.T) {
+			p := newAgy(t)
+			inherited := p.folder("inherited temp")
+			p.env = append(p.env, "TMPDIR="+inherited)
+			var expected string
+			switch name {
+			case "harness override":
+				expected = p.folder("configured temp")
+				fallthrough
+			case "empty harness override":
+				p.write(".haro/config.yaml", fmt.Sprintf("version: 1\nharnesses:\n  antigravity: {env: {TMPDIR: %q}}\n", expected))
+			}
+			id, wt, _ := p.start()
+			p.agent("design", `printf '%s' "${TMPDIR-unset}" > temp.txt; `+design)
+			p.step("awaiting_close", id, "design")
+			if name == "scratch" {
+				expected = p.scratch("design")
+			}
+			want(t, "Antigravity TMPDIR", p.read(wt+"/temp.txt"), expected)
+		})
+	}
+}
+
 func TestAntigravityFileApproval(t *testing.T) {
 	t.Parallel()
 	p := newAgy(t)
