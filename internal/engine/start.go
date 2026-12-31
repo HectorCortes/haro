@@ -67,6 +67,11 @@ func (e *Engine) Start(ctx context.Context, o StartOptions) (*StartView, error) 
 	if err != nil {
 		return nil, err
 	}
+	if group := parallelGroup(flow); group != "" {
+		if err := checkPartGitlinks(ctx, e.repo, exec.BaseCommit, group); err != nil {
+			return nil, err
+		}
+	}
 	if o.Since != "" {
 		flow.Since, err = e.resolveSince(ctx, o.Since, exec, isNew)
 		if err != nil {

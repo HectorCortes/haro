@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -112,6 +113,14 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 	if s.flow.Compare != nil && !continuing {
 		forceNew = true // a repeated comparison step starts again in a clean copy
 	}
+	var retired *retiredPart
+	if isPart(def) {
+		retired, err = s.retiredPart(def.ID)
+		if err != nil {
+			return fail("setup_failed", "reading the folder record of %s: %v", def.ID, err)
+		}
+		forceNew = forceNew || retired != nil
+	}
 	if exists(repo.Dir) {
 		if !marked {
 			if err := s.removeCopy(ctx, repo.Dir); err != nil {
@@ -128,6 +137,12 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 				if !exists(s.partConflictPath(def.ID)) {
 					prior.Status = completed
 				}
+				if retired != nil {
+					prior.Attempt, prior.Status = retired.Attempt, pending
+					if retired.Joined {
+						prior.Status = completed
+					}
+				}
 				if err := s.leavePart(ctx, &prior, true); err != nil {
 					return fail("setup_failed", "%v", err)
 				}
@@ -143,6 +158,11 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		} else {
 			s.reusedCopy = true
 			return nil
+		}
+	}
+	if isPart(def) {
+		if err := os.Remove(s.partRetiredPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail("setup_failed", "clearing the old folder record of %s: %v", def.ID, err)
 		}
 	}
 	_ = os.Remove(s.copyMarker(def.ID))
@@ -359,6 +379,7 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
 				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
+				_ = os.Remove(s.partRetiredPath(st.ID))
 			}
 			continue
 		}
@@ -382,6 +403,7 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 				_ = os.Remove(s.partCopiedPath(st.ID))
 				_ = os.Remove(s.partConflictPath(st.ID))
 				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
+				_ = os.Remove(s.partRetiredPath(st.ID))
 			}
 			continue
 		}

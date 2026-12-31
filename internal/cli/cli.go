@@ -269,8 +269,8 @@ func (a *App) commands(all []string) []command {
 			list, err := e.Workflows()
 			return map[string]any{"workflows": list}, err
 		}},
-		{name: "workflows describe", args: []string{"<workflow>"}, reads: true, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
-			return e.DescribeWorkflow(p[0])
+		{name: "workflows describe", args: []string{"<workflow>"}, reads: true, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
+			return e.DescribeWorkflow(ctx, p[0])
 		}},
 		{name: "workflows add", args: []string{"<workflow>"}, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
 			return addWorkflow(e.Root(), p[0])

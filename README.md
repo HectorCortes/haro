@@ -213,6 +213,8 @@ When `haro steps next` offers at least two read-only starts, its `note` says to 
 
 A repeated group can set `parallel: true` alongside `for_each`. Writing agents then work in separate detached worktrees and can start before their item's turn. An item can declare `"after": ["t1"]` to wait for the listed earlier items. Only one writing step for an item runs at a time. Closures join the work in list order, and commands wait for their turn so they check the code already joined. `status` and `report` show a part's worktree, uncommitted files, and any join conflicts.
 
+Git submodules require serial groups, so remove `parallel: true` if the starting commit contains a submodule or the work adds or updates one.
+
 When closing reports `join_conflict`, the branch and the part's work are preserved. Ask the user whether to reopen the part and have it written again on the joined code, or to skip it and leave it out. Skip is available until the item has a commit on the branch. Skipping saves the unjoined work and skips the item's unfinished steps. Reopening a conflicting part saves the previous work and starts a new worktree. Manual conflict resolution and the `consolidate` setting are deferred. The orchestrator never resolves a conflict itself. State version 11 is required, so Haro v0.7.0 refuses to open it.
 
 Closing, skipping, or replacing a part lists its ignored files and links in `not_in_branch` and gives the location of small files saved in the attempt evidence. Haro saves produced files from skipped or replaced attempts. It keeps the part's worktree and reports its location if evidence cannot be saved, a file from `worktree.copy` was edited, or a nested repository has local work.

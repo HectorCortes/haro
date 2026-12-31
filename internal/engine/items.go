@@ -211,6 +211,24 @@ func (s *session) relist(lists map[string][]workflow.Item) ([]store.Step, ItemCh
 	return steps, changes
 }
 
+func (s *session) retireRelistedParts(steps []store.Step) error {
+	for _, next := range steps {
+		if next.Item == nil || next.Status != pending && next.Reason != removedFromList {
+			continue
+		}
+		old, def, err := s.step(next.ID)
+		if err != nil || !isPart(def) {
+			continue
+		}
+		if !next.Item.SameWork(*old.Item) || (next.Reason == removedFromList) != (old.Reason == removedFromList) {
+			if err := s.retirePart(old); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, changes *ItemChanges) []store.Step {
 	note := func(list *[]string, item string) {
 		if !slices.Contains(*list, item) {

@@ -20,6 +20,27 @@ func isPart(def *workflow.Step) bool {
 	return def.Parallel && def.Type == workflow.Agent && !discardsChanges(def)
 }
 
+func parallelGroup(flow *workflow.Workflow) string {
+	for _, def := range flow.Steps {
+		if def.Type == workflow.Group && def.Parallel {
+			return def.ID
+		}
+	}
+	return ""
+}
+
+func parallelSubmodules(group string) *Error {
+	return fail("invalid_state", "this project has git submodules, and items cannot be written at the same time with them yet: remove \"parallel: true\" from %s", group)
+}
+
+func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree, group string) error {
+	found, err := repo.HasGitlinks(ctx, tree)
+	if err == nil && found {
+		return parallelSubmodules(group)
+	}
+	return err
+}
+
 func hasOwnFolder(def *workflow.Step) bool { return discardsChanges(def) || isPart(def) }
 func hasOwnLock(def *workflow.Step) bool {
 	return hasOwnFolder(def) || def.Parallel && def.Type == workflow.Command
@@ -27,7 +48,7 @@ func hasOwnLock(def *workflow.Step) bool {
 func discardsChanges(def *workflow.Step) bool { return def.ReadOnly }
 
 func usesParallelSlot(def *workflow.Step) bool {
-	return hasOwnFolder(def) && !(def.Parallel && def.Type == workflow.Command)
+	return hasOwnFolder(def) && (!def.Parallel || def.Type != workflow.Command)
 }
 
 func (s *session) itemLeftOut(group, item string) bool {
@@ -126,6 +147,42 @@ func (s *session) itemHasJoinedCommit(ctx context.Context, def *workflow.Step) (
 		}
 	}
 	return false, nil
+}
+
+type retiredPart struct {
+	Attempt int
+	Joined  bool
+}
+
+func (s *session) partRetiredPath(step string) string {
+	return s.runDir(s.exec.ID, "steps", step+".retired")
+}
+
+func (s *session) retirePart(st *store.Step) error {
+	marker := s.partRetiredPath(st.ID)
+	if _, marked := s.copyCommit(st.ID); !marked || exists(marker) {
+		return nil
+	}
+	data, err := json.Marshal(retiredPart{Attempt: st.Attempt, Joined: st.Status == completed})
+	if err != nil {
+		return err
+	}
+	return writeOnce(marker, string(data))
+}
+
+func (s *session) retiredPart(step string) (*retiredPart, error) {
+	data, err := os.ReadFile(s.partRetiredPath(step))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var retired retiredPart
+	if err := json.Unmarshal(data, &retired); err != nil {
+		return nil, err
+	}
+	return &retired, nil
 }
 
 func (s *session) leavePart(ctx context.Context, st *store.Step, replacing bool) error {
@@ -446,6 +503,10 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 		return "", fail("history_rewritten", "the execution branch no longer contains %s", s.exec.HeadCommit)
 	}
 	repo := s.active()
+	group := s.flow.Step(st.ID).Group
+	if err := checkPartGitlinks(ctx, repo, tip, group); err != nil {
+		return "", err
+	}
 	base, marked := s.copyCommit(st.ID)
 	if !marked || repo.CurrentBranch(ctx) != "" {
 		return "", fail("worktree_failed", "the folder of %s must be on its recorded detached commit", st.ID)
@@ -454,6 +515,9 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 	join.Original, err = repo.PartSnapshot(ctx, base, s.uncommitted())
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
+	}
+	if err := checkPartGitlinks(ctx, repo, join.Original, group); err != nil {
+		return "", err
 	}
 	saved, err := repo.PartForJoin(ctx, base, join.Original, s.uncommitted())
 	if err != nil {
@@ -504,11 +568,14 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string) 
 		if err := s.writeJoin(st.ID, join); err != nil {
 			return "", err
 		}
-		if err := s.commitPart(ctx, repo, join, message); err != nil {
+		if err := s.commitPart(ctx, repo, join, message, group); err != nil {
 			return "", err
 		}
 		head, err = repo.Commit(ctx, "HEAD")
 		if err != nil {
+			return "", err
+		}
+		if err := checkPartGitlinks(ctx, repo, head, group); err != nil {
 			return "", err
 		}
 		if err := s.capturePartEvidence(ctx, st, repo, &evidence, true); err != nil {
@@ -545,10 +612,13 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	return partConflict(st.ID, repo.Dir, files, err == nil && !joined)
 }
 
-func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJoin, message string) error {
+func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJoin, message, group string) error {
 	exclude := s.uncommitted()
 	for attempt := 0; ; attempt++ {
 		output, commitErr := repo.CommitJoined(ctx, message, join.Tip, exclude)
+		if err := checkPartGitlinks(ctx, repo, "", group); err != nil {
+			return err
+		}
 		left, err := repo.Changes(ctx, exclude)
 		if err != nil {
 			return err
@@ -559,6 +629,9 @@ func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJo
 		if attempt == 0 {
 			after, err := repo.PartSnapshot(ctx, join.Tip, exclude)
 			if err != nil {
+				return err
+			}
+			if err := checkPartGitlinks(ctx, repo, after, group); err != nil {
 				return err
 			}
 			changes, err := repo.PartPatch(ctx, join.BeforeHook, after, exclude)

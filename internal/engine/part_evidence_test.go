@@ -17,14 +17,14 @@ func TestParallelPartEvidenceSpecialPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	destination := t.TempDir()
 	t.Chdir(dir) // Use a short relative Unix socket address.
 	socket, err := net.Listen("unix", "socket")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer socket.Close()
+	defer func() { _ = socket.Close() }()
 	if saved, err := saveSmallPath(root, "socket", destination, "socket", nil, false); saved || err == nil {
 		t.Fatalf("socket evidence returned saved=%v, err=%v", saved, err)
 	}
@@ -48,7 +48,7 @@ func TestParallelPartEvidenceSpecialPaths(t *testing.T) {
 			t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, name), 0700) })
 			f, err := os.Open(name)
 			if err == nil {
-				f.Close()
+				_ = f.Close()
 				t.Skip("current user can read mode 000")
 			}
 			if !errors.Is(err, fs.ErrPermission) {

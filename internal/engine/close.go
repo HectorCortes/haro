@@ -88,6 +88,11 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		}
 	}
 	repo := s.active()
+	if isPart(def) {
+		if err := checkPartGitlinks(ctx, repo, "", def.Group); err != nil {
+			return err
+		}
+	}
 	if conflicts, err := repo.HasConflicts(ctx); err != nil {
 		return err
 	} else if conflicts {
@@ -145,6 +150,11 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 func (s *session) recordClose(ctx context.Context, st *store.Step, head, previousHead string, artifacts []store.Artifact, lists map[string][]workflow.Item, res *StepResult) error {
 	closed, execution := *st, *s.exec
 	closed.Status, closed.Reason, closed.Commit = completed, "", ""
+	if isPart(s.flow.Step(st.ID)) {
+		if err := s.retirePart(&closed); err != nil {
+			return err
+		}
+	}
 	if head != previousHead {
 		closed.Commit = head
 	}
@@ -155,6 +165,11 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 	res.Artifacts = artifacts
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
+	if len(lists) > 0 {
+		if err := s.retireRelistedParts(steps); err != nil {
+			return err
+		}
+	}
 	id := s.exec.ID
 	err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
@@ -201,6 +216,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	}
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
+	if len(lists) > 0 {
+		if err := s.retireRelistedParts(steps); err != nil {
+			return err
+		}
+	}
 	id := s.exec.ID
 	err = s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {

@@ -69,12 +69,15 @@ func (e partEvidence) warning(step, dir string) string {
 }
 
 func (s *session) capturePartEvidence(ctx context.Context, st *store.Step, repo gitrepo.Repo, evidence *partEvidence, joined bool) error {
-	err := s.savePartEvidence(ctx, st, repo, evidence, joined)
-	if err != nil {
+	marker := s.partEvidenceErrorPath(st.ID)
+	if err := s.savePartEvidence(ctx, st, repo, evidence, joined); err != nil {
 		// Cleanup also runs in later processes if this one is interrupted.
-		err = writeOnce(s.partEvidenceErrorPath(st.ID), err.Error())
+		return writeOnce(marker, err.Error())
 	}
-	return err
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (s *session) savePartEvidence(ctx context.Context, st *store.Step, repo gitrepo.Repo, evidence *partEvidence, joined bool) error {

@@ -47,3 +47,21 @@ func TestParallelGroupConcurrency(t *testing.T) {
 		t.Fatalf("concurrent items: %+v", items)
 	}
 }
+
+func TestIndependentParallelGroupsDescribeOverlappingWriters(t *testing.T) {
+	w := Workflow{Steps: []Step{
+		{ID: "one", Type: Group, Parallel: true, Steps: []Step{
+			{ID: "write_one", Type: Agent}, {ID: "check", Type: Command, DependsOn: []string{"write_one"}},
+		}},
+		{ID: "two", Type: Group, Parallel: true, Steps: []Step{
+			{ID: "write_two", Type: Agent},
+		}},
+	}}
+	together, alone, _ := w.Concurrency()
+	if len(alone) != 0 || len(together) != 3 ||
+		!slices.Equal(together[0].With, []string{"write_two"}) ||
+		!slices.Equal(together[1].With, []string{"write_two"}) ||
+		!slices.Equal(together[2].With, []string{"write_one", "check"}) {
+		t.Fatalf("concurrent steps: %+v, exclusive steps: %v", together, alone)
+	}
+}

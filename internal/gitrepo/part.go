@@ -10,6 +10,22 @@ import (
 	"strings"
 )
 
+// HasGitlinks reports whether a tree contains submodules, or whether the
+// index contains them if tree is empty. Gitlinks need no .gitmodules entry.
+func (r Repo) HasGitlinks(ctx context.Context, tree string) (bool, error) {
+	args := []string{"ls-tree", "-r", "-z", tree}
+	if tree == "" {
+		args = []string{"ls-files", "--stage", "-z"}
+	}
+	out, err := r.git(ctx, args...)
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if strings.HasPrefix(entry, "160000 ") {
+			return true, err
+		}
+	}
+	return false, err
+}
+
 // PartSnapshot reads the worktree through a temporary index. Exclusions
 // apply to untracked files only. The rollback snapshot includes every tracked
 // path, including staged additions and paths the workflow never commits.
@@ -74,7 +90,7 @@ func (r Repo) partIndex(ctx context.Context, base string, use func(partIndexComm
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	index := func(input string, args ...string) (string, error) {
 		out, _, err := r.gitCommand(ctx, filepath.Join(dir, "index"), input, args...)
 		return out, err

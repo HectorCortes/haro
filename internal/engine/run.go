@@ -284,13 +284,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 	}
 	s.copyWarning = warning
 	if isPart(def) {
-		forceNew = exists(s.partConflictPath(def.ID))
-		if !forceNew && st.Attempt > 0 {
-			forceNew, err = s.partJoined(ctx, st.ID, st.Attempt, false)
-			if err != nil {
-				return nil, err
-			}
-		}
+		forceNew = exists(s.partConflictPath(def.ID)) || exists(s.partRetiredPath(def.ID))
 	}
 	eventCommit := ""
 	if before == nil { // a kept copy can be on an older commit

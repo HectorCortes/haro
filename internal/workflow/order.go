@@ -2,7 +2,7 @@ package workflow
 
 import "slices"
 
-// ConcurrentStep names a read-only step and the steps that can run with it.
+// ConcurrentStep names a step and the steps that can run with it.
 type ConcurrentStep struct {
 	Step string   `json:"step"`
 	With []string `json:"with"`
@@ -20,6 +20,7 @@ type ConcurrentItems struct {
 func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, items []ConcurrentItems) {
 	var leaves []Step
 	parallel := map[string]bool{}
+	groups := map[string]string{}
 	dependencies := make(map[string][]string)
 	order := make(map[string][]string)
 	for _, s := range w.Steps {
@@ -31,6 +32,7 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, ite
 		var across []string
 		for _, member := range s.Steps {
 			parallel[member.ID] = s.Parallel
+			groups[member.ID] = s.ID
 			if s.Parallel && member.Type == Agent {
 				across = append(across, member.ID)
 			}
@@ -61,8 +63,9 @@ func (w *Workflow) Concurrency() (together []ConcurrentStep, alone []string, ite
 				break
 			}
 			otherShared := other.ReadOnly || parallel[other.ID]
-			bothWrite := !s.ReadOnly && !other.ReadOnly
-			if shared && otherShared && !bothWrite && !comesAfter[s.ID][other.ID] && !comesAfter[other.ID][s.ID] {
+			writersShareFolder := !s.ReadOnly && !other.ReadOnly &&
+				(groups[s.ID] == groups[other.ID] || s.Type == Command && other.Type == Command)
+			if shared && otherShared && !writersShareFolder && !comesAfter[s.ID][other.ID] && !comesAfter[other.ID][s.ID] {
 				with = append(with, other.ID)
 			}
 		}

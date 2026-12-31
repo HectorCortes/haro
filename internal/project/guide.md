@@ -132,6 +132,8 @@ The result is in the execution's branch. Haro fast-forwards that branch when it 
 
 In a `parallel: true` group, start the writing parts that `steps next` offers, each with `--detach`. Their folders are separate, and `max_parallel` counts them alongside read-only steps. A part may wait on earlier items listed in its `after`. Close in list order and run each item's commands in turn so they see the joined code. `not_its_turn` lists the steps to finish first.
 
+Remove `parallel: true` before starting an execution with Git submodules or when the work adds or updates one.
+
 If closing returns `join_conflict`, tell the user which files it names. Never solve a conflict yourself. Ask whether to reopen the part and have it written again on the joined code, or skip it with a reason if the item has no commit on the branch. Once an item has a commit on the branch, run the reopened part again and run its checks. Manual resolution and the `consolidate` key are deferred.
 
 When a part closes, is skipped, or is written again, check `not_in_branch` and the locations in its warnings. Small ignored files go into the attempt evidence, together with outputs and patches from skipped or replaced attempts. Links and large ignored paths are listed. Haro reports where it keeps folders with evidence it could not save, edited `worktree.copy` files, or nested repositories with local work.

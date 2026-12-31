@@ -43,3 +43,11 @@ Real Git trials verified the restoration sequence. After a conflicting `cherry-p
 - If a hook changes files and the first commit fails or leaves work uncommitted, the join makes one retry with those edits. Both attempts stay on the detached worktree until a single successful commit can advance the branch.
 - Evidence lists symlinks without following them. If a path cannot be saved, closure, reopen and skip retain the folder and warn. The regressions exercise both hook outcomes, staging, creation and deletion, a kill during the hook, a blocked join, setup and agent links, and evidence failures across all three operations.
 - The full simulated suite, the parallel-writing and state-migration race tests, both v0.7.0 comparisons, and the state-version refusal passed.
+
+## Scope follow-up
+
+- A workflow with a parallel group refuses to start from a commit that has submodules, and closing a part that stages or commits one refuses with the same advice: gitlinks (mode 160000, with or without `.gitmodules`) cannot be joined yet. `workflows describe` and `doctor` repeat the advice while the checked commit has them. The e2e test adds a gitlink through the index alone, since a submodule needs no local clone.
+- A part's folder is never reused once its work was joined or its step was reset: the close, a cascade reopen and a changed or removed list item record the folder's retirement beside its worktree commit marker, and a later attempt replaces a retired folder however many attempts failed or were killed before replacing it. Replacing a kept folder still moves it aside, and a failed replacement leaves the record in place. The regression covers a kept folder with an edited copied file, a replacement that fails on a locked worktree, and a retry that must see the newer joined code.
+- Closing a part clears an earlier evidence-error marker once all its evidence is saved.
+- `workflows describe` lists the writers of independent parallel groups as concurrent instead of leaving them out of both lists.
+- The full simulated suite, the parallel-writing, workflow, Git-operation and state-migration tests under `-race`, and both comparisons against a build of the v0.7.0 tag, including the state version refusal, passed.

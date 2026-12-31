@@ -174,6 +174,7 @@ func (e *Engine) Workflow(name string) (*workflow.Workflow, error) {
 type WorkflowDescription struct {
 	*workflow.Workflow
 	AtTheSameTime *WorkflowConcurrency `json:"at_the_same_time,omitempty"`
+	Warnings      []string             `json:"warnings,omitempty"`
 }
 
 type WorkflowConcurrency struct {
@@ -184,7 +185,7 @@ type WorkflowConcurrency struct {
 	AloneBecause string                     `json:"alone_because,omitempty"`
 }
 
-func (e *Engine) DescribeWorkflow(name string) (*WorkflowDescription, error) {
+func (e *Engine) DescribeWorkflow(ctx context.Context, name string) (*WorkflowDescription, error) {
 	w, err := e.Workflow(name)
 	if err != nil {
 		return nil, err
@@ -193,6 +194,11 @@ func (e *Engine) DescribeWorkflow(name string) (*WorkflowDescription, error) {
 		s.InstructionsText, s.Skills = "", nil
 	}
 	description := &WorkflowDescription{Workflow: w}
+	if group := parallelGroup(w); group != "" {
+		if found, err := e.repo.HasGitlinks(ctx, "HEAD"); err == nil && found {
+			description.Warnings = append(description.Warnings, parallelSubmodules(group).Message)
+		}
+	}
 	steps, alone, items := w.Concurrency()
 	if len(steps) > 0 || len(alone) > 0 || len(items) > 0 {
 		view := &WorkflowConcurrency{MaxParallel: e.cfg.MaxParallel, Steps: steps, Alone: alone, Items: items}
@@ -1148,6 +1154,14 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		_ = os.Remove(s.partConflictPath(step))
 		_ = os.Remove(s.copyMarker(step))
 		_ = os.Remove(s.partCopiedPath(step))
+		_ = os.Remove(s.partRetiredPath(step))
+	}
+	for _, d := range reset {
+		if isPart(s.flow.Step(d.ID)) {
+			if err := s.retirePart(d); err != nil {
+				return nil, err
+			}
+		}
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {
 		st.Status, st.Reason, st.Feedback = pending, "", feedback
