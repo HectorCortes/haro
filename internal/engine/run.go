@@ -82,18 +82,20 @@ func newAttemptView(a store.Attempt, evidence string) AttemptView {
 
 // StepResult is the outcome of running or closing a step.
 type StepResult struct {
-	joinedByHand     bool
-	Step             string           `json:"step"`
-	Status           string           `json:"status"`
-	Reason           string           `json:"reason,omitempty"`
-	Attempts         []AttemptView    `json:"attempts"`
-	Unavailable      []string         `json:"unavailable_harnesses,omitempty"`
-	CarriedChanges   []string         `json:"carried_changes,omitempty"`
-	Artifacts        []store.Artifact `json:"artifacts,omitempty"`
-	Commit           string           `json:"commit,omitempty"`
-	DiscardedChanges []string         `json:"discarded_changes,omitempty"`
-	Warning          string           `json:"warning,omitempty"`
-	NotInBranch      []string         `json:"not_in_branch,omitempty"`
+	consolidatedBy       string
+	consolidationChanges *consolidationChanges
+	joinedByHand         bool
+	Step                 string           `json:"step"`
+	Status               string           `json:"status"`
+	Reason               string           `json:"reason,omitempty"`
+	Attempts             []AttemptView    `json:"attempts"`
+	Unavailable          []string         `json:"unavailable_harnesses,omitempty"`
+	CarriedChanges       []string         `json:"carried_changes,omitempty"`
+	Artifacts            []store.Artifact `json:"artifacts,omitempty"`
+	Commit               string           `json:"commit,omitempty"`
+	DiscardedChanges     []string         `json:"discarded_changes,omitempty"`
+	Warning              string           `json:"warning,omitempty"`
+	NotInBranch          []string         `json:"not_in_branch,omitempty"`
 	// Items says what changed in the items of the lists that the step makes.
 	Items ItemChanges   `json:"items,omitzero"`
 	State *StatusView   `json:"execution"`
@@ -134,6 +136,14 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	}
 	if done(st.Status) {
 		return nil, fail("invalid_state", "%s is %s; reopen it to run it again", step, st.Status)
+	}
+	if s.waitingConsolidation(st, def) {
+		return nil, fail("invalid_state", "%s has no conflict to solve", step)
+	}
+	if st.Status != running {
+		if err := s.checkConsolidationBudget(ctx, def); err != nil {
+			return nil, err
+		}
 	}
 	if isCompareAgent(def) && st.Status == awaitingClose {
 		return nil, fail("invalid_state", "%s is finished; close it with step complete or skip it", step)
@@ -234,6 +244,15 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 		}
 		return nil, fail("too_many_running", "%d %s are already running (limit %d): %s", len(running), kind, s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
 	}
+	def, err := s.consolidationDefinition(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	if writer := s.conflictWriter(def); writer != nil {
+		if err := s.checkConsolidationStart(ctx, writer, o.AcceptChanges); err != nil {
+			return nil, err
+		}
+	}
 	candidates, unavailable, err := s.candidates(def, o)
 	if err != nil {
 		return nil, err
@@ -276,7 +295,14 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 	// The copy starts at the tip of the branch, taken once while the
 	// execution's lock is held.
 	var start, warning string
-	if hasOwnFolder(def) {
+	writer := s.conflictWriter(def)
+	if writer != nil {
+		record, err := s.readPartConflict(writer.ID)
+		if err != nil {
+			return nil, err
+		}
+		start = record.Tip
+	} else if hasOwnFolder(def) {
 		start, warning = s.copyStart(ctx, def)
 	} else if err := s.ensureWorktree(ctx, step, st.Attempt+1); err != nil {
 		return nil, err
@@ -306,7 +332,13 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 	abort := func(err error) (*StepResult, error) {
 		return s.failAttempt(ctx, st, started, dir, err, res)
 	}
-	if hasOwnFolder(def) {
+	if writer != nil {
+		s.stepWT, err = s.stepRepo(writer.ID)
+		if err != nil {
+			return abort(err)
+		}
+		s.reusedCopy = true
+	} else if hasOwnFolder(def) {
 		if err := s.ensureCopy(ctx, st, def, forceNew, before != nil, start); err != nil {
 			return abort(err)
 		}
@@ -337,13 +369,34 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 		var pre *store.Attempt
 		if i == 0 {
 			pre, started = started, nil
+		} else if def.Consolidator {
+			fresh, _, err := s.step(step)
+			if err != nil {
+				return nil, err
+			}
+			pre, _, err = s.beginAttempt(ctx, fresh, c, feedback, eventCommit, warning)
+			if err != nil {
+				return nil, err
+			}
 		}
 		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], pre)
 		if err != nil {
+			if def.Consolidator && a == nil && pre != nil {
+				return s.failAttempt(ctx, st, pre, s.evidenceDir(step, pre.Number), fail("setup_failed", "%v", err), res)
+			}
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
 		rest = following(a, before != nil, rest[1:])
+		if def.Consolidator {
+			fresh, _, err := s.step(step)
+			if err != nil {
+				return nil, err
+			}
+			if fresh.Status != running {
+				break
+			}
+		}
 	}
 	if err := s.lockState(ctx); err != nil {
 		return nil, err
@@ -478,7 +531,11 @@ func (s *session) failAttempt(ctx context.Context, st *store.Step, a *store.Atte
 	err := s.st.Update(record, func(tx *store.Tx) {
 		tx.FinishAttempt(id, a)
 		tx.SaveStep(id, st)
-		tx.Event(id, st.ID, "attempt_"+a.Status, map[string]any{"attempt": a.Number, "reason": a.Reason})
+		detail := map[string]any{"attempt": a.Number, "reason": a.Reason}
+		if def := s.flow.Step(st.ID); def != nil && def.Consolidator {
+			detail["uses_attempt"] = usesConsolidationAttempt(a, false)
+		}
+		tx.Event(id, st.ID, "attempt_"+a.Status, detail)
 	})
 	if err != nil {
 		return nil, err
@@ -820,6 +877,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	if def.Type == workflow.Agent {
 		s.judge(def, a, refused, dir)
 	}
+	if writer := s.conflictWriter(def); writer != nil {
+		s.settleConsolidationFolder(record, writer, a)
+	}
 
 	a.Message, a.Output = redact.Visible(a.Message), redact.Visible(a.Output)
 	for i := range a.Denials {
@@ -835,10 +895,22 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 		st = fresh
 	}
+	alternative := len(following(a, before != nil, rest)) > 0
+	var uses bool
+	if def.Consolidator {
+		uses = usesConsolidationAttempt(a, alternative)
+		budget, err := s.consolidationBudget(record, def)
+		if err != nil {
+			return a, err
+		}
+		if uses && budget.Used+1 >= budget.Allowed {
+			alternative = false
+		}
+	}
 	switch {
 	case a.Status == succeeded:
 		st.Status = awaitingClose
-	case len(following(a, before != nil, rest)) > 0:
+	case alternative:
 		// Stays running: the next agent starts right away.
 	default:
 		st.Status, st.Reason = failed, a.Reason
@@ -847,6 +919,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		tx.FinishAttempt(id, a)
 		tx.SaveStep(id, st)
 		detail := map[string]any{"attempt": a.Number, "reason": a.Reason, "denied_permissions": a.Denials}
+		if def.Consolidator {
+			detail["uses_attempt"] = uses
+		}
 		if a.CLIVersion != "" {
 			detail["cli_version"] = a.CLIVersion
 		}
@@ -987,7 +1062,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "timeout", strings.TrimSpace(fmt.Sprintf("stopped after %s\n%s", limit, lastLine(stderr.String())))
 	case cause != nil:
 		a.Status, a.Reason = interrupted, interrupted
-	case runErr != nil && !errors.As(runErr, &exit) && parser == nil:
+	case runErr != nil && (parser == nil && !errors.As(runErr, &exit) || def.Consolidator && cmd.Process == nil):
 		a.Reason, a.Message = "start_failed", runErr.Error()
 	case parser == nil && runErr != nil:
 		a.Reason, a.Message = "command_failed", runErr.Error()

@@ -163,7 +163,7 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		}
 	}
 	if isPart(def) {
-		if err := os.Remove(s.partConflictPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := s.clearPartConflict(ctx, def.ID); err != nil {
 			return fail("setup_failed", "clearing the old conflict record of %s: %v", def.ID, err)
 		}
 	}
@@ -388,7 +388,9 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 			_ = os.Remove(s.copyMarker(st.ID))
 			if isPart(def) {
 				_ = os.Remove(s.partCopiedPath(st.ID))
-				_ = os.Remove(s.partConflictPath(st.ID))
+				if err := s.clearPartConflict(ctx, st.ID); err != nil {
+					warnings = append(warnings, fmt.Sprintf("could not clear the conflict of %s: %v", st.ID, err))
+				}
 				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
 				_ = os.Remove(s.partRetiredPath(st.ID))
 			}
@@ -412,7 +414,9 @@ func (s *session) cleanCopies(ctx context.Context) (warnings []string) {
 			} else if !exists(repo.Dir) {
 				_ = os.Remove(s.copyMarker(st.ID))
 				_ = os.Remove(s.partCopiedPath(st.ID))
-				_ = os.Remove(s.partConflictPath(st.ID))
+				if err := s.clearPartConflict(ctx, st.ID); err != nil {
+					warnings = append(warnings, fmt.Sprintf("could not clear the conflict of %s: %v", st.ID, err))
+				}
 				_ = os.Remove(s.partEvidenceErrorPath(st.ID))
 				_ = os.Remove(s.partRetiredPath(st.ID))
 			}

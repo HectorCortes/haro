@@ -64,7 +64,7 @@ func TestParallelGitMarkedSnapshot(t *testing.T) {
 	git("rm", "local-deleted")
 	git("commit", "-am", "tip")
 	tip := git("rev-parse", "HEAD")
-	files, err := repo.ApplyPart(ctx, tip, saved)
+	files, err := repo.ApplyPart(ctx, tip, saved, false)
 	if err == nil || strings.Join(files, ",") != "deleted-by-part,deleted-by-tip,shared" {
 		t.Fatalf("conflicts = %v (%v)", files, err)
 	}
@@ -185,7 +185,7 @@ func TestParallelGitOperations(t *testing.T) {
 				write(root, "shared", "main")
 				git(root, true, "commit", "-am", "main")
 				tip := git(root, true, "rev-parse", "HEAD")
-				files, err := partRepo.ApplyPart(ctx, tip, saved)
+				files, err := partRepo.ApplyPart(ctx, tip, saved, false)
 				if err == nil || len(files) != 1 || files[0] != "shared" {
 					t.Fatalf("expected conflict in shared, got %v (%v)", files, err)
 				}
@@ -206,7 +206,7 @@ func TestParallelGitOperations(t *testing.T) {
 				git(root, true, "add", ".")
 				git(root, true, "commit", "-m", "same work")
 				tip := git(root, true, "rev-parse", "HEAD")
-				if _, err := partRepo.ApplyPart(ctx, tip, saved); err != nil {
+				if _, err := partRepo.ApplyPart(ctx, tip, saved, false); err != nil {
 					t.Fatal(err)
 				}
 				if got := git(part, true, "status", "--porcelain"); got != "" {

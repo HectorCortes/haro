@@ -193,7 +193,7 @@ func (s *session) parallelList(name string) bool {
 
 // relist returns the steps of the execution, in order, as some new lists leave
 // them.
-func (s *session) relist(lists map[string][]workflow.Item) ([]store.Step, ItemChanges) {
+func (s *session) relist(ctx context.Context, lists map[string][]workflow.Item) ([]store.Step, ItemChanges, error) {
 	var steps []store.Step
 	var changes ItemChanges
 	relisted := map[string]bool{}
@@ -208,7 +208,38 @@ func (s *session) relist(lists map[string][]workflow.Item) ([]store.Step, ItemCh
 			steps = append(steps, s.relistGroup(def, items, &changes)...)
 		}
 	}
-	return steps, changes
+	if len(relisted) == 0 {
+		return steps, changes, nil
+	}
+	projected := make(map[string]store.Step, len(steps))
+	for _, st := range steps {
+		projected[st.ID] = st
+	}
+	events, err := s.st.Events(ctx, s.exec.ID)
+	if err != nil {
+		return nil, changes, err
+	}
+	for i, next := range steps {
+		old, def, err := s.step(next.ID)
+		if err != nil || !def.Consolidator || !relisted[def.Group] {
+			continue
+		}
+		if next.Reason == removedFromList {
+			steps[i] = decideConsolidation(next, consolidationFacts{omitted: removedFromList}, false)
+			continue
+		}
+		repair := repairRequested(events, next.ID)
+		facts, err := s.consolidationFacts(events, def, projected, "", nil, repair)
+		if err != nil {
+			return nil, changes, err
+		}
+		// A skipped repair can still have a writer closed by the consolidator.
+		keptSkip := old.Status == skipped && facts.solved
+		keep := old.Item.SameWork(*next.Item) && old.Reason != removedFromList &&
+			(facts.repair.Writer != "" || facts.conflict != "" || keptSkip)
+		steps[i] = decideConsolidation(next, facts, keep)
+	}
+	return steps, changes, nil
 }
 
 func (s *session) retireRelistedParts(steps []store.Step) error {
@@ -227,6 +258,15 @@ func (s *session) retireRelistedParts(steps []store.Step) error {
 		}
 	}
 	return nil
+}
+
+func (s *session) placeRelistedSteps(tx *store.Tx, steps []store.Step) {
+	tx.PlaceSteps(s.exec.ID, steps)
+	for _, st := range steps {
+		if def := s.flow.Step(st.ID); def != nil && def.Consolidator {
+			tx.SaveStep(s.exec.ID, &st)
+		}
+	}
 }
 
 func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, changes *ItemChanges) []store.Step {

@@ -509,11 +509,16 @@ func TestParallelNamesExcludedGitlinkStagedByHook(t *testing.T) {
 
 func parallelByHand(t *testing.T) (*proj, string, string) {
 	t.Helper()
-	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true\n    consolidate: ask", 1)
+	return parallelConflictProject(t, "\n    consolidate: ask")
+}
+
+func parallelConflictProject(t *testing.T, policy string) (*proj, string, string) {
+	t.Helper()
+	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true"+policy, 1)
 	p := newProject(t, flow)
 	p.list(items("t1", "t2"))
-	p.agent("implement@t1", "mkdir -p .haro/artifacts/task/t1; echo notes > .haro/artifacts/task/t1/notes.md; echo first > app.txt")
-	p.agent("implement@t2", "mkdir -p .haro/artifacts/task/t2; echo notes > .haro/artifacts/task/t2/notes.md; echo second > app.txt")
+	p.writer("t1", "echo first > app.txt")
+	p.writer("t2", "echo second > app.txt")
 	id, main, _ := p.start()
 	p.closed(id, "specify")
 	p.step("awaiting_close", id, "implement@t2")

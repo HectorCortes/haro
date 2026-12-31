@@ -79,7 +79,7 @@ type Step struct {
 	// ones repeated for each of its items.
 	ForEach     string            `yaml:"for_each" json:"for_each,omitempty"`
 	Parallel    bool              `yaml:"parallel" json:"parallel,omitempty"`
-	Consolidate consolidation     `yaml:"consolidate" json:"consolidate,omitempty"`
+	Consolidate *Consolidation    `yaml:"consolidate" json:"consolidate,omitempty"`
 	Steps       []Step            `yaml:"steps" json:"steps,omitempty"`
 	Workflow    string            `yaml:"workflow" json:"workflow,omitempty"`
 	With        map[string]string `yaml:"with" json:"with,omitempty"`
@@ -100,6 +100,8 @@ type Step struct {
 	// Compare is set only in the stored definition of a comparison. A
 	// workflow.yaml cannot use it.
 	Compare *CompareStep `yaml:"-" json:"compare,omitempty"`
+	// Consolidator marks the generated step in a stored workflow.
+	Consolidator bool `yaml:"-" json:"consolidator,omitempty"`
 }
 
 // Workflow is a loaded definition.
@@ -346,6 +348,9 @@ func load(base *os.Root, name, node string, stack []string, knownHarness func(st
 			s.Skills = append(s.Skills, Skill{p, text})
 		}
 	}
+	if err := w.addConsolidators(base, dir); err != nil {
+		return nil, err
+	}
 	if err := w.expand(children); err != nil {
 		return nil, err
 	}
@@ -586,25 +591,14 @@ func (w *Workflow) checkReservedFolder(name string) error {
 	return nil
 }
 
-type consolidation string
-
-const invalidConsolidate = `consolidate: must be "ask"; no agent can solve conflicts yet`
-const misplacedConsolidate = "consolidate: only a group with parallel: true can have it"
-
-func (c *consolidation) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.ScalarNode || node.Value != "ask" {
-		return errors.New(invalidConsolidate)
-	}
-	*c = "ask"
-	return nil
-}
-
 func (s Step) validate(knownHarness func(string) bool) error {
-	if s.Consolidate != "" && s.Consolidate != "ask" {
-		return errors.New(invalidConsolidate)
-	}
-	if s.Consolidate != "" && (s.ForEach == "" || !s.Parallel || s.Type == Include) {
-		return errors.New(misplacedConsolidate)
+	if s.Consolidate != nil {
+		if err := s.Consolidate.validate(knownHarness); err != nil {
+			return err
+		}
+		if s.ForEach == "" || !s.Parallel || s.Type == Include {
+			return errors.New(misplacedConsolidate)
+		}
 	}
 	if s.Type == Include {
 		if s.Workflow == "" {

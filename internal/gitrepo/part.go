@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -99,9 +100,53 @@ func (r Repo) RestoreExcludedPartEdits(ctx context.Context, base, original, tip 
 	return err
 }
 
+// SyncPartObjects pins the snapshots visible to GC from any checkout.
+func (r Repo) SyncPartObjects(ctx context.Context, prefix string, objects map[string]string) error {
+	refs, err := r.git(ctx, "for-each-ref", "--format=%(refname)", prefix)
+	if err != nil {
+		return err
+	}
+	var updates strings.Builder
+	for _, ref := range strings.Fields(refs) {
+		if role, ok := strings.CutPrefix(ref, prefix); ok && objects[role] == "" {
+			fmt.Fprintf(&updates, "delete %s\n", ref)
+		}
+	}
+	for role, object := range objects {
+		if object != "" {
+			if _, err := hex.DecodeString(object); err != nil || len(object) != 40 && len(object) != 64 {
+				return fmt.Errorf("invalid Git object for part snapshot %s", role)
+			}
+			fmt.Fprintf(&updates, "update %s%s %s\n", prefix, role, object)
+		}
+	}
+	if updates.Len() == 0 {
+		return nil
+	}
+	_, err = r.gitInput(ctx, updates.String(), "update-ref", "--stdin")
+	return err
+}
+
+func (r Repo) PartRefPrefix(ctx context.Context, execution, step string) string {
+	prefix := "refs/haro/" + execution + "/"
+	if _, err := r.git(ctx, "check-ref-format", prefix+step+"/snapshot"); err != nil || strings.HasPrefix(step, "%") || strings.Contains(step, "/") {
+		// '%'-prefixed names are reserved for the encoded form.
+		return prefix + "%" + hex.EncodeToString([]byte(step)) + "/"
+	}
+	return prefix + step + "/"
+}
+
 func (r Repo) PartChangedPaths(ctx context.Context, before, after string) ([]string, error) {
 	out, err := r.git(ctx, "diff", "--name-only", "--no-renames", "-z", before, after)
 	return splitPaths(out), err
+}
+
+// PartPathVersion identifies a path by its Git mode and contents. A missing
+// path has an empty version, including when one side deleted it.
+func (r Repo) PartPathVersion(ctx context.Context, tree, name string) (string, error) {
+	entry, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-z", tree, "--", name)
+	version, _, _ := strings.Cut(entry, "\t")
+	return version, err
 }
 
 // Gitlinks lists gitlinks in a tree, or in the index if tree is empty.

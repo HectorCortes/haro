@@ -45,6 +45,12 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 	if st.Status != awaitingClose {
 		return nil, fail("invalid_state", "%s is %s; only a step that ran successfully can be completed", step, st.Status)
 	}
+	if k := s.consolidator(def); activeConsolidation(k) {
+		return nil, fail("step_open", "%s must be closed or reopened first", k.ID)
+	}
+	if writer := s.conflictWriter(def); writer != nil {
+		return s.closeConsolidation(ctx, st, writer, message, acceptChanges)
+	}
 	var conflict *partConflictRecord
 	if hasOwnFolder(def) {
 		repo, err := s.stepRepo(step)
@@ -105,7 +111,14 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 	if err := repo.Reveal(ctx); err != nil {
 		return err
 	}
-	artifacts, lists, err := s.keepArtifacts(st, def)
+	var artifacts []store.Artifact
+	var lists map[string][]workflow.Item
+	var err error
+	if conflict != nil && (conflict.ConsolidatedBy != "" || conflict.Seen != "" || conflict.SavedArtifacts || conflict.Retry) {
+		artifacts, lists, err = s.savedPartArtifacts(st, def)
+	} else {
+		artifacts, lists, err = s.keepArtifacts(st, def)
+	}
 	if err != nil {
 		return err
 	}
@@ -113,6 +126,9 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		message = fmt.Sprintf("haro(%s): %s", s.exec.Workflow, st.ID)
 	}
 	message += fmt.Sprintf("\n\nHaro-Execution: %s\nHaro-Step: %s\nHaro-Attempt: %d", s.exec.ID, st.ID, st.Attempt)
+	if conflict != nil && conflict.ConsolidatedBy != "" {
+		message += "\nHaro-Consolidated-By: " + conflict.ConsolidatedBy
+	}
 	var head string
 	previousHead := s.exec.HeadCommit
 	if isPart(def) {
@@ -120,8 +136,7 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		if err == nil {
 			join, readErr := s.readJoin(st.ID)
 			previousHead, err = join.Tip, readErr
-			res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
-			res.joinedByHand = join.ByHand
+			res.joinEvidence(join)
 		}
 	} else {
 		if err := repo.CommitAll(ctx, message, s.exec.HeadCommit, s.uncommitted()); err != nil {
@@ -144,7 +159,7 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	if isPart(def) {
-		if err := s.clearClosedPartJoin(st.ID); err != nil {
+		if err := s.clearClosedPartJoin(context.WithoutCancel(ctx), st.ID); err != nil {
 			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not clear the recorded join of %s: %v", st.ID, err))
 		}
 	}
@@ -167,26 +182,73 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		execution.HeadCommit = head
 	}
 	res.Artifacts = artifacts
-	var steps []store.Step
-	steps, res.Items = s.relist(lists)
+	steps, items, err := s.relist(ctx, lists)
+	if err != nil {
+		return err
+	}
+	res.Items = items
 	if len(lists) > 0 {
 		if err := s.retireRelistedParts(steps); err != nil {
 			return err
 		}
 	}
 	id := s.exec.ID
-	err := s.st.Update(ctx, func(tx *store.Tx) {
+	k := s.consolidator(s.flow.Step(st.ID))
+	var closedK store.Step
+	if k != nil {
+		events, err := s.st.Events(ctx, id)
+		if err != nil {
+			return err
+		}
+		def := s.flow.Step(k.ID)
+		repair := repairRequested(events, k.ID)
+		before, err := s.consolidationFacts(events, def, nil, "", nil, repair)
+		if err != nil {
+			return err
+		}
+		after, err := s.consolidationFacts(events, def, nil, st.ID, res, repair)
+		if err != nil {
+			return err
+		}
+		closedK = decideConsolidation(*k, after, before.repair.Writer != "" && before.conflict == "" && after.conflict == "" && before.repair == after.repair)
+	} else if def := s.flow.Step(st.ID); def.Consolidator {
+		events, err := s.st.Events(ctx, id)
+		if err != nil {
+			return err
+		}
+		facts, err := s.consolidationFacts(events, def, nil, "", nil, consolidationRepair{})
+		if err != nil {
+			return err
+		}
+		decided := decideConsolidation(closed, facts, false)
+		closed.Status, closed.Reason, closed.Feedback = decided.Status, decided.Reason, decided.Feedback
+	}
+	err = s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
 			tx.SaveArtifact(id, st.ID, st.Attempt, a)
 		}
 		if len(lists) > 0 {
-			tx.PlaceSteps(id, steps)
+			s.placeRelistedSteps(tx, steps)
 		}
 		tx.SaveStep(id, &closed)
+		if k != nil {
+			tx.SaveStep(id, &closedK)
+			if res.consolidatedBy == k.ID {
+				tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
+			} else if closedK.Status == skipped && closedK.Status != k.Status {
+				tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
+			}
+		}
 		tx.SaveExecution(&execution)
 		detail := map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch}
 		if res.joinedByHand {
 			detail["joined"] = "by_hand"
+		}
+		if res.consolidatedBy != "" {
+			detail["joined_by"] = res.consolidatedBy
+			if !res.joinedByHand {
+				detail["joined"] = "consolidated"
+			}
 		}
 		tx.Event(id, st.ID, "step_completed", detail)
 		if len(lists) > 0 {
@@ -197,10 +259,19 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		return err
 	}
 	*st, *s.exec = closed, execution
-	if len(lists) == 0 {
-		return nil
+	if k != nil {
+		*k = closedK
 	}
-	return s.read(context.WithoutCancel(ctx))
+	if len(lists) > 0 {
+		return s.read(context.WithoutCancel(ctx))
+	}
+	return nil
+}
+
+func (res *StepResult) joinEvidence(join partJoin) {
+	res.NotInBranch, res.Warning = join.NotInBranch, join.Warning
+	res.joinedByHand = join.Edited || join.ByHand && join.RetryOriginal == "" && join.ConsolidatedBy == ""
+	res.consolidatedBy, res.consolidationChanges = join.ConsolidatedBy, join.ConsolidationChanges
 }
 
 func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.Step, res *StepResult) error {
@@ -222,8 +293,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	if len(discarded) > 0 && keep == "" && s.flow.Compare == nil {
 		res.Warning = discardedChangesWarning(st.ID, s.exec.Branch, s.evidenceDir(st.ID, st.Attempt), discarded)
 	}
-	var steps []store.Step
-	steps, res.Items = s.relist(lists)
+	steps, items, err := s.relist(ctx, lists)
+	if err != nil {
+		return err
+	}
+	res.Items = items
 	if len(lists) > 0 {
 		if err := s.retireRelistedParts(steps); err != nil {
 			return err
@@ -237,7 +311,7 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 		tx.SaveStep(id, st)
 		tx.Event(id, st.ID, "step_completed", map[string]any{"attempt": st.Attempt, "discarded_changes": discarded})
 		if len(lists) > 0 {
-			tx.PlaceSteps(id, steps)
+			s.placeRelistedSteps(tx, steps)
 			tx.Event(id, st.ID, "items_updated", map[string]any{"items": res.Items})
 		}
 	})
@@ -312,6 +386,11 @@ func (s *session) listUndeclaredArtifacts(dir string) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
+			for _, step := range s.flow.Steps {
+				if step.Type == workflow.Group && filepath.Join(dir, filepath.FromSlash(consolidationDir(step.ID))) == p && slices.ContainsFunc(step.Steps, func(member workflow.Step) bool { return member.Consolidator }) {
+					return filepath.SkipDir
+				}
+			}
 			return nil
 		}
 		if name, err := filepath.Rel(base, p); err == nil && name != workflow.ChangesFile && s.flow.Producer(filepath.ToSlash(name)) == nil {
@@ -689,8 +768,14 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 	ctx = context.WithoutCancel(ctx)
 	warnings := s.cleanScratch(ctx)
 	warnings = append(warnings, s.cleanCopies(ctx)...)
+	finished := s.status() == completed
+	if finished && parallelGroup(s.flow) != "" {
+		if err := s.cleanExecutionPartObjects(ctx); err != nil {
+			warnings = append(warnings, "could not clean the execution's snapshot refs: "+err.Error())
+		}
+	}
 	var warning string
-	if s.status() == completed && exists(s.wt.Dir) {
+	if finished && exists(s.wt.Dir) {
 		reason, err := s.unsaved(ctx)
 		if err == nil && reason == "" && len(s.undeclaredArtifacts()) > 0 {
 			leftover := s.runDir(s.exec.ID, "leftover")
@@ -724,6 +809,7 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 type ReportStep struct {
 	StepView
 	Joined    string           `json:"joined,omitempty"`
+	JoinedBy  string           `json:"joined_by,omitempty"`
 	History   []AttemptView    `json:"history"`
 	Artifacts []store.Artifact `json:"artifacts,omitempty"`
 	// Warning repeats what a read-only step changed, for whoever missed it.
@@ -823,10 +909,11 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	}
 	for i := range r.Steps {
 		step := &r.Steps[i]
-		if step.writingPart {
+		if step.writingPart && step.Consolidation == nil {
 			switch {
 			case step.Status == completed:
-				step.Joined = joins[step.ID]
+				join := joins[step.ID]
+				step.Joined, step.JoinedBy = join.kind, join.by
 			case step.Status == skipped && step.Reason != removedFromList:
 				step.Joined = "left_out"
 			}
@@ -844,16 +931,22 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	return r, nil
 }
 
-func reportJoins(events []store.Event) (map[string]string, error) {
-	result := make(map[string]string)
+type reportedJoin struct {
+	kind string
+	by   string
+}
+
+func reportJoins(events []store.Event) (map[string]reportedJoin, error) {
+	result := make(map[string]reportedJoin)
 	conflict := make(map[string]int)
 	for _, event := range events {
 		if event.Type != joinConflict && event.Type != "step_completed" {
 			continue
 		}
 		var detail struct {
-			Attempt int
-			Joined  string
+			Attempt  int
+			Joined   string
+			JoinedBy string `json:"joined_by"`
 		}
 		if err := json.Unmarshal(event.Detail, &detail); err != nil {
 			return nil, err
@@ -862,12 +955,12 @@ func reportJoins(events []store.Event) (map[string]string, error) {
 		case event.Type == joinConflict:
 			conflict[event.Step] = detail.Attempt
 			continue
-		case detail.Joined == "by_hand":
-			result[event.Step] = "by_hand"
+		case detail.Joined != "":
+			result[event.Step] = reportedJoin{kind: detail.Joined, by: detail.JoinedBy}
 		case conflict[event.Step] > 0 && conflict[event.Step] < detail.Attempt:
-			result[event.Step] = "written_again"
+			result[event.Step] = reportedJoin{kind: "written_again"}
 		default:
-			result[event.Step] = "by_git"
+			result[event.Step] = reportedJoin{kind: "by_git"}
 		}
 		delete(conflict, event.Step)
 	}

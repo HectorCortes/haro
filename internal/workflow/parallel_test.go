@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -9,21 +10,71 @@ import (
 )
 
 func TestParallelConsolidate(t *testing.T) {
+	known := func(harness string) bool { return harness == "claude" }
 	for _, trial := range []struct{ fields, errorText string }{
 		{"for_each: list.json\nparallel: true\nsteps: [{id: child}]\nconsolidate: ask", ""},
 		{"for_each: list.json\nsteps: [{id: child}]\nconsolidate: ask", misplacedConsolidate},
 		{"type: command\nrun: true\nconsolidate: ask", misplacedConsolidate},
 		{"consolidate: author", invalidConsolidate},
-		{"consolidate: {agents: []}", invalidConsolidate},
+		{"consolidate: {agents: []}", "consolidate.agents: at least one is required"},
+		{"consolidate: {agents: [{harness: x}]}", `consolidate.agents: unsupported harness "x"`},
+		{"consolidate: {unexpected: ignored}", invalidConsolidate},
+		{"consolidate: {}", invalidConsolidate},
+		{"for_each: list.json\nparallel: true\nsteps: [{id: child}]\nconsolidate: {agents: [{harness: claude}]}", ""},
 	} {
 		var step Step
 		err := yaml.Unmarshal([]byte(trial.fields), &step)
 		if err == nil {
-			err = step.validate(nil)
+			err = step.validate(known)
 		}
 		if trial.errorText == "" && err != nil || trial.errorText != "" && (err == nil || err.Error() != trial.errorText) {
 			t.Errorf("%q: got %v, want %q", trial.fields, err, trial.errorText)
 		}
+	}
+}
+
+func TestConsolidationRejectsUnknownCandidateField(t *testing.T) {
+	var config Consolidation
+	err := yaml.Unmarshal([]byte("agents: [{harness: claude, modle: x}]"), &config)
+	if err == nil {
+		err = config.validate(func(string) bool { return true })
+	}
+	if err == nil || !strings.Contains(err.Error(), "field modle not found") {
+		t.Fatalf("unknown agent field: %v", err)
+	}
+}
+
+func TestConsolidationReadsCandidateAlias(t *testing.T) {
+	var settings struct {
+		Consolidate Consolidation
+	}
+	err := yaml.Unmarshal([]byte("candidate: &agent {harness: claude, model: test-model}\nconsolidate: {agents: [*agent]}"), &settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Candidate{{Harness: "claude", Model: "test-model"}}
+	if settings.Consolidate.problem != "" || !slices.Equal(settings.Consolidate.Agents, want) {
+		t.Fatalf("alias did not load: %+v", settings.Consolidate)
+	}
+}
+
+func TestGeneratedConsolidatorsAndStoredAsk(t *testing.T) {
+	w := &Workflow{}
+	if err := json.Unmarshal([]byte(`{"steps":[{"id":"first","type":"group","for_each":"list.json","parallel":true,"consolidate":"ask","steps":[{"id":"writer","type":"agent"}]},{"id":"second","type":"group","for_each":"list.json","parallel":true,"steps":[{"id":"other","type":"agent"},{"id":"later","type":"agent","depends_on":["other"]},{"id":"check","type":"command","depends_on":["later"]}]}]}`), w); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Steps[0].Consolidate.Ask || len(w.Steps[0].Steps) != 1 {
+		t.Fatalf("stored workflow changed: %+v", w.Steps[0])
+	}
+	if err := w.addConsolidators(nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	first, second := w.Steps[0].Steps[1], w.Steps[1].Steps[2]
+	if first.ID != "consolidate_first" || second.ID != "consolidate_second" || !second.Consolidator || !slices.Equal(second.DependsOn, []string{"other", "later"}) {
+		t.Fatalf("generated steps: %+v, %+v", first, second)
+	}
+	if check := w.Steps[1].Steps[3]; !slices.Equal(check.DependsOn, []string{"later", second.ID}) {
+		t.Fatalf("check must depend on consolidation: %+v", check)
 	}
 }
 
