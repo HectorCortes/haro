@@ -355,7 +355,7 @@ steps:
 	log := p2.run(id2) + "/attempts/implement/1/stdout.log"
 	waitFor(t, "agent start", func() bool {
 		data, err := os.ReadFile(log)
-		return err == nil && strings.Contains(string(data), "agent_response")
+		return err == nil && strings.Contains(string(data), "run_command")
 	})
 	began = time.Now()
 	p2.ok("step", "cancel", id2, "implement")
@@ -380,7 +380,7 @@ steps:
 	log = p3.run(id3) + "/attempts/implement/1/stdout.log"
 	waitFor(t, "agent start", func() bool {
 		data, err := os.ReadFile(log)
-		return err == nil && strings.Contains(string(data), "agent_response")
+		return err == nil && strings.Contains(string(data), "run_command")
 	})
 	began = time.Now()
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {

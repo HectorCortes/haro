@@ -378,7 +378,7 @@ func (w *includedWalk) release() {
 	w.trace = append(w.trace, "release "+w.blocked)
 	w.p.write(filepath.Join(w.sync, "release"), "")
 	blocked := w.blocked
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if state := w.state(blocked); state == "awaiting_close" || state == "failed" {
 			w.blocked = ""
 			return
@@ -393,14 +393,14 @@ func (w *includedWalk) state(step string) string { return w.p.status(w.id, step)
 // for the other's marker, so a serial start ends in a failed step.
 func (w *includedWalk) mutual(script, self, other string) string {
 	return `touch "` + filepath.Join(w.sync, self) + `"; i=0; while [ ! -f "` +
-		filepath.Join(w.sync, other) + `" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done; test -f "` +
+		filepath.Join(w.sync, other) + `" ] && [ $i -lt 2000 ]; do i=$((i+1)); sleep 0.05; done; test -f "` +
 		filepath.Join(w.sync, other) + `" || exit 3; ` + script
 }
 
 // block wraps a script so the walk can act while the step runs.
 func (w *includedWalk) block(script string) string {
 	return `i=0; while [ ! -f "` + filepath.Join(w.sync, "release") +
-		`" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done; test -f "` +
+		`" ] && [ $i -lt 2000 ]; do i=$((i+1)); sleep 0.05; done; test -f "` +
 		filepath.Join(w.sync, "release") + `" || exit 3; ` + script
 }
 

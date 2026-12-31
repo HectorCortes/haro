@@ -44,7 +44,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          # The macOS runners have three slow processors, and the end-to-end
+          # tests keep them busy for more than ten minutes: two share the work.
+          - {os: macos-latest, run: bash scripts/test-part.sh 1 2, part: 1 of 2}
+          - {os: macos-latest, run: bash scripts/test-part.sh 2 2, part: 2 of 2}
+          - {os: windows-latest, run: go test ./..., part: all}
+    name: other-systems (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -59,10 +65,8 @@ jobs:
       - name: Build
         run: go build ./...
 
-      # The end-to-end tests start thousands of processes, which is slow on
-      # the macOS runners: the default limit of 10 minutes is not enough there.
       - name: Tests
-        run: go test ./... -timeout 20m
+        run: ${{ matrix.run }}
 
   lint:
     runs-on: ubuntu-latest
