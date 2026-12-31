@@ -31,7 +31,13 @@ type Harness struct {
 	Env    map[string]string `yaml:"env"`
 	// Optional lists tools, by name or pattern, whose denial is recorded but
 	// does not fail a step.
-	Optional []string `yaml:"optional"`
+	Optional      []string `yaml:"optional"`
+	PersonalSetup *bool    `yaml:"personal_setup"`
+}
+
+// NoPersonalSetup reports whether the project opts out of personal setup.
+func (h Harness) NoPersonalSetup() bool {
+	return h.PersonalSetup != nil && !*h.PersonalSetup
 }
 
 // Git lists the git commands an agent may use. In the configuration it is a

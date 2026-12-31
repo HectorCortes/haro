@@ -44,6 +44,7 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
 - `failed`: read `reason` and `message`. For `permission_denied`, the agent needed something that cannot be approved during a run; `message` says what. Ask the user before changing any permission.
   - Run `haro doctor` after `no_agent_available` or an `agent_failed` that points to a missing, outdated, or signed-out CLI. For usage limits, run `haro quota`.
   - `reported_failure`: the agent says the work is not right; see `findings` in its `result`. Reopen the step that must fix it, or repeat this one with `--feedback` if the agent is wrong. The step cannot be completed. Only if the user decides to go on without it, use `haro step skip <execution> <step> --reason "<text>"`; the report shows it as skipped.
+  - If Claude Code reports a missing tool with `harnesses.claude.personal_setup: false`, ask the user before adding it to `harnesses.claude.allow` and repeating the step. Use `Skill` for skills and `Agent` for subagents.
   - `invalid_result`: the agent did not leave a valid result. Run the step again.
   - `invalid_items`: the list that later steps are repeated for is not valid; `message` says why. Run the step again.
 

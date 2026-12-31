@@ -652,7 +652,7 @@ func (s *session) invocation(c workflow.Candidate, access []agent.Access, scratc
 		}
 	}
 	in := agent.Invocation{Model: c.Model, Effort: c.Effort, Agent: h.Agent, Allow: h.Allow, Git: h.Git, Haro: self, AnyCommand: s.cfg.Commands.Allow != "", Forbid: s.cfg.Commands.Forbid,
-		Worktree: s.active().Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env}
+		Worktree: s.active().Dir, Checkout: s.offLimits(), Access: places, Commands: commands, Scratch: scratch, Env: h.Env, NoPersonalSetup: h.NoPersonalSetup()}
 	if usable, _ := s.agents[c.Harness].Scratch(in); !usable {
 		in.Scratch = ""
 	}

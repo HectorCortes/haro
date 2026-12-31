@@ -17,6 +17,10 @@ harnesses:
     # Tools whose denial is only recorded: you are not asked about them. For
     # example "mcp__*", if your personal setup adds tools the work does not need.
     optional: []
+    # Leaves out personal instructions, MCP servers and skills by default.
+    # Deny rules, hooks and sign-in still apply. Name extra tools in allow,
+    # including Skill for skills. Haro v0.7.0 and earlier reject this setting.
+    personal_setup: false
   opencode:
     # OpenCode agent to use. Its permissions are set in opencode.json.
     agent: build

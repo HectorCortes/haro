@@ -82,7 +82,7 @@ func TestExecutionContinuesWithPreviousBuild(t *testing.T) {
 	if *baseBin == "" {
 		t.Skip("set -base to a v0.7.0 build")
 	}
-	p := newFlow(t)
+	p := newFlowWith(t, *baseBin)
 	id, _, _ := p.start()
 	p.step("awaiting_close", id, "design")
 	old := func(args ...string) string {

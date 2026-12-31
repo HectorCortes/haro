@@ -46,15 +46,14 @@ func hookArg(in agent.Invocation) string {
 	return policy.New(in, (Adapter{}).Git(in), editsWorktree(in), ask).Encode()
 }
 
-// hookSettings makes Claude Code run Haro before each command.
-func hookSettings(in agent.Invocation) string {
+// hooks makes Claude Code run Haro before each command.
+func hooks(in agent.Invocation) map[string]any {
 	run := "'" + strings.ReplaceAll(filepath.ToSlash(in.Haro), "'", `'\''`) + "' hook claude " + hookArg(in)
 	type obj = map[string]any
-	data, _ := json.Marshal(obj{"hooks": obj{"PreToolUse": []obj{{
+	return obj{"PreToolUse": []obj{{
 		"matcher": "Bash",
 		"hooks":   []obj{{"type": "command", "command": run, "timeout": 10}},
-	}}}})
-	return string(data)
+	}}}
 }
 
 // Hook decides on one command. When the policy does not, it answers nothing, and
