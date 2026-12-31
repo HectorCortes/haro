@@ -12,6 +12,10 @@ Review follow-up. Once all the writers are closed, Haro restores a waiting conso
 
 Regression tests reproduced all four stuck repair states, a fresh conflict left behind by an unchanged relist, missing snapshot refs and status errors, lost attribution, and acceptance of an unknown agent field. Additional scenarios exercise stored workflows without a consolidator, a changed item during a conflict, a consolidation waiting after an earlier item reopens while a third item writes, and branch movement during the agent run.
 
+Final review follow-up. Shared `refs/haro/<execution>/<step>/<role>` replace the per-worktree refs so garbage collection can run from any checkout. The previous value of a role stays pinned until the new record is published. Haro clears the refs after close or folder cleanup and checks for leftover refs when the execution finishes. Cancellation preserves the records and refs for `resume`, since `cancel` is resumable.
+
+Writer closure now records the consolidation decision in the same transaction. The last clean or manual close skips consolidation, and accepting a consolidator's solution completes it. A relist of unchanged work preserves the consolidation state, including awaiting close and awaiting approval. Rewriting the writer or changing the item clears repair feedback for the previous work and keeps the item-wide attempt budget.
+
 The included-workflow `parallel` setting and `consolidate: author` remain later work. A real-agent rehearsal remains required before release.
 
 ## Verification

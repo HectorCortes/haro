@@ -246,5 +246,5 @@ The first release with any of them needs a rehearsal with real agents that inclu
 ## Progress
 
 - PR 1a adds parallel list items and ordered joins with reopen or skip on conflict. PR 1b retains those choices and adds manual resolution and `consolidate: ask`.
-- PR 2 adds conflict-only consolidation with the writer's agents by default, an optional agent and instruction configuration, and an attempt budget with manual approval for one more.
+- PR 2 adds conflict-only consolidation with configurable agents and instructions, an attempt budget, and shared Git refs for recovery snapshots. A new writer close decides consolidation again, while restoring unchanged work keeps its state and repair feedback.
 - PR 1b adds marked conflict folders, manual closes, join results in reports, and warnings for unchecked joined code. See [the PR 1b log](parallel-writing-pr1b.md).

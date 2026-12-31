@@ -249,7 +249,12 @@ func (s *session) relistGroup(group *workflow.Step, items []workflow.Item, chang
 				note(&changes.Added, it.ID)
 			case !st.Item.SameWork(it):
 				st.Status, st.Reason = pending, ""
+				if def.Consolidator {
+					st.Feedback = ""
+				}
 				note(&changes.Changed, it.ID)
+			case def.Consolidator:
+				st = s.consolidationAfterClose(st, "", nil)
 			case st.Status == pending && st.Reason == wasClosed:
 				st.Status, st.Reason = completed, ""
 				note(&changes.Kept, it.ID)

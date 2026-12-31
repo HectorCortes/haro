@@ -354,10 +354,6 @@ func (e *Engine) tryOpen(ctx context.Context, id string) (*session, error) {
 		return nil, err
 	}
 	s.settleJoins(ctx)
-	if err := s.restoreConsolidations(ctx); err != nil {
-		l.Release()
-		return nil, err
-	}
 	return s, nil
 }
 
@@ -959,7 +955,7 @@ func (e *Engine) Status(ctx context.Context, id string) (*StatusView, error) {
 		if st.Status == running {
 			return true
 		}
-		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID) || s.consolidationNeedsRestore(st)
+		return st.Status == awaitingClose && s.closesItself(&st) || isPart(s.flow.Step(st.ID)) && s.hasJoin(st.ID)
 	})
 	if needsSettle {
 		// If the lock is free a process died: settle it before reporting. The
@@ -1249,10 +1245,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if err := s.checkConsolidationBudget(ctx, def); err != nil {
 		return nil, err
 	}
-	var resetConsolidation *store.Step
-	if k := s.consolidator(def); k != nil && (k.Status == skipped || s.conflictWriter(s.flow.Step(k.ID)) == st) {
-		resetConsolidation = k
-	}
+	resetConsolidation := s.consolidator(def)
 	view := &ReopenView{Reopened: step, Reset: []string{}}
 	// Stale ones have a session that knows the old work, or were closed before
 	// something else than their list changed.
@@ -1263,6 +1256,9 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			continue
 		}
 		dDef := s.flow.Step(d.ID)
+		if dDef.Consolidator && s.remakesList(step, d.ID) && s.otherWritersClosed(dDef, "") {
+			continue
+		}
 		resetSkipped := dDef.Consolidator && (d.Reason == cleanJoin || d.Reason == manualJoin) && !s.remakesList(step, d.ID)
 		if s.flow.Ancestors(d.ID)[step] && d.Status != pending && (d.Status != skipped || resetSkipped) {
 			reset = append(reset, d)
@@ -1282,7 +1278,9 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		if err := s.retirePart(st); err != nil {
 			return nil, err
 		}
-		_ = os.Remove(s.partConflictPath(step))
+		if err := s.clearPartConflict(ctx, step); err != nil {
+			return nil, err
+		}
 		_ = os.Remove(s.copyMarker(step))
 		_ = os.Remove(s.partCopiedPath(step))
 	}
@@ -1291,6 +1289,11 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			if err := s.retirePart(d); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if resetConsolidation != nil {
+		if err := s.retirePart(resetConsolidation); err != nil {
+			return nil, err
 		}
 	}
 	err = s.st.Update(ctx, func(tx *store.Tx) {
@@ -1327,9 +1330,6 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		}
 	})
 	if err != nil {
-		return nil, err
-	}
-	if err := s.restoreConsolidations(ctx); err != nil {
 		return nil, err
 	}
 	view.State, err = s.view(ctx)

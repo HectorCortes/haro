@@ -124,7 +124,7 @@ func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Ste
 	}
 	if record.Edited {
 		record.Seen = snapshot
-		return s.writePartConflict(ctx, repo, writer.ID, record)
+		return s.writePartConflict(ctx, writer.ID, record)
 	}
 	return nil
 }
@@ -173,7 +173,7 @@ func (s *session) seeConsolidationFolder(ctx context.Context, writer *store.Step
 	if err != nil {
 		return err
 	}
-	if err := s.writePartConflict(ctx, repo, writer.ID, record); err != nil {
+	if err := s.writePartConflict(ctx, writer.ID, record); err != nil {
 		return err
 	}
 	if check {
@@ -650,77 +650,27 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 	return nil
 }
 
-func (s *session) consolidationNeedsRestore(st store.Step) bool {
-	if st.Status != pending || (st.Reason != "" && st.Reason != joinConflict && st.Reason != manualJoin && st.Reason != wasClosed) {
-		return false
+// A real close supersedes the previous decision and any repair of that work.
+// Restoring unchanged work from a list preserves the decision and its feedback.
+func (s *session) consolidationAfterClose(st store.Step, writer string, result *StepResult) store.Step {
+	if result == nil || st.Status == running {
+		return st
 	}
-	def := s.flow.Step(st.ID)
-	return def.Consolidator && !slices.ContainsFunc(def.DependsOn, func(id string) bool {
-		writer, _, err := s.step(id)
-		return err != nil || !done(writer.Status)
-	})
+	st.Status, st.Reason, st.Feedback, st.Commit = pending, "", "", ""
+	if result.consolidatedBy == st.ID {
+		st.Status = completed
+	} else if s.otherWritersClosed(s.flow.Step(st.ID), writer) {
+		st.Status, st.Reason = skipped, cleanJoin
+		if result.joinedByHand {
+			st.Reason = manualJoin
+		}
+	}
+	return st
 }
 
-// restoreConsolidations also runs when reopening an execution. A writer may
-// become completed when a list is restored, without going through joinPart.
-func (s *session) restoreConsolidations(ctx context.Context) error {
-	var waiting []*store.Step
-	for i := range s.steps {
-		if st := &s.steps[i]; s.consolidationNeedsRestore(*st) {
-			waiting = append(waiting, st)
-		}
-	}
-	if len(waiting) == 0 {
-		return nil
-	}
-	events, err := s.st.Events(ctx, s.exec.ID)
-	if err != nil {
-		return err
-	}
-	for _, st := range waiting {
-		if err := restoreConsolidation(st, events); err != nil {
-			return err
-		}
-	}
-	return s.st.Update(ctx, func(tx *store.Tx) {
-		for _, st := range waiting {
-			tx.SaveStep(s.exec.ID, st)
-			if st.Status == skipped {
-				tx.Event(s.exec.ID, st.ID, "step_skipped", map[string]any{"reason": st.Reason})
-			}
-		}
+func (s *session) otherWritersClosed(def *workflow.Step, writer string) bool {
+	return !slices.ContainsFunc(def.DependsOn, func(id string) bool {
+		st, _, err := s.step(id)
+		return id != writer && (err != nil || !done(st.Status))
 	})
-}
-
-func restoreConsolidation(st *store.Step, events []store.Event) error {
-	if st.Reason == manualJoin {
-		st.Status = skipped
-		return nil
-	}
-	var decision *store.Event
-	for _, event := range slices.Backward(events) {
-		if event.Step != st.ID {
-			continue
-		}
-		switch event.Type {
-		case "step_reopened", "step_skipped":
-			if decision == nil {
-				decision = &event
-			}
-		case "step_completed":
-			st.Status, st.Reason, st.Feedback = completed, "", ""
-			if decision != nil && decision.Type == "step_reopened" {
-				var detail struct{ Feedback, Reason string }
-				if err := json.Unmarshal(decision.Detail, &detail); err != nil {
-					return err
-				}
-				if detail.Reason != joinConflict {
-					st.Status, st.Reason, st.Feedback = pending, reopenedConsolidation, detail.Feedback
-				}
-			}
-			return nil
-		}
-	}
-	st.Status, st.Reason, st.Feedback = skipped, cleanJoin, ""
-	return nil
 }

@@ -169,7 +169,7 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	}
 	if count != join.ConflictEvents {
 		join.ConflictEvents = count
-		if err := s.writeJoin(ctx, repo, st.ID, join); err != nil {
+		if err := s.writeJoin(ctx, st.ID, join); err != nil {
 			return err
 		}
 	}
@@ -210,30 +210,31 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	} else if err := s.saveConflictPatch(ctx, st.ID, repo, &record, join.ConsolidatedBy != ""); err != nil {
 		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
 	}
-	if err := s.writePartConflict(ctx, repo, st.ID, &record); err != nil {
+	if err := s.writePartConflict(ctx, st.ID, &record); err != nil {
 		return err
 	}
 	if err := s.saveConflictState(ctx, st, &record, &join.ConflictEvents); err != nil {
 		return err
 	}
-	if err := s.clearJoin(st.ID); err != nil {
+	if err := s.clearJoin(ctx, st.ID); err != nil {
 		return err
 	}
 	return s.conflictAnswer(ctx, st, repo.Dir, &record)
 }
 
-func (s *session) writePartConflict(ctx context.Context, repo gitrepo.Repo, step string, record *partConflictRecord) error {
-	if err := repo.KeepPartObjects(ctx, map[string]string{
-		"base": record.Base, "original": record.Original, "tip": record.Tip,
-		"marked": record.Marked, "seen": record.Seen,
-	}); err != nil {
+func (r partConflictRecord) objects() map[string]string {
+	return map[string]string{"base": r.Base, "original": r.Original, "tip": r.Tip, "marked": r.Marked, "seen": r.Seen}
+}
+
+func (s *session) writePartConflict(ctx context.Context, step string, record *partConflictRecord) error {
+	return s.writePartState(ctx, step, s.partConflictPath(step), record, record.objects())
+}
+
+func (s *session) clearPartConflict(ctx context.Context, step string) error {
+	if err := os.Remove(s.partConflictPath(step)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	return writeOnce(s.partConflictPath(step), string(data))
+	return s.syncPartObjects(ctx, step)
 }
 
 func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitrepo.Repo, record *partConflictRecord, consolidated bool) error {
@@ -305,7 +306,7 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 		}
 		// Journal this restoration too. An empty Tip distinguishes it from the
 		// completed conflict transition and lets recovery finish the reset.
-		if err := s.writeJoin(ctx, repo, st.ID, partJoin{Base: record.Base, Original: record.Original, Attempt: st.Attempt}); err != nil {
+		if err := s.writeJoin(ctx, st.ID, partJoin{Base: record.Base, Original: record.Original, Attempt: st.Attempt}); err != nil {
 			return nil, err
 		}
 		_, err := s.recoverPart(ctx, st.ID)

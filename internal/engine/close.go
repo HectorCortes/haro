@@ -159,7 +159,7 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	if isPart(def) {
-		if err := s.clearClosedPartJoin(st.ID); err != nil {
+		if err := s.clearClosedPartJoin(context.WithoutCancel(ctx), st.ID); err != nil {
 			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not clear the recorded join of %s: %v", st.ID, err))
 		}
 	}
@@ -190,16 +190,10 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		}
 	}
 	id := s.exec.ID
-	var k *store.Step
+	k := s.consolidator(s.flow.Step(st.ID))
 	var closedK store.Step
-	if res.consolidatedBy != "" {
-		var err error
-		k, _, err = s.step(res.consolidatedBy)
-		if err != nil {
-			return err
-		}
-		closedK = *k
-		closedK.Status, closedK.Reason, closedK.Commit = completed, "", ""
+	if k != nil {
+		closedK = s.consolidationAfterClose(*k, st.ID, res)
 	}
 	err := s.st.Update(ctx, func(tx *store.Tx) {
 		for _, a := range artifacts {
@@ -209,22 +203,22 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 			tx.PlaceSteps(id, steps)
 		}
 		tx.SaveStep(id, &closed)
-		if k == nil {
-			if waiting := s.consolidator(s.flow.Step(st.ID)); waiting != nil && !done(waiting.Status) && res.joinedByHand {
-				waiting.Status, waiting.Reason = pending, manualJoin
-				tx.SaveStep(id, waiting)
-			}
-		} else {
+		if k != nil {
 			tx.SaveStep(id, &closedK)
-			tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
+			switch closedK.Status {
+			case completed:
+				tx.Event(id, k.ID, "step_completed", map[string]any{"attempt": k.Attempt, "writer": st.ID, "changes": res.consolidationChanges})
+			case skipped:
+				tx.Event(id, k.ID, "step_skipped", map[string]any{"reason": closedK.Reason})
+			}
 		}
 		tx.SaveExecution(&execution)
 		detail := map[string]any{"attempt": st.Attempt, "commit": closed.Commit, "not_in_branch": res.NotInBranch}
 		if res.joinedByHand {
 			detail["joined"] = "by_hand"
 		}
-		if k != nil {
-			detail["joined_by"] = k.ID
+		if res.consolidatedBy != "" {
+			detail["joined_by"] = res.consolidatedBy
 			if !res.joinedByHand {
 				detail["joined"] = "consolidated"
 			}
@@ -242,11 +236,9 @@ func (s *session) recordClose(ctx context.Context, st *store.Step, head, previou
 		*k = closedK
 	}
 	if len(lists) > 0 {
-		if err := s.read(context.WithoutCancel(ctx)); err != nil {
-			return err
-		}
+		return s.read(context.WithoutCancel(ctx))
 	}
-	return s.restoreConsolidations(context.WithoutCancel(ctx))
+	return nil
 }
 
 func (res *StepResult) joinEvidence(join partJoin) {
@@ -296,11 +288,7 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	if err != nil || len(lists) == 0 {
 		return err
 	}
-	ctx = context.WithoutCancel(ctx)
-	if err := s.read(ctx); err != nil {
-		return err
-	}
-	return s.restoreConsolidations(ctx)
+	return s.read(context.WithoutCancel(ctx))
 }
 
 func discardedChangesWarning(step, branch, evidence string, changes []string) string {
@@ -747,14 +735,17 @@ func (s *session) editedCopies(dir string, before map[string]string) (string, er
 // finish removes the scratch folders of the closed steps, and the worktree once
 // everything is closed and saved.
 func (s *session) finish(ctx context.Context) (*StatusView, error) {
-	if err := s.restoreConsolidations(ctx); err != nil {
-		return nil, err
-	}
 	ctx = context.WithoutCancel(ctx)
 	warnings := s.cleanScratch(ctx)
 	warnings = append(warnings, s.cleanCopies(ctx)...)
+	finished := s.status() == completed
+	if finished && parallelGroup(s.flow) != "" {
+		if err := s.cleanExecutionPartObjects(ctx); err != nil {
+			warnings = append(warnings, "could not clean the execution's snapshot refs: "+err.Error())
+		}
+	}
 	var warning string
-	if s.status() == completed && exists(s.wt.Dir) {
+	if finished && exists(s.wt.Dir) {
 		reason, err := s.unsaved(ctx)
 		if err == nil && reason == "" && len(s.undeclaredArtifacts()) > 0 {
 			leftover := s.runDir(s.exec.ID, "leftover")

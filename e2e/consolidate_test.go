@@ -17,6 +17,7 @@ func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
 			t.Parallel()
 			p, id, _ := parallelConflictProject(t, "")
 			const k = "consolidate@t2"
+			var outside string
 			p.fails("join_conflict", "step", "complete", id, "implement@t2")
 			p.agent(k, `echo solution > app.txt; touch broken`)
 			p.closed(id, k)
@@ -30,25 +31,36 @@ func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
 				p.agent(k, `rm broken`)
 				p.step(state, id, k)
 			default:
-				outside := p.folder("outside")
+				outside = p.folder("outside")
 				p.agent(k, `DENY_READ="`+outside+`/notes.txt"; RESULT='{"outcome":"needs_access","summary":"needs notes","findings":[]}'`)
 				p.step("awaiting_approval", id, k)
 				if state == "access_approved" {
 					p.ok("step", "allow", id, k, "--path", outside)
 				}
 			}
+			contains(t, "original repair feedback", p.prompt(k), "remove the broken file")
 			p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "reissue the same list")
 			p.list(items("t1=", "t2="))
 			p.closed(id, "specify")
 			want(t, "writer restored", p.status(id, "implement@t2"), "completed")
+			wantState := state
+			if state == "access_approved" {
+				wantState = "pending"
+			}
+			want(t, "consolidator retained", p.status(id, k), wantState)
 			next := get(p.ok("status", id), "next")
 			contains(t, "repair still offered", next, k)
-			if strings.Contains(next, "step allow "+id+" "+k) {
-				p.ok("step", "allow", id, k)
+			if state == "awaiting_approval" {
+				p.ok("step", "allow", id, k, "--path", outside)
 			}
-			p.agent(k, `rm broken`)
-			p.closed(id, k)
-			contains(t, "original repair feedback", p.prompt(k), "remove the broken file")
+			if state != "awaiting_close" {
+				if strings.Contains(next, "step allow "+id+" "+k) && state != "awaiting_approval" {
+					p.ok("step", "allow", id, k)
+				}
+				p.agent(k, `rm broken`)
+				p.step("awaiting_close", id, k)
+			}
+			p.ok("step", "complete", id, k)
 			p.step("completed", id, "test@t2")
 			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
 		})
@@ -63,25 +75,118 @@ func TestConsolidationSnapshotsSurviveGC(t *testing.T) {
 			if state == "ask" {
 				policy = "\n    consolidate: ask"
 			}
-			p, id, _ := parallelConflictProject(t, policy)
+			p, id, main := parallelConflictProject(t, policy)
 			conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
-			dir := get(conflict, "error.details.worktree")
+			if get(conflict, "error.details.worktree") == "" {
+				t.Fatal("missing conflict worktree")
+			}
 			if state == "after attempt" {
 				p.agent("consolidate@t2", `echo draft > app.txt; RESULT='{"outcome":"fail","summary":"needs another try","findings":[]}'`)
 				p.step("failed", id, "consolidate@t2")
 			}
-			p.git("-C", dir, "gc", "--prune=now")
-			contains(t, "snapshots retained in worktree refs", p.git("-C", dir, "for-each-ref", "refs/worktree/haro/"), "refs/worktree/haro/")
-			want(t, "snapshots are private to the writer worktree", p.git("for-each-ref", "refs/worktree/haro/"), "")
+			p.git("gc", "--prune=now")
+			p.git("-C", main, "gc", "--prune=now")
+			contains(t, "snapshots retained in shared refs", p.git("for-each-ref", "refs/haro/"), "refs/haro/"+id+"/implement@t2/")
 			p.ok("status", id)
 			if state == "ask" {
 				p.ok("step", "allow", id, "consolidate@t2")
 			}
 			p.agent("consolidate@t2", `echo solution > app.txt`)
 			p.step("awaiting_close", id, "consolidate@t2")
-			p.git("-C", dir, "gc", "--prune=now")
+			p.git("gc", "--prune=now")
+			p.git("-C", main, "gc", "--prune=now")
 			p.ok("status", id)
 			p.ok("step", "complete", id, "consolidate@t2")
+			want(t, "closed part refs removed", p.git("for-each-ref", "refs/haro/"+id+"/implement@t2/"), "")
+			p.step("completed", id, "test@t2")
+			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+			want(t, "snapshot refs removed", p.git("for-each-ref", "refs/haro/"), "")
+		})
+	}
+}
+
+func TestConsolidationWriterCloseDecidesState(t *testing.T) {
+	for _, state := range []string{"pending", "failed", "awaiting_approval", "access_approved", "cancelled"} {
+		for _, join := range []string{"git", "hand", "consolidator"} {
+			t.Run(state+"/"+join, func(t *testing.T) {
+				t.Parallel()
+				p, id, main := parallelConflictProject(t, "")
+				const k, writer = "consolidate@t2", "implement@t2"
+				conflict := p.fails("join_conflict", "step", "complete", id, writer)
+				switch state {
+				case "failed":
+					p.agent(k, `RESULT='{"outcome":"fail","summary":"failed","findings":[]}'`)
+					p.step("failed", id, k)
+				case "awaiting_approval", "access_approved":
+					outside := p.folder("outside")
+					p.agent(k, `DENY_READ="`+outside+`/notes.txt"; RESULT='{"outcome":"needs_access","summary":"needs notes","findings":[]}'`)
+					p.step("awaiting_approval", id, k)
+					if state == "access_approved" || join == "consolidator" {
+						p.ok("step", "allow", id, k, "--path", outside)
+					}
+				case "cancelled":
+					p.agent(k, `touch "$FAKE/solving"; sleep 60`)
+					p.ok("step", "run", id, k, "--detach")
+					waitFor(t, "agent is solving", func() bool { return isThere(filepath.Join(p.fake, "solving")) })
+					p.ok("step", "cancel", id, k)
+				}
+				switch join {
+				case "git":
+					p.outsideCommit(main, "app.txt", "second")
+					p.ok("step", "complete", id, writer)
+				case "hand":
+					p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "by hand\n")
+					p.ok("step", "complete", id, writer, "--accept-changes")
+				case "consolidator":
+					p.agent(k, `echo solution > app.txt`)
+					p.closed(id, k)
+				}
+				status, reason := stepState(t, p, id, k)
+				switch join {
+				case "git":
+					want(t, "consolidation skipped", status, "skipped")
+					want(t, "skip reason", reason, "joined without a conflict")
+				case "hand":
+					want(t, "consolidation skipped", status, "skipped")
+					want(t, "skip reason", reason, "solved by hand")
+				default:
+					want(t, "consolidation completed", status, "completed")
+				}
+				p.fails("invalid_state", "step", "run", id, k)
+				p.step("completed", id, "test@t2")
+				want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+			})
+		}
+	}
+}
+
+func TestConsolidationDropsRepairWhenWorkIsRewritten(t *testing.T) {
+	for _, rewrite := range []string{"writer reopened", "item changed"} {
+		t.Run(rewrite, func(t *testing.T) {
+			t.Parallel()
+			p, id, _ := parallelConflictProject(t, "")
+			const k, writer = "consolidate@t2", "implement@t2"
+			p.fails("join_conflict", "step", "complete", id, writer)
+			p.agent(k, `echo solution > app.txt; touch broken`)
+			p.closed(id, k)
+			p.step("failed", id, "test@t2")
+			p.ok("step", "reopen", id, k, "--cascade", "--feedback", "old repair feedback")
+			p.agent(k, `RESULT='{"outcome":"fail","summary":"repair failed","findings":[]}'`)
+			p.step("failed", id, k)
+			if rewrite == "writer reopened" {
+				p.ok("step", "reopen", id, writer, "--cascade", "--feedback", "rewrite the work")
+			} else {
+				p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "change the item")
+				p.list(items("t1", "t2=Revised item"))
+				p.closed(id, "specify")
+			}
+			p.fails("invalid_state", "step", "run", id, k)
+			p.writer("t2", "rm broken; echo revised > revised.txt")
+			p.item(id, "t2")
+			status, reason := stepState(t, p, id, k)
+			want(t, "consolidator skipped", status, "skipped")
+			want(t, "clean join", reason, "joined without a conflict")
+			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
 		})
 	}
 }
@@ -322,7 +427,8 @@ func TestConsolidationRecoversClosing(t *testing.T) {
 			p.step("awaiting_close", id, "consolidate@t2")
 			args := []string{"step", "complete", id, "consolidate@t2"}
 			killPartCommand(t, p, args, phase)
-			p.git("-C", filepath.Dir(file), "gc", "--prune=now")
+			p.git("gc", "--prune=now")
+			p.git("-C", main, "gc", "--prune=now")
 			if phase == "cherry-pick --no-commit" {
 				want(t, "step awaits acceptance", p.status(id, "consolidate@t2"), "awaiting_close")
 				want(t, "solution restored", p.read(file), "solution\n")
