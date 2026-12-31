@@ -198,6 +198,9 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		}
 	}
 	if err := writeOnce(marker, commit); err != nil {
+		if retired != nil {
+			err = errors.Join(err, s.saveRetiredPart(def.ID, *retired))
+		}
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
 	}

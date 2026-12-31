@@ -60,6 +60,9 @@ func TestParallelByHandRecovery(t *testing.T) {
 				}
 				p.fails("commit_failed", args...)
 				want(t, "hook preserves solution", p.read(file), "solution\n")
+				status := p.ok("status", id)
+				want(t, "resolved conflict reason cleared", get(getStep(status, "implement@t2"), "reason"), "")
+				contains(t, "retry the manual close", get(status, "next"), "haro step complete "+id+" implement@t2 --accept-changes")
 				if err := os.Remove(hook); err != nil {
 					t.Fatal(err)
 				}
@@ -227,6 +230,48 @@ func TestParallelUntouchedConflictCanRetryAfterBranchMoves(t *testing.T) {
 	contains(t, "Git joined", get(p.ok("report", id), "steps"), "by_git")
 }
 
+func TestParallelUntouchedConflictRetryRefusedByHook(t *testing.T) {
+	t.Parallel()
+	p, id, main := parallelByHand(t)
+	dir := get(p.partStatus(id, "t2"), "worktree")
+	p.write(filepath.Join(dir, "extra.txt"), "second part\n")
+	args := []string{"step", "complete", id, "implement@t2"}
+	p.fails("join_conflict", args...)
+	p.outsideCommit(main, "app.txt", "second")
+	hook := filepath.Join(p.dir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p.fails("commit_failed", args...)
+	status := p.ok("status", id)
+	want(t, "old conflict reason cleared", get(getStep(status, "implement@t2"), "reason"), "")
+	contains(t, "retry the close", get(status, "next"), "haro step complete "+id+" implement@t2")
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	p.ok(args...)
+}
+
+func TestParallelByHandSettlesRecordedClose(t *testing.T) {
+	t.Parallel()
+	p, id, _ := parallelByHand(t)
+	args := []string{"step", "complete", id, "implement@t2"}
+	conflict := p.fails("join_conflict", args...)
+	dir := get(conflict, "error.details.worktree")
+	step := filepath.Join(p.run(id), "steps", "implement@t2")
+	record := p.read(step + ".conflict")
+	p.write(filepath.Join(dir, "app.txt"), "solution\n")
+	// Retain the folder after the close and reconstruct the files a kill
+	// immediately after recording the close would leave behind.
+	remove := partGitWrapper(t, p, "merge --ff-only", fmt.Sprintf("cp %q %q; echo 'keep the folder' > %q", step+".join", step+".saved", step+".evidence-error"))
+	p.ok(append(args, "--accept-changes")...)
+	remove()
+	p.write(step+".join", p.read(step+".saved"))
+	p.write(step+".conflict", record)
+	want(t, "completed part has no conflicts", get(p.partStatus(id, "t2"), "conflicts"), "")
+	want(t, "the folder is still present", p.read(filepath.Join(dir, "app.txt")), "solution\n")
+}
+
 func TestParallelUncheckedWarning(t *testing.T) {
 	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
@@ -258,7 +303,8 @@ func TestParallelByHandLeave(t *testing.T) {
 			want(t, "cancel and resume preserve edits", p.read(path), half)
 			switch action {
 			case "skip":
-				p.ok("step", "skip", id, "implement@t2", "--reason", "leave it out")
+				result := p.ok("step", "skip", id, "implement@t2", "--reason", "leave it out")
+				contains(t, "saved resolution warning", get(result, "warnings"), "by-hand.patch")
 				contains(t, "left out", get(p.ok("report", id), "steps"), "left_out")
 			case "reopen":
 				p.ok("step", "reopen", id, "implement@t2")
@@ -278,6 +324,25 @@ func TestParallelByHandLeave(t *testing.T) {
 			contains(t, "user patch", p.read(filepath.Join(filepath.Dir(patch), "by-hand.patch")), "+partial")
 		})
 	}
+}
+
+func TestParallelByHandLeaveAfterInterruptedReplacement(t *testing.T) {
+	t.Parallel()
+	p, id, _ := parallelByHand(t)
+	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	agent := get(conflict, "error.details.agent_changes")
+	dir := get(conflict, "error.details.worktree")
+	p.write(filepath.Join(dir, "app.txt"), "my solution\n")
+	second := filepath.Join(filepath.Dir(filepath.Dir(agent)), "2")
+	interruptPart(t, p, []string{"step", "run", id, "implement@t2", "--feedback", "rewrite"}, "status --porcelain=v1",
+		fmt.Sprintf("if test -d %q; then kill -KILL \"$PPID\"; fi", second))
+	if isThere(filepath.Join(second, "changes.patch")) {
+		t.Fatal("interrupted attempt unexpectedly saved a patch")
+	}
+	result := p.ok("step", "skip", id, "implement@t2", "--reason", "leave it out")
+	manual := filepath.Join(filepath.Dir(agent), "by-hand.patch")
+	contains(t, "warning names the conflict attempt's patches", get(result, "warnings"), agent, manual)
+	contains(t, "user patch", p.read(manual), "+my solution")
 }
 
 func TestParallelRetiresUnjoinedPart(t *testing.T) {
@@ -353,6 +418,25 @@ func TestParallelNestedRepository(t *testing.T) {
 			want(t, "nested path", get(failure, "error.details.files"), "[nested]")
 			contains(t, "nested diagnostic", get(failure, "error.message"), "nested: another git repository; its content cannot be committed")
 		})
+	}
+}
+
+func TestParallelIgnoredNestedRepository(t *testing.T) {
+	t.Parallel()
+	p := parallelFixture(t, "true")
+	p.write(".haro/config.yaml", "version: 1\nworktree:\n  ignore: [tools]\n")
+	p.commit("ignore local tools")
+	p.writer("t1", "git init -q tools/dep && echo joined > app.txt")
+	id, main, _ := p.startParts()
+	p.step("awaiting_close", id, "implement@t1")
+	hook := filepath.Join(p.dir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ngit init -q .haro/artifacts/local\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p.ok("step", "complete", id, "implement@t1")
+	want(t, "work joined", p.read(filepath.Join(main, "app.txt")), "joined\n")
+	if isThere(filepath.Join(main, "tools")) || isThere(filepath.Join(main, ".haro/artifacts/local")) {
+		t.Fatal("excluded repositories reached the joined folder")
 	}
 }
 

@@ -726,9 +726,6 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if record != nil {
 					markedConflicts[st.ID] = true
 					step.Conflicts = record.Files
-					if st.Status == awaitingClose {
-						step.Reason = joinConflict
-					}
 				}
 			}
 		}
@@ -1114,7 +1111,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 		}
 		st, def, err := s.step(step)
-		if err != nil || !isPart(def) || st.Reason != joinConflict && !s.hasJoin(step) {
+		if err != nil || !isPart(def) || st.Reason != joinConflict && !s.hasJoin(step) && !exists(s.partConflictPath(step)) {
 			return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 		}
 	}
@@ -1133,7 +1130,7 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 	if s.exec.Cancelled {
 		return nil, s.cancelledError()
 	}
-	if strings.TrimSpace(feedback) == "" && st.Reason != joinConflict {
+	if strings.TrimSpace(feedback) == "" && st.Reason != joinConflict && (!isPart(def) || !exists(s.partConflictPath(step))) {
 		return nil, fail("feedback_required", "reopening a step needs feedback for the next attempt")
 	}
 	var blocked []string

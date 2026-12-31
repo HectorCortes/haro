@@ -59,7 +59,7 @@ func (e *Engine) CompleteStep(ctx context.Context, id, step, message string, acc
 			if err := s.partCloseBlocker(def); err != nil {
 				return nil, err
 			}
-			if err := checkPartIndex(ctx, repo, def.Group); err != nil {
+			if err := checkPartIndex(ctx, repo, def.Group, s.uncommitted()); err != nil {
 				return nil, err
 			}
 			conflict, err = s.checkPartResolution(ctx, st, acceptChanges)
@@ -144,10 +144,9 @@ func (s *session) closeStep(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	if isPart(def) {
-		if err := s.clearJoin(st.ID); err != nil {
-			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not remove the recorded join journal of %s: %v", st.ID, err))
+		if err := s.clearClosedPartJoin(st.ID); err != nil {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("could not clear the recorded join of %s: %v", st.ID, err))
 		}
-		_ = os.Remove(s.partConflictPath(st.ID))
 	}
 	return nil
 }

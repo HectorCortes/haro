@@ -41,12 +41,12 @@ func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree, group strin
 	return err
 }
 
-func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string) error {
+func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string, exclude []string) error {
 	links, err := repo.Gitlinks(ctx, "")
 	if err != nil {
 		return err
 	}
-	nested, err := repo.PartNestedRepositories(ctx, links)
+	nested, err := repo.PartNestedRepositories(ctx, links, exclude)
 	if err != nil {
 		return err
 	}
@@ -173,11 +173,15 @@ func (s *session) retirePart(st *store.Step) error {
 	if st.Attempt == 0 || exists(marker) {
 		return nil
 	}
-	data, err := json.Marshal(retiredPart{Attempt: st.Attempt, Joined: st.Status == completed})
+	return s.saveRetiredPart(st.ID, retiredPart{Attempt: st.Attempt, Joined: st.Status == completed})
+}
+
+func (s *session) saveRetiredPart(step string, retired retiredPart) error {
+	data, err := json.Marshal(retired)
 	if err != nil {
 		return err
 	}
-	return writeOnce(marker, string(data))
+	return writeOnce(s.partRetiredPath(step), string(data))
 }
 
 func (s *session) retiredPart(step string) (*retiredPart, error) {
@@ -235,20 +239,26 @@ func (s *session) leavePart(ctx context.Context, st *store.Step, replacing bool)
 		} else if exists(producedDir) {
 			s.partWarnings = append(s.partWarnings, fmt.Sprintf("the files produced by %s are saved in %s", st.ID, producedDir))
 		}
-		var changes []string
+		var patches []string
 		var reason string
 		if record != nil {
-			if err := s.savePartHandEdits(ctx, st, repo, record); err != nil {
+			evidence := s.evidenceDir(st.ID, record.Attempt)
+			var err error
+			patches, err = s.savePartHandEdits(ctx, repo, evidence, record)
+			if err != nil {
 				reason = "its changes could not be saved as a patch: " + err.Error()
 			}
-			changes = record.Files
 		} else {
+			var changes []string
 			changes, reason = s.saveCopyPatch(ctx, st.ID, st.Attempt, repo)
+			if len(changes) > 0 {
+				patches = []string{filepath.Join(s.evidenceDir(st.ID, st.Attempt), "changes.patch")}
+			}
 		}
 		if reason != "" {
 			reasons = append(reasons, reason)
-		} else if len(changes) > 0 {
-			s.partWarnings = append(s.partWarnings, fmt.Sprintf("the unjoined changes of %s are saved in %s", st.ID, filepath.Join(s.evidenceDir(st.ID, st.Attempt), "changes.patch")))
+		} else if len(patches) > 0 {
+			s.partWarnings = append(s.partWarnings, fmt.Sprintf("the unjoined changes of %s are saved in %s", st.ID, strings.Join(patches, " and ")))
 		}
 	}
 	if len(reasons) > 0 {
@@ -460,7 +470,7 @@ func (s *session) settleJoins(ctx context.Context) {
 
 func (s *session) settlePart(ctx context.Context, st *store.Step) error {
 	if st.Status == completed {
-		if err := s.clearJoin(st.ID); err != nil {
+		if err := s.clearClosedPartJoin(st.ID); err != nil {
 			return err
 		}
 		s.partWarnings = append(s.partWarnings, s.cleanCopies(ctx)...)
@@ -480,7 +490,7 @@ func (s *session) settlePart(ctx context.Context, st *store.Step) error {
 			return err
 		}
 		if recorded {
-			return s.clearJoin(st.ID)
+			return s.clearClosedPartJoin(st.ID)
 		}
 	}
 	head, err := s.recoverPart(ctx, st.ID)
@@ -511,12 +521,19 @@ func (s *session) settlePart(ctx context.Context, st *store.Step) error {
 		s.partWarnings = append(s.partWarnings, res.Warning)
 		s.partExcluded = append(s.partExcluded, res.NotInBranch...)
 	}
-	if err := s.clearJoin(st.ID); err != nil {
+	if err := s.clearClosedPartJoin(st.ID); err != nil {
 		return err
 	}
-	_ = os.Remove(s.partConflictPath(st.ID))
 	s.partWarnings = append(s.partWarnings, s.cleanCopies(ctx)...)
 	return nil
+}
+
+func (s *session) clearClosedPartJoin(step string) error {
+	// Keep the journal until settlement can also clear the conflict record.
+	if err := os.Remove(s.partConflictPath(step)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return s.clearJoin(step)
 }
 
 func (s *session) clearJoin(step string) error {
@@ -531,6 +548,14 @@ func (s *session) clearJoin(step string) error {
 func (s *session) joinPart(ctx context.Context, st *store.Step, message string, record *partConflictRecord) (head string, err error) {
 	if head, err := s.recoverPart(ctx, st.ID); head != "" || err != nil {
 		return head, err
+	}
+	if st.Reason == joinConflict {
+		if err := s.st.Update(ctx, func(tx *store.Tx) {
+			st.Reason = ""
+			tx.SaveStep(s.exec.ID, st)
+		}); err != nil {
+			return "", err
+		}
 	}
 	tip := s.repo.BranchCommit(ctx, s.exec.Branch)
 	if exists(s.wt.Dir) {
@@ -556,12 +581,6 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		base, snapshotBase = record.Tip, record.Marked
 	}
 	join := partJoin{Base: base, Tip: tip, Attempt: st.Attempt, ByHand: record != nil}
-	if st.Reason == joinConflict {
-		join.ConflictEvents, err = s.partConflictEvents(ctx, st)
-		if err != nil {
-			return "", err
-		}
-	}
 	join.Original, err = repo.PartSnapshot(ctx, snapshotBase, s.uncommitted())
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
@@ -663,7 +682,7 @@ func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJo
 	exclude := s.uncommitted()
 	for attempt := 0; ; attempt++ {
 		output, commitErr := repo.CommitJoined(ctx, message, join.Tip, exclude)
-		if err := checkPartIndex(ctx, repo, group); err != nil {
+		if err := checkPartIndex(ctx, repo, group, exclude); err != nil {
 			return err
 		}
 		left, err := repo.Changes(ctx, exclude)

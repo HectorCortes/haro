@@ -18,6 +18,7 @@ type partConflictRecord struct {
 	Files, Unmarked             []string
 	Marks                       map[string][]string
 	Base, Original, Tip, Marked string
+	Attempt                     int
 	ByHand                      bool
 }
 
@@ -41,7 +42,7 @@ func (s *session) readPartConflict(step string) (*partConflictRecord, error) {
 		}
 		return nil, err
 	}
-	if record.Base == "" || record.Original == "" || record.Tip == "" || record.Marked == "" || len(record.Files) == 0 {
+	if record.Base == "" || record.Original == "" || record.Tip == "" || record.Marked == "" || len(record.Files) == 0 || record.Attempt < 1 {
 		return nil, fmt.Errorf("the conflict record of %s is incomplete", step)
 	}
 	return &record, nil
@@ -104,7 +105,7 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 	if len(record.Unmarked) > 0 {
 		action += " These have no marks: " + brief(record.Unmarked) + ". The user keeps, changes or deletes each one."
 	}
-	patch := filepath.Join(s.evidenceDir(st.ID, st.Attempt), "changes.patch")
+	patch := filepath.Join(s.evidenceDir(st.ID, record.Attempt), "changes.patch")
 	action += " The agent's version is saved in " + patch + "."
 	return fail(joinConflict, "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. %s",
 		st.ID, brief(record.Files), action).with("files", record.Files).with("worktree", dir).
@@ -114,6 +115,16 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo gitrepo.Repo, join partJoin, files []string, applyErr error) error {
 	if len(files) == 0 {
 		return fail("commit_failed", "%v", applyErr)
+	}
+	count, err := s.partConflictEvents(ctx, st)
+	if err != nil {
+		return err
+	}
+	if count != join.ConflictEvents {
+		join.ConflictEvents = count
+		if err := s.writeJoin(st.ID, join); err != nil {
+			return err
+		}
 	}
 	marks, unmarked, err := repo.PartMarks(ctx, files)
 	if err != nil {
@@ -145,7 +156,7 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
 	}
 	record := partConflictRecord{Files: files, Unmarked: unmarked, Marks: marks,
-		Base: join.Base, Original: join.Original, Tip: join.Tip, Marked: marked, ByHand: join.ByHand}
+		Base: join.Base, Original: join.Original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -257,19 +268,19 @@ func unmarkedWarning(repo gitrepo.Repo, paths []string) (string, error) {
 	return "these files had no marks and were closed as they were in the folder: " + strings.Join(choices, "; "), nil
 }
 
-func (s *session) savePartHandEdits(ctx context.Context, st *store.Step, repo gitrepo.Repo, record *partConflictRecord) error {
-	evidence := s.evidenceDir(st.ID, st.Attempt)
+func (s *session) savePartHandEdits(ctx context.Context, repo gitrepo.Repo, evidence string, record *partConflictRecord) ([]string, error) {
 	agent := filepath.Join(evidence, "changes.patch")
 	if _, err := os.Stat(agent); err != nil {
-		return err
+		return nil, err
 	}
 	snapshot, err := repo.PartSnapshot(ctx, record.Marked, s.uncommitted())
 	if err != nil || snapshot == record.Marked {
-		return err
+		return []string{agent}, err
 	}
 	patch, err := repo.PartPatch(ctx, record.Tip, snapshot, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return writeOnce(filepath.Join(evidence, "by-hand.patch"), patch)
+	manual := filepath.Join(evidence, "by-hand.patch")
+	return []string{agent, manual}, writeOnce(manual, patch)
 }

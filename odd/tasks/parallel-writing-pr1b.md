@@ -9,3 +9,9 @@ The workflow parser already supports included workflows. This change leaves that
 The recovery tests interrupt the cherry-pick, both conflict resets, and the branch fast-forward. They also restore a journal left after the conflict was recorded and verify that status leaves the user's edits alone. Real Git tests cover hook refusal, a second conflict after the branch moves, both patches when a part is retired, and the audit events for repeated conflicts.
 
 The full suite and the parallel race checks passed locally. Both compatibility checks passed against a build of the `v0.7.0` tag. The comparison matched 58 answers and prompts, and the current build continued an execution started by v0.7.0.
+
+The review fixes apply the part's commit exclusions before and after hooks when looking for nested repositories. Leaving a conflict uses the attempt stored in the conflict record and reports `by-hand.patch` when it saves the user's edits. Retrying a resolved join clears the old reason. Closing or recovering a recorded join removes the conflict record before the journal, including when the folder is kept. If a replacement cannot write its ready marker, it restores the retired-folder record.
+
+Regression tests cover an ignored nested repository created by an agent and another created by a hook, leaving a conflict after an interrupted replacement, hook refusal during both kinds of retry, and recovery with the journal and conflict record still present after the close was recorded.
+
+After the review fixes, `go test ./...` and the parallel tests under `-race` passed. The installed v0.7.0 build matched 58 answers and prompts, the current build continued an execution started by v0.7.0, and v0.7.0 refused the newer state version.

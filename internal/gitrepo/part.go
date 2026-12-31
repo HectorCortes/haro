@@ -124,8 +124,8 @@ func (r Repo) Gitlinks(ctx context.Context, tree string) ([]string, error) {
 	return paths, err
 }
 
-func (r Repo) PartNestedRepositories(ctx context.Context, links []string) ([]string, error) {
-	untracked, err := r.Untracked(ctx, nil)
+func (r Repo) PartNestedRepositories(ctx context.Context, links, exclude []string) ([]string, error) {
+	untracked, err := r.Untracked(ctx, exclude)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +137,12 @@ func (r Repo) PartNestedRepositories(ctx context.Context, links []string) ([]str
 	}
 	declared := r.submodulePaths(ctx)
 	for _, name := range links {
+		if slices.ContainsFunc(exclude, func(excluded string) bool {
+			path := strings.TrimSuffix(filepath.ToSlash(excluded), "/")
+			return name == path || strings.HasPrefix(name, path+"/")
+		}) {
+			continue
+		}
 		if !declared[name] {
 			if _, err := os.Lstat(filepath.Join(r.Dir, name, ".git")); err == nil {
 				nested = append(nested, name)
