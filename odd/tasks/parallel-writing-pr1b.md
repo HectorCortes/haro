@@ -15,3 +15,9 @@ The review fixes apply the part's commit exclusions before and after hooks when 
 Regression tests cover an ignored nested repository created by an agent and another created by a hook, leaving a conflict after an interrupted replacement, hook refusal during both kinds of retry, and recovery with the journal and conflict record still present after the close was recorded.
 
 After the review fixes, `go test ./...` and the parallel tests under `-race` passed. The installed v0.7.0 build matched 58 answers and prompts, the current build continued an execution started by v0.7.0, and v0.7.0 refused the newer state version.
+
+Part patches now publish atomically under an unused name and reuse an existing file when its contents match. Conflict records retain the agent patch's filename and are cleared before preparing a new folder. The regression reconstructs a stale conflict record next to the replacement and verifies that rerunning saves a separate patch while preserving the user's resolution.
+
+The index checks share the gitlink list after commit exclusions. The join checks the filtered snapshot before applying it, and names any excluded gitlink a hook adds to the resulting commit. Regression tests cover a staged repository under `worktree.ignore`, a hook that stages it again, and recovery after removing that hook.
+
+The full Go suite and the parallel tests under `-race` passed after both corrections. The installed v0.7.0 build matched all 58 answers and prompts. The current build continued a v0.7.0 execution, and v0.7.0 refused the newer state version.

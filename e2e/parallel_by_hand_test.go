@@ -345,6 +345,37 @@ func TestParallelByHandLeaveAfterInterruptedReplacement(t *testing.T) {
 	contains(t, "user patch", p.read(manual), "+my solution")
 }
 
+func TestParallelByHandPatchSurvivesStaleConflict(t *testing.T) {
+	t.Parallel()
+	p, id, _ := parallelByHand(t)
+	evidence := filepath.Join(p.run(id), "attempts", "implement@t2", "1")
+	prior := filepath.Join(evidence, "changes.patch")
+	p.write(prior, "previous patch\n")
+	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	file := filepath.Join(get(conflict, "error.details.worktree"), "app.txt")
+	agent := filepath.Join(evidence, "changes-2.patch")
+	want(t, "numbered patch reported", get(conflict, "error.details.agent_changes"), agent)
+	contains(t, "agent patch", p.read(agent), "+second")
+	want(t, "prior patch preserved", p.read(prior), "previous patch\n")
+	record := filepath.Join(p.run(id), "steps", "implement@t2.conflict")
+	stale := p.read(record)
+	p.write(file, "my solution\n")
+	p.writer("t2", "echo replacement > app.txt")
+	p.step("awaiting_close", id, "implement@t2", "--feedback", "rewrite")
+	manual := filepath.Join(evidence, "by-hand.patch")
+	solution := p.read(manual)
+	contains(t, "saved solution", solution, "+my solution")
+	for _, feedback := range []string{"try again", "repeat the replacement"} {
+		p.write(record, stale)
+		p.step("awaiting_close", id, "implement@t2", "--feedback", feedback)
+		want(t, "original solution preserved", p.read(manual), solution)
+		contains(t, "different patch saved separately", p.read(filepath.Join(evidence, "by-hand-2.patch")), "+replacement")
+		if isThere(record) || isThere(filepath.Join(evidence, "by-hand-3.patch")) {
+			t.Fatal("replacement kept a stale conflict or duplicated an identical patch")
+		}
+	}
+}
+
 func TestParallelRetiresUnjoinedPart(t *testing.T) {
 	for _, action := range []string{"cascade", "changed item"} {
 		t.Run(action, func(t *testing.T) {
@@ -438,6 +469,42 @@ func TestParallelIgnoredNestedRepository(t *testing.T) {
 	if isThere(filepath.Join(main, "tools")) || isThere(filepath.Join(main, ".haro/artifacts/local")) {
 		t.Fatal("excluded repositories reached the joined folder")
 	}
+}
+
+func TestParallelIgnoresStagedNestedRepository(t *testing.T) {
+	t.Parallel()
+	p := parallelFixture(t, "true")
+	p.write(".haro/config.yaml", "version: 1\nworktree:\n  ignore: [tools/]\n")
+	p.commit("ignore local tools")
+	p.writer("t1", "git init -q tools/dep && echo local > tools/dep/file && git -C tools/dep add file && git -C tools/dep commit -qm local && git add tools/dep && echo joined > app.txt")
+	id, main, _ := p.startParts()
+	p.step("awaiting_close", id, "implement@t1")
+	p.ok("step", "complete", id, "implement@t1")
+	want(t, "work joined", p.read(filepath.Join(main, "app.txt")), "joined\n")
+	want(t, "excluded gitlink absent from branch", p.git("-C", main, "ls-tree", "-r", "HEAD", "--", "tools"), "")
+}
+
+func TestParallelNamesExcludedGitlinkStagedByHook(t *testing.T) {
+	t.Parallel()
+	p := parallelFixture(t, "true")
+	p.write(".haro/config.yaml", "version: 1\nworktree:\n  ignore: [tools]\n")
+	p.commit("ignore local tools")
+	p.writer("t1", "git init -q tools/dep && echo local > tools/dep/file && git -C tools/dep add file && git -C tools/dep commit -qm local && echo joined > app.txt")
+	id, main, _ := p.startParts()
+	p.step("awaiting_close", id, "implement@t1")
+	hook := filepath.Join(p.dir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ngit add tools/dep\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	failure := p.fails("commit_failed", "step", "complete", id, "implement@t1")
+	want(t, "hook-staged path", get(failure, "error.details.files"), "[tools/dep]")
+	contains(t, "hook-staged diagnostic", get(failure, "error.message"), "tools/dep: another git repository; its content cannot be committed")
+	want(t, "excluded gitlink absent from branch", p.git("-C", main, "ls-tree", "-r", "HEAD", "--", "tools"), "")
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	p.ok("step", "complete", id, "implement@t1")
+	want(t, "restored work joined", p.read(filepath.Join(main, "app.txt")), "joined\n")
 }
 
 func parallelByHand(t *testing.T) (*proj, string, string) {

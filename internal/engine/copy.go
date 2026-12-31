@@ -162,6 +162,11 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 			return nil
 		}
 	}
+	if isPart(def) {
+		if err := os.Remove(s.partConflictPath(def.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail("setup_failed", "clearing the old conflict record of %s: %v", def.ID, err)
+		}
+	}
 	_ = os.Remove(s.copyMarker(def.ID))
 	starting, err := lock.Wait(ctx, s.state("worktrees.lock"))
 	if err != nil {
@@ -203,9 +208,6 @@ func (s *session) ensureCopy(ctx context.Context, st *store.Step, def *workflow.
 		}
 		_ = s.removeCopy(context.WithoutCancel(ctx), repo.Dir)
 		return fail("setup_failed", "the copy of %s could not be recorded: %v", def.ID, err)
-	}
-	if isPart(def) {
-		_ = os.Remove(s.partConflictPath(def.ID))
 	}
 	return nil
 }
@@ -254,16 +256,24 @@ func (s *session) saveCopyChanges(ctx context.Context, step string, attempt int,
 	_ = os.MkdirAll(evidence, 0o700)
 	judge := isCompareJudge(s.flow.Step(step))
 	s.saveUndeclaredArtifacts(repo.Dir, filepath.Join(evidence, "artifacts"), judge)
-	return s.saveCopyPatch(ctx, step, attempt, repo)
-}
-
-func (s *session) saveCopyPatch(ctx context.Context, step string, attempt int, repo gitrepo.Repo) ([]string, string) {
-	nested, err := repo.NestedWithLocalWork(ctx)
+	base, keep := s.copyPatchBase(ctx, step, repo)
+	if keep != "" {
+		return nil, keep
+	}
+	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(evidence, "changes.patch"))
 	if err != nil {
 		return nil, "its changes could not be saved as a patch: " + err.Error()
 	}
+	return changes, ""
+}
+
+func (s *session) copyPatchBase(ctx context.Context, step string, repo gitrepo.Repo) (base, keep string) {
+	nested, err := repo.NestedWithLocalWork(ctx)
+	if err != nil {
+		return "", "its changes could not be saved as a patch: " + err.Error()
+	}
 	if len(nested) > 0 {
-		return nil, "these repositories inside it have work that exists nowhere else: " + brief(nested)
+		return "", "these repositories inside it have work that exists nowhere else: " + brief(nested)
 	}
 	base, marked := s.copyCommit(step)
 	if !marked {
@@ -272,15 +282,11 @@ func (s *session) saveCopyPatch(ctx context.Context, step string, attempt int, r
 		// saved as a change of the step.
 		head, err := repo.Commit(ctx, "HEAD")
 		if err != nil {
-			return nil, "its changes could not be saved as a patch: " + err.Error()
+			return "", "its changes could not be saved as a patch: " + err.Error()
 		}
 		base = head
 	}
-	changes, err := repo.PatchToFile(ctx, base, s.uncommitted(), filepath.Join(s.evidenceDir(step, attempt), "changes.patch"))
-	if err != nil {
-		return nil, "its changes could not be saved as a patch: " + err.Error()
-	}
-	return changes, ""
+	return base, ""
 }
 
 func (s *session) saveUndeclaredArtifacts(dir, evidence string, skipComparison bool) {

@@ -137,12 +137,6 @@ func (r Repo) PartNestedRepositories(ctx context.Context, links, exclude []strin
 	}
 	declared := r.submodulePaths(ctx)
 	for _, name := range links {
-		if slices.ContainsFunc(exclude, func(excluded string) bool {
-			path := strings.TrimSuffix(filepath.ToSlash(excluded), "/")
-			return name == path || strings.HasPrefix(name, path+"/")
-		}) {
-			continue
-		}
 		if !declared[name] {
 			if _, err := os.Lstat(filepath.Join(r.Dir, name, ".git")); err == nil {
 				nested = append(nested, name)

@@ -33,12 +33,15 @@ func parallelSubmodules(group string) *Error {
 	return fail("invalid_state", "this project has git submodules, and items cannot be written at the same time with them yet: remove \"parallel: true\" from %s", group)
 }
 
-func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree, group string) error {
+func checkPartGitlinks(ctx context.Context, repo gitrepo.Repo, tree, group string, exclude ...string) error {
 	paths, err := repo.Gitlinks(ctx, tree)
-	if err == nil && len(paths) > 0 {
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(paths, func(name string) bool { return !partPathExcluded(name, exclude) }) {
 		return parallelSubmodules(group)
 	}
-	return err
+	return nil
 }
 
 func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string, exclude []string) error {
@@ -46,18 +49,30 @@ func checkPartIndex(ctx context.Context, repo gitrepo.Repo, group string, exclud
 	if err != nil {
 		return err
 	}
+	links = slices.DeleteFunc(links, func(name string) bool { return partPathExcluded(name, exclude) })
 	nested, err := repo.PartNestedRepositories(ctx, links, exclude)
 	if err != nil {
 		return err
 	}
 	if len(nested) > 0 {
-		return fail("commit_failed", "%s: another git repository; its content cannot be committed", brief(nested)).
-			with("files", nested).with("worktree", repo.Dir)
+		return partNestedError(repo, nested)
 	}
 	if len(links) > 0 {
 		return parallelSubmodules(group)
 	}
 	return nil
+}
+
+func partNestedError(repo gitrepo.Repo, paths []string) *Error {
+	return fail("commit_failed", "%s: another git repository; its content cannot be committed", brief(paths)).
+		with("files", paths).with("worktree", repo.Dir)
+}
+
+func partPathExcluded(name string, exclude []string) bool {
+	return slices.ContainsFunc(exclude, func(excluded string) bool {
+		path := strings.TrimSuffix(filepath.ToSlash(excluded), "/")
+		return name == path || strings.HasPrefix(name, path+"/")
+	})
 }
 
 func hasOwnFolder(def *workflow.Step) bool { return discardsChanges(def) || isPart(def) }
@@ -249,10 +264,10 @@ func (s *session) leavePart(ctx context.Context, st *store.Step, replacing bool)
 				reason = "its changes could not be saved as a patch: " + err.Error()
 			}
 		} else {
-			var changes []string
-			changes, reason = s.saveCopyPatch(ctx, st.ID, st.Attempt, repo)
-			if len(changes) > 0 {
-				patches = []string{filepath.Join(s.evidenceDir(st.ID, st.Attempt), "changes.patch")}
+			var patch string
+			patch, reason = s.saveUnjoinedPartPatch(ctx, st, repo)
+			if patch != "" {
+				patches = []string{patch}
 			}
 		}
 		if reason != "" {
@@ -275,6 +290,29 @@ func (s *session) leavePart(ctx context.Context, st *store.Step, replacing bool)
 		return nil
 	}
 	return s.removeCopy(ctx, repo.Dir)
+}
+
+func (s *session) saveUnjoinedPartPatch(ctx context.Context, st *store.Step, repo gitrepo.Repo) (file, keep string) {
+	base, keep := s.copyPatchBase(ctx, st.ID, repo)
+	if keep != "" {
+		return "", keep
+	}
+	exclude := s.uncommitted()
+	snapshot, err := repo.PartSnapshot(ctx, base, exclude)
+	if err != nil {
+		return "", "its changes could not be saved as a patch: " + err.Error()
+	}
+	patch, err := repo.PartPatch(ctx, base, snapshot, exclude)
+	if err != nil {
+		return "", "its changes could not be saved as a patch: " + err.Error()
+	}
+	if patch != "" {
+		file, err = writeAttemptPatch(s.evidenceDir(st.ID, st.Attempt), "changes", patch)
+		if err != nil {
+			return "", "its changes could not be saved as a patch: " + err.Error()
+		}
+	}
+	return file, ""
 }
 
 func (s *session) moveKeptPart(ctx context.Context, st *store.Step, repo gitrepo.Repo) (string, error) {
@@ -431,16 +469,33 @@ func (s *session) saveHookPatch(ctx context.Context, step string, repo gitrepo.R
 }
 
 func writeAttemptPatch(dir, name, patch string) (string, error) {
-	for n := 1; ; n++ {
+	for n := 1; ; {
 		file := filepath.Join(dir, name+".patch")
 		if n > 1 {
 			file = filepath.Join(dir, fmt.Sprintf("%s-%d.patch", name, n))
 		}
-		if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
-			return file, writeOnce(file, patch)
-		} else if err != nil {
+		info, err := os.Lstat(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Publish the complete patch without replacing an existing file.
+			err := writeAtomic(file, patch, os.Link)
+			if errors.Is(err, fs.ErrExist) {
+				continue
+			}
+			return file, err
+		}
+		if err != nil {
 			return "", err
 		}
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				return "", err
+			}
+			if string(data) == patch {
+				return file, nil
+			}
+		}
+		n++
 	}
 }
 
@@ -585,12 +640,12 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
 	}
-	if err := checkPartGitlinks(ctx, repo, join.Original, group); err != nil {
-		return "", err
-	}
 	saved, err := repo.PartForJoin(ctx, base, join.Original, s.uncommitted())
 	if err != nil {
 		return "", fail("commit_failed", "%v", err)
+	}
+	if err := checkPartGitlinks(ctx, repo, saved, group); err != nil {
+		return "", err
 	}
 	if saved != base {
 		files, err := repo.PartObstructions(ctx, join.Original, tip)
@@ -651,8 +706,17 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 		if err != nil {
 			return "", err
 		}
-		if err := checkPartGitlinks(ctx, repo, head, group); err != nil {
+		links, err := repo.Gitlinks(ctx, head)
+		if err != nil {
 			return "", err
+		}
+		if len(links) > 0 {
+			exclude := s.uncommitted()
+			ignored := slices.DeleteFunc(links, func(name string) bool { return !partPathExcluded(name, exclude) })
+			if len(ignored) > 0 {
+				return "", partNestedError(repo, ignored)
+			}
+			return "", parallelSubmodules(group)
 		}
 		if err := s.capturePartEvidence(ctx, st, repo, &evidence, true); err != nil {
 			return "", err
@@ -697,7 +761,7 @@ func (s *session) commitPart(ctx context.Context, repo gitrepo.Repo, join partJo
 			if err != nil {
 				return err
 			}
-			if err := checkPartGitlinks(ctx, repo, after, group); err != nil {
+			if err := checkPartGitlinks(ctx, repo, after, group, exclude...); err != nil {
 				return err
 			}
 			changes, err := repo.PartPatch(ctx, join.BeforeHook, after, exclude)

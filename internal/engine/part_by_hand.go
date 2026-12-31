@@ -20,6 +20,14 @@ type partConflictRecord struct {
 	Base, Original, Tip, Marked string
 	Attempt                     int
 	ByHand                      bool
+	AgentPatch                  string `json:",omitempty"`
+}
+
+func (r *partConflictRecord) agentPatch(evidence string) string {
+	if r.AgentPatch == "" {
+		return filepath.Join(evidence, "changes.patch")
+	}
+	return filepath.Join(evidence, filepath.Base(r.AgentPatch))
 }
 
 func (s *session) partConflictPath(step string) string {
@@ -105,7 +113,7 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 	if len(record.Unmarked) > 0 {
 		action += " These have no marks: " + brief(record.Unmarked) + ". The user keeps, changes or deletes each one."
 	}
-	patch := filepath.Join(s.evidenceDir(st.ID, record.Attempt), "changes.patch")
+	patch := record.agentPatch(s.evidenceDir(st.ID, record.Attempt))
 	action += " The agent's version is saved in " + patch + "."
 	return fail(joinConflict, "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. %s",
 		st.ID, brief(record.Files), action).with("files", record.Files).with("worktree", dir).
@@ -143,20 +151,11 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 	if err := repo.ResetPart(ctx, "--soft", join.Tip); err != nil {
 		return err
 	}
-	patch, err := repo.PartPatch(ctx, join.Base, join.Original, nil)
-	if err == nil {
-		evidence := s.evidenceDir(st.ID, st.Attempt)
-		if join.ByHand {
-			_, err = writeAttemptPatch(evidence, "earlier-by-hand", patch)
-		} else {
-			err = writeOnce(filepath.Join(evidence, "changes.patch"), patch)
-		}
-	}
-	if err != nil {
-		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
-	}
 	record := partConflictRecord{Files: files, Unmarked: unmarked, Marks: marks,
 		Base: join.Base, Original: join.Original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand}
+	if err := s.saveConflictPatch(ctx, st.ID, repo, &record); err != nil {
+		return fail("patch_failed", "the changes of %s could not be saved as a patch: %v", st.ID, err)
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -171,6 +170,31 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 		return err
 	}
 	return s.conflictAnswer(ctx, st, repo.Dir, &record)
+}
+
+func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitrepo.Repo, record *partConflictRecord) error {
+	patch, err := repo.PartPatch(ctx, record.Base, record.Original, nil)
+	if err != nil {
+		return err
+	}
+	evidence := s.evidenceDir(step, record.Attempt)
+	if record.ByHand {
+		previous, err := s.readPartConflict(step)
+		if err != nil {
+			return err
+		}
+		if previous == nil {
+			return fmt.Errorf("the previous conflict record of %s is missing", step)
+		}
+		record.Attempt, record.AgentPatch = previous.Attempt, previous.AgentPatch
+		_, err = writeAttemptPatch(evidence, "earlier-by-hand", patch)
+		return err
+	}
+	file, err := writeAttemptPatch(evidence, "changes", patch)
+	if err == nil {
+		record.AgentPatch = filepath.Base(file)
+	}
+	return err
 }
 
 // checkPartResolution reads the folder before close performs any writes.
@@ -269,7 +293,7 @@ func unmarkedWarning(repo gitrepo.Repo, paths []string) (string, error) {
 }
 
 func (s *session) savePartHandEdits(ctx context.Context, repo gitrepo.Repo, evidence string, record *partConflictRecord) ([]string, error) {
-	agent := filepath.Join(evidence, "changes.patch")
+	agent := record.agentPatch(evidence)
 	if _, err := os.Stat(agent); err != nil {
 		return nil, err
 	}
@@ -281,6 +305,6 @@ func (s *session) savePartHandEdits(ctx context.Context, repo gitrepo.Repo, evid
 	if err != nil {
 		return nil, err
 	}
-	manual := filepath.Join(evidence, "by-hand.patch")
-	return []string{agent, manual}, writeOnce(manual, patch)
+	manual, err := writeAttemptPatch(evidence, "by-hand", patch)
+	return []string{agent, manual}, err
 }
