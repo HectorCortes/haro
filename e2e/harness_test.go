@@ -152,6 +152,11 @@ func newProject(t *testing.T, workflow string) *proj {
 
 func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 	t.Helper()
+	return newProjectConfigured(t, workflow, initBin, nil)
+}
+
+func newProjectConfigured(t *testing.T, workflow, initBin string, prepare func(*proj)) *proj {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +200,9 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 		for _, s := range []string{"design", "implement", "verify"} {
 			p.write(".haro/workflows/flow/steps/"+s+".md", "INSTRUCTIONS-"+s)
 		}
+	}
+	if prepare != nil {
+		prepare(p)
 	}
 	p.commit("base")
 	return p

@@ -132,7 +132,7 @@ The result is in the execution's branch. Haro fast-forwards that branch when it 
 
 In a `parallel: true` group, start the writing parts that `steps next` offers, each with `--detach`. Their folders are separate, and `max_parallel` counts them alongside read-only steps. A part may wait on earlier items listed in its `after`. Close in list order and run each item's commands in turn so they see the joined code. `not_its_turn` lists the steps to finish first.
 
-Parallel included workflows also use detached starts. Close the writers and run the commands of the earlier child before closing a writer of the later child. If a check fails in the earlier child, the later child's work stays in its own folder. A writing conflict in `build` can use `build.consolidate`. If a check fails after that solution joins, follow `next` to reopen the consolidator with the failure as feedback. Haro resets the affected checks that no later closed writer has used.
+Parallel included workflows also use detached starts. Finish the earlier child before closing a later writer or starting a later command that changes code or a consolidation step, including inside lists. Reopening the earlier child makes those later steps wait again. If a check fails in the earlier child, the later child's work stays in its own folder. A writing conflict in `build` can use `build.consolidate`. Skipping an optional writer keeps another writer's open consolidation attempt. If a check fails after that solution joins, follow `next` to reopen the consolidator with the failure as feedback. Haro resets the affected checks that no later closed writer has used.
 
 Remove `parallel: true` before starting an execution with Git submodules or when the work adds or updates one.
 

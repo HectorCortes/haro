@@ -317,7 +317,7 @@ func (e *Engine) doctorSteps(flows []*workflow.Workflow, clis map[string]*doctor
 	for _, flow := range flows {
 		var blocked, alternatives, unconfigured []string
 		for _, step := range flow.All() {
-			if step.Type != workflow.Agent || step.From != "" {
+			if step.Type != workflow.Agent || step.From != "" && (step.From != flow.Name || !step.Consolidator) {
 				continue
 			}
 			var names, missingConfig []string

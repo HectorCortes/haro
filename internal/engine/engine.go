@@ -1220,7 +1220,8 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 				if err != nil {
 					return nil, err
 				}
-				optionalDecision = decideConsolidation(*k, facts, false)
+				// Skipping this writer cannot remove another writer's conflict or repair.
+				optionalDecision = decideConsolidation(*k, facts, facts.conflict != "" || facts.repair.Writer != "")
 			}
 		} else {
 			checkSteps, err = s.unitOmission(st, def, skippedConsolidator)

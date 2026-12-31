@@ -196,8 +196,14 @@ func (w *Workflow) orderIncludes(parts map[string][]Step) {
 				leaf := &parts[s.ID][j]
 				for _, before := range parts[earlier.ID] {
 					if parallel && earlier.Type == Include && earlier.Parallel {
-						if leaf.Type == Command && !leaf.ReadOnly || leaf.Consolidator {
+						if waitsForEarlierInclude(*leaf) {
 							leaf.After = append(leaf.After, before.ID)
+						}
+						for j := range leaf.Steps {
+							member := &leaf.Steps[j]
+							if waitsForEarlierInclude(*member) {
+								member.After = append(member.After, before.ID)
+							}
 						}
 						if leaf.Type == Group || partWriter(*leaf) || leaf.Consolidator {
 							leaf.ClosesAfter = append(leaf.ClosesAfter, before.ID)
@@ -210,6 +216,10 @@ func (w *Workflow) orderIncludes(parts map[string][]Step) {
 		}
 		writers = append(writers, s)
 	}
+}
+
+func waitsForEarlierInclude(step Step) bool {
+	return step.Type == Command && !step.ReadOnly || step.Consolidator
 }
 
 // WritersMayOverlap checks whether writers belong to independently writable

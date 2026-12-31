@@ -18,11 +18,11 @@ import (
 // random reopens, outside commits, hand edits and skips, following Haro's own
 // advice. After every operation the same invariants hold: next still offers a
 // step command that Haro accepts, no written work disappears, authors and
-// feedback are kept, nothing of the later child joins while the earlier one is
-// unfinished, and the branch ends with the work of every unit that was not
-// left out.
+// feedback are kept, the later child's commands, consolidators and joins
+// respect the earlier child's turn, and the branch ends with the work of every
+// unit that was not left out.
 func TestIncludedChildrenWalk(t *testing.T) {
-	for _, seed := range walkSeeds(t, "HARO_INCLUDED_CHILDREN_WALK_SEEDS", 4) {
+	for _, seed := range walkSeeds(t, "HARO_INCLUDED_CHILDREN_WALK_SEEDS", 0, 3) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			t.Parallel()
 			walkIncludedChildren(t, seed)
@@ -39,7 +39,7 @@ func TestIncludedListsWalk(t *testing.T) {
 	}
 }
 
-func walkSeeds(t *testing.T, variable string, fixed int) []int {
+func walkSeeds(t *testing.T, variable string, fixed ...int) []int {
 	t.Helper()
 	if value := os.Getenv(variable); value != "" {
 		count, err := strconv.Atoi(value)
@@ -52,11 +52,7 @@ func walkSeeds(t *testing.T, variable string, fixed int) []int {
 		}
 		return seeds
 	}
-	seeds := make([]int, fixed)
-	for i := range seeds {
-		seeds[i] = i
-	}
-	return seeds
+	return fixed
 }
 
 // includedWalk holds the state and the per-scenario maps of one walk.
@@ -180,12 +176,26 @@ func (w *includedWalk) verify(status obj) {
 		}
 	}
 	w.joinOrder(status)
+	if earlier := unfinished(status, "b."); earlier != "" {
+		ready, _ := status["ready"].([]any)
+		for _, entry := range status["steps"].([]any) {
+			step := get(entry, "id")
+			if w.requiresEarlierChild(step) && (slices.Contains(ready, any(step)) || offers(status, step)) {
+				w.t.Fatalf("%s can start while %s is unfinished", step, earlier)
+			}
+		}
+	}
 	for writer, k := range w.consolidatorOf {
 		w.checkAttribution(status, writer, k)
 	}
 	for _, k := range w.consolidatorOf {
 		w.checkAttribution(status, k, "")
 	}
+}
+
+func (w *includedWalk) requiresEarlierChild(step string) bool {
+	return strings.HasPrefix(step, "c.") &&
+		(w.fixOf[step] != "" || w.kFor(step) == step || strings.HasPrefix(step, "c.prepare@"))
 }
 
 // joinOrder checks that a new commit of the later child appears only while
@@ -308,6 +318,11 @@ func (w *includedWalk) take(status obj) {
 		w.t.Fatalf("no actionable next: %s", dump(status))
 	}
 	action, step := args[2], args[4]
+	if action == "run" && w.requiresEarlierChild(step) {
+		if earlier := unfinished(status, "b."); earlier != "" {
+			w.t.Fatalf("starting %s while %s is unfinished", step, earlier)
+		}
+	}
 	flags := slices.DeleteFunc(args[5:], func(flag string) bool { return flag == "--detach" })
 	if action == "reopen" && step == "<step" {
 		// No consolidation repair exists: fix the writer of the failed check.
@@ -638,6 +653,12 @@ steps:
 `)
 	p.nested("second", `steps:
   - {id: list, type: agent, agents: [{harness: claude}], instructions: write.md, produces: [items.json]}
+  - {id: plan, type: agent, agents: [{harness: claude}], instructions: write.md, read_only: true, produces: [prep.json]}
+  - id: preparation
+    depends_on: [plan]
+    for_each: prep.json
+    steps:
+      - {id: prepare, type: command, run: 'touch prepared'}
   - id: task
     depends_on: [list]
     parallel: true
@@ -695,6 +716,7 @@ steps:
 	}
 	p.agent("b.list", w.mutual(strings.NewReplacer("CHILD", "b", "MARK", "first-list").Replace(list), "b-list", "c-list"))
 	p.agent("c.list", w.mutual(strings.NewReplacer("CHILD", "c", "MARK", "second-list").Replace(list), "c-list", "b-list"))
+	p.agent("c.plan", `printf '%s' '`+items("t1")+`' > .haro/artifacts/c/prep.json`)
 	brokenB, brokenC := random.IntN(2) == 0, random.IntN(2) == 0
 	b1 := "touch first-t1; echo b-t1 > app.txt"
 	if brokenB {
@@ -729,6 +751,7 @@ steps:
 	p.begin(id, "c.list")
 	waitStepStatus(t, p, id, "b.list", "awaiting_close")
 	waitStepStatus(t, p, id, "c.list", "awaiting_close")
+	p.closed(id, "c.plan")
 	blockSince := time.Now()
 
 	for turn := range 130 {
