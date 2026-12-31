@@ -37,11 +37,26 @@ func TestConsolidationWalk(t *testing.T) {
 	}
 }
 
+const sharedSolutionBase = "agent\ncontext one\ncontext two\ncontext three\nuser\ncontext four\ncontext five\ncontext six\noutside\n"
+
+func (p *proj) addSolutionLine(folder, author, line string) {
+	p.t.Helper()
+	file := filepath.Join(folder, "shared.txt")
+	p.write(file, strings.Replace(p.read(file), author+"\n", author+"\n"+line+"\n", 1))
+}
+
+func agentSolutionLine(line string) string {
+	return "sed '/^agent$/a\\\n" + line + "\n' shared.txt > shared.next; mv shared.next shared.txt"
+}
+
 func walkConsolidation(t *testing.T, seed int) {
 	const w, w2, k, check = "implement@t2", "finish_part@t2", "consolidate@t2", "test@t2"
 	random := rand.New(rand.NewPCG(uint64(seed), 37))
 	p, id, main := twoWriterProject(t, "echo writer-one > app.txt", "echo writer-two > second.txt")
 	p.twoWriterItem(id, "t1")
+	p.write(filepath.Join(main, "shared.txt"), sharedSolutionBase)
+	p.git("-C", main, "add", "shared.txt")
+	p.git("-C", main, "commit", "-qm", "Add shared file")
 	var trace []string
 	defer func() {
 		if t.Failed() {
@@ -75,13 +90,17 @@ func walkConsolidation(t *testing.T, seed int) {
 	}
 	outside := func(file string) {
 		trace = append(trace, "outside commit to "+file)
-		p.outsideCommit(main, file, fmt.Sprintf("outside-%d", len(trace)))
+		line := fmt.Sprintf("outside-%d", len(trace))
+		p.write(filepath.Join(main, file), line+"\n")
+		p.addSolutionLine(main, "outside", line)
+		p.git("-C", main, "add", "--", file, "shared.txt")
+		p.git("-C", main, "commit", "-qm", line)
 	}
 	write := func(folder, author string) string {
 		name := fmt.Sprintf("walk-%s-%d.txt", author, len(trace))
 		written[name] = author
 		if folder != "" {
-			p.write(filepath.Join(folder, name), name+"\n")
+			p.addSolutionLine(folder, author, name)
 		}
 		return name
 	}
@@ -90,7 +109,7 @@ func walkConsolidation(t *testing.T, seed int) {
 		if len(written) == 0 {
 			return
 		}
-		history := p.git("log", "--format=", "--name-only", branch)
+		history := p.git("log", "--format=", "-p", branch, "--", "shared.txt")
 		patches := ""
 		err := filepath.WalkDir(p.run(id), func(path string, entry fs.DirEntry, err error) error {
 			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".patch") {
@@ -109,8 +128,11 @@ func walkConsolidation(t *testing.T, seed int) {
 			}
 			found := slices.ContainsFunc(status["steps"].([]any), func(step any) bool {
 				folder := get(step, "worktree")
-				_, err := os.Stat(filepath.Join(folder, name))
-				return folder != "" && err == nil
+				if folder == "" {
+					return false
+				}
+				body, err := os.ReadFile(filepath.Join(folder, "shared.txt"))
+				return err == nil && strings.Contains(string(body), name)
 			})
 			if !found {
 				t.Errorf("%s disappeared from the branch, worktrees and patches", name)
@@ -122,29 +144,33 @@ func walkConsolidation(t *testing.T, seed int) {
 				continue
 			}
 			checked[commit] = true
-			files := p.git("show", "--format=", "--name-only", commit)
+			diff := p.git("show", "--format=", commit, "--", "shared.txt")
 			var agent, user bool
 			for name, author := range written {
-				if slices.Contains(strings.Fields(files), name) {
+				if strings.Contains(diff, "\n+"+name+"\n") || strings.HasSuffix(diff, "\n+"+name) {
 					agent = agent || author == "agent"
 					user = user || author == "user"
 				}
 			}
-			if step == k || !agent && !user {
-				continue
-			}
 			report := getStep(p.ok("report", id), step)
 			joined, by := "consolidated", ""
-			if user {
+			if step == k {
+				// A repair is its own part. Its trailer names the step, and
+				// the report reserves joined and joined_by for the writers.
+				joined = ""
+			} else if !agent && !user {
+				continue
+			} else if user {
 				joined = "by_hand"
 			}
-			if agent {
+			if agent && step != k {
 				by = k
 			}
 			want(t, "joined", get(report, "joined"), joined)
 			want(t, "joined_by", get(report, "joined_by"), by)
 			message := p.git("show", "-s", "--format=%B", commit)
-			if strings.Contains(message, "Haro-Consolidated-By: "+k) != agent {
+			contains(t, "step trailer", message, "Haro-Step: "+step)
+			if strings.Contains(message, "Haro-Consolidated-By: "+k) != (by != "") {
 				t.Errorf("unexpected attribution in commit %s: %s", commit, message)
 			}
 		}
@@ -242,7 +268,7 @@ func walkConsolidation(t *testing.T, seed int) {
 				script = `RESULT='{"outcome":"fail","summary":"walk failure","findings":[]}'`
 			case turn >= 12 || random.IntN(4) != 0:
 				name := write("", "agent")
-				script = "echo " + name + " > " + name + "; echo agent-solution > " + file + "; rm -f broken"
+				script = agentSolutionLine(name) + "; echo agent-solution > " + file + "; rm -f broken"
 				if turn < 5 && seed%3 == 0 {
 					script += "; touch broken"
 				}
@@ -360,6 +386,67 @@ func TestConsolidationRepeatedConflictKeepsBothAuthors(t *testing.T) {
 			want(t, "joined", get(writer, "joined"), "by_hand")
 			want(t, "joined by", get(writer, "joined_by"), k)
 			contains(t, "trailer", p.git("-C", main, "log", "-1", "--format=%B"), "Haro-Consolidated-By: "+k)
+		})
+	}
+}
+
+func TestConsolidationRepeatedConflictCleanMergeKeepsAuthor(t *testing.T) {
+	const k, w = "consolidate@t2", "implement@t2"
+	for _, tc := range []struct {
+		name            string
+		first           string
+		alreadyOnBranch bool
+		wantJoined      string
+		wantJoinedBy    string
+	}{
+		{"agent then user", "agent", false, "by_hand", k},
+		{"user then agent", "user", false, "by_hand", k},
+		{"agent change already on branch", "agent", true, "by_hand", ""},
+		{"user change already on branch", "user", true, "consolidated", k},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, id, main := parallelConflictProject(t, "")
+			p.outsideCommit(main, "shared.txt", strings.TrimSuffix(sharedSolutionBase, "\n"))
+			conflict := p.fails("join_conflict", "step", "complete", id, w)
+			folder := get(conflict, "error.details.worktree")
+			closer := w
+			flags := []string{"--accept-changes"}
+			if tc.first == "agent" {
+				p.agent(k, agentSolutionLine("earlier-line")+"; echo earlier > app.txt")
+				p.step("awaiting_close", id, k)
+				closer, flags = k, nil
+			} else {
+				p.addSolutionLine(folder, "user", "earlier-line")
+				p.write(filepath.Join(folder, "app.txt"), "earlier\n")
+			}
+			if tc.alreadyOnBranch {
+				p.addSolutionLine(main, tc.first, "earlier-line")
+			}
+			p.addSolutionLine(main, "outside", "branch-line")
+			p.write(filepath.Join(main, "app.txt"), "outside\n")
+			p.git("-C", main, "add", "app.txt", "shared.txt")
+			p.git("-C", main, "commit", "-qm", "Advance the branch during consolidation")
+
+			args := append([]string{"step", "complete", id, closer}, flags...)
+			repeated := p.fails("join_conflict", args...)
+			want(t, "only app.txt conflicts", get(repeated, "error.details.files"), "[app.txt]")
+			contains(t, "the merged file has both lines", p.read(filepath.Join(folder, "shared.txt")), "earlier-line", "branch-line")
+			if tc.first == "agent" {
+				p.write(filepath.Join(folder, "app.txt"), "later\n")
+				p.ok("step", "complete", id, w, "--accept-changes")
+			} else {
+				p.agent(k, "echo later > app.txt")
+				p.closed(id, k)
+			}
+			contains(t, "the merged lines reach the branch", p.read(filepath.Join(main, "shared.txt")), "earlier-line", "branch-line")
+			writer := getStep(p.ok("report", id), w)
+			want(t, "joined", get(writer, "joined"), tc.wantJoined)
+			want(t, "joined by", get(writer, "joined_by"), tc.wantJoinedBy)
+			message := p.git("-C", main, "log", "-1", "--format=%B")
+			if strings.Contains(message, "Haro-Consolidated-By: "+k) != (tc.wantJoinedBy != "") {
+				t.Errorf("unexpected commit attribution: %s", message)
+			}
 		})
 	}
 }

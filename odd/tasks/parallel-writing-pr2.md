@@ -30,6 +30,8 @@ Skipping a repair now uses the same patch-saving cleanup as skipping a part. The
 
 Two focused extensions verified that an unchanged relist preserves the decision to skip a repair, as in seed 166, and that retrying the same writer's join after the branch moves preserves feedback supplied before the retry. Both failed before those transitions preserved the existing decision.
 
+When another file conflicts, a cleanly merged file keeps its earlier author if the merged version differs from the branch tip. A version already present at the tip contributes no authorship. The focused regressions failed in both orders before the fix. Walk seed 173 also failed when Git merged the agent's line with an outside line and the user completed the remaining conflict. The commit retained the agent's line, but the report lost `joined_by`. The walk now checks shared-file lines and checks repair commits under their own step identity.
+
 ## Verification
 
 - The full `go test ./...` suite passed with simulated CLIs and real Git. The consolidation and parallel-writing tests also passed under `-race` with the Haro test binary race-instrumented.
@@ -40,3 +42,4 @@ Two focused extensions verified that an unchanged relist preserves the decision 
 - After deriving the state and tracking authorship by content, `go test ./...`, `golangci-lint run ./...`, and `GOOS=windows go vet ./...` passed. The consolidation and parallel race run also passed with `GOFLAGS=-race GORACE=atexit_sleep_ms=0`, which instrumented the CLI and simulators built by the end-to-end harness. An initial compatibility run under concurrent test load diverged on a timing-sensitive detached step. Running the comparisons in isolation matched 58 answers and prompts and continued the execution created by v0.7.0.
 - The follow-up walk passed all 200 seeds with `HARO_CONSOLIDATION_WALK_SEEDS=200`. The normal suite uses six fixed seeds, including five from the failing baseline. On failure the test prints the seed and the operations it ran.
 - After the relist and retry fixes, all 200 seeds passed again. The full Go suite, instrumented consolidation and parallel-writing race tests, lint, and Windows vet passed. The full and race suites used local socket access for the existing quota and worktree tests. The v0.7.0 comparison matched 58 responses and prompts, continued an older execution, and confirmed that v0.7.0 refuses state version 11.
+- After the clean-merge attribution fix, the focused regressions, the full Go suite, the instrumented consolidation race tests, lint, and Windows vet passed.

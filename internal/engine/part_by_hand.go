@@ -225,7 +225,34 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 		SavedArtifacts: join.ConsolidatedBy != ""}
 	if join.ConsolidatedBy != "" || join.Edited {
 		record.Earlier = &partResolution{ConsolidatedBy: join.ConsolidatedBy, Edited: join.Edited, Changes: join.ConsolidationChanges, Authors: join.Authors}
-		record.Authors = join.Authors
+		record.Authors = make(map[string]map[string]solutionAuthor, len(join.Authors))
+		for file, versions := range join.Authors {
+			if slices.Contains(files, file) {
+				record.Authors[file] = versions
+				continue
+			}
+			prior, err := repo.PartPathVersion(ctx, original, file)
+			if err != nil {
+				return err
+			}
+			author := versions[prior]
+			if author == 0 {
+				continue
+			}
+			merged, err := repo.PartPathVersion(ctx, marked, file)
+			if err != nil {
+				return err
+			}
+			tip, err := repo.PartPathVersion(ctx, join.Tip, file)
+			if err != nil {
+				return err
+			}
+			// A clean merge can produce a new version that still carries
+			// the earlier solution's contribution.
+			if merged != tip {
+				record.Authors[file] = map[string]solutionAuthor{merged: author}
+			}
+		}
 	}
 	if join.RetryOriginal != "" {
 		previous, err := s.readPartConflict(st.ID)
