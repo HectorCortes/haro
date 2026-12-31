@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-var haroBin, agySim, codexSim, fakeBins string
+var haroBin, agySim, codexSim string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "haro-e2e")
@@ -34,36 +34,9 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", codexSim, "./codexsim").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
-	fakeBins = filepath.Join(dir, "fakes")
-	if err := writeFakes(fakeBins); err != nil {
-		panic(err)
-	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
-}
-
-// writeFakes writes the fake CLIs once. The projects of the tests hold hard
-// links to them, because macOS inspects each new executable the first time it
-// runs. They cannot be written: a test that needs another one replaces the link.
-func writeFakes(dir string) error {
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		return err
-	}
-	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "codex": fakeCodex, "opencode": fakeOpenCode} {
-		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
-		script = strings.NewReplacer("-NAME-", "-"+name+"-", "case NAME in", "case "+name+" in", "[ NAME = claude ]", "[ "+name+" = claude ]").Replace(script) + body
-		if name == "codex" {
-			script = codexServer + strings.TrimPrefix(script, "#!/bin/sh\n")
-		}
-		if name == "agy" {
-			script = agyQuota + strings.TrimPrefix(script, "#!/bin/sh\n")
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o555); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // The fake CLIs save what they receive and then run $FAKE/<step>.sh, which
@@ -194,12 +167,16 @@ func newProjectConfigured(t *testing.T, workflow, initBin string, prepare func(*
 			t.Fatal(err)
 		}
 	}
-	fakes, err := os.ReadDir(fakeBins)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range fakes {
-		if err := os.Link(filepath.Join(fakeBins, f.Name()), filepath.Join(p.bins, f.Name())); err != nil {
+	for name, body := range map[string]string{"agy": fakeAgy, "claude": fakeClaude, "codex": fakeCodex, "opencode": fakeOpenCode} {
+		script := strings.ReplaceAll(fakePrelude, "= NAME ]", "= "+name+" ]")
+		script = strings.NewReplacer("-NAME-", "-"+name+"-", "case NAME in", "case "+name+" in", "[ NAME = claude ]", "[ "+name+" = claude ]").Replace(script) + body
+		if name == "codex" {
+			script = codexServer + strings.TrimPrefix(script, "#!/bin/sh\n")
+		}
+		if name == "agy" {
+			script = agyQuota + strings.TrimPrefix(script, "#!/bin/sh\n")
+		}
+		if err := os.WriteFile(filepath.Join(p.bins, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -241,18 +218,6 @@ func (p *proj) write(name, body string) {
 		p.t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		p.t.Fatal(err)
-	}
-}
-
-// replaceCLI gives this project its own fake CLI instead of the shared one.
-func (p *proj) replaceCLI(name, script string) {
-	p.t.Helper()
-	path := filepath.Join(p.bins, name)
-	if err := os.Remove(path); err != nil {
-		p.t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		p.t.Fatal(err)
 	}
 }

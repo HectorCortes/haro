@@ -289,8 +289,9 @@ func TestCodexNotTrusted(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			p := newProject(t, strings.Replace(codexSingle, "}]", "}, {harness: claude}]", 1))
+			script := filepath.Join(p.bins, "codex")
 			if mode == "gone" {
-				p.replaceCLI("codex", "#!/bin/sh\nfor a; do [ \"$a\" = app-server ] && exit 0; done\nexit 3\n")
+				p.write(script, "#!/bin/sh\nfor a; do [ \"$a\" = app-server ] && exit 0; done\nexit 3\n")
 			}
 			p.write(p.fake+"/codex-app-server", mode)
 			if mode == "old" {
