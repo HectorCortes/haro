@@ -86,6 +86,8 @@ type Invocation struct {
 	Scratch string
 	// Env is what the project adds to the environment.
 	Env map[string]string
+	// NoPersonalSetup selects the adapter's reduced personal context.
+	NoPersonalSetup bool
 	// Session is the one to continue, or "" for a new one.
 	Session string
 	// Notes is the file where the hook of a CLI whose parser is a Noter writes
@@ -287,6 +289,10 @@ type Inspector interface {
 // Stopper is an adapter whose CLI has to be asked to stop, because only then
 // it says what it used.
 type Stopper interface{ AskToStop() }
+
+// PersonalSetup is implemented by adapters that can reduce personal context
+// while keeping the user's permissions and hooks.
+type PersonalSetup interface{ SupportsNoPersonalSetup() }
 
 // Hooker is an adapter whose CLI asks Haro for permissions, with
 // "haro hook <harness> <arg>" and the request on standard input.

@@ -117,7 +117,7 @@ func realProject(t *testing.T, workflow string, env ...string) *proj {
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")
-	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    allow: [Read, Glob, Grep, Edit, Write]\n    optional: ['mcp__*']\n  codex:\n    allow: [apply_patch]\nworktree:\n  ignore: [.atl]\n")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    personal_setup: false\n    allow: [Read, Glob, Grep, Edit, Write]\n  codex:\n    allow: [apply_patch]\nworktree:\n  ignore: [.atl]\n")
 	p.write(".haro/workflows/flow/steps/implement.md", "Implement the task described above. Use only file editing tools, not the shell.")
 	p.commit("project")
 	return p
@@ -132,6 +132,11 @@ steps:
   - {id: verify, type: agent, depends_on: [check], agents: [`+agents[2]+`], instructions: steps/verify.md, requires: [design.md], produces: [verification.md], timeout_seconds: 300}
 `, env...)
 	p.write(".haro/workflows/flow/steps/design.md", "Write a design of at most five lines for the task. Do not change project files.")
+	const marker = "kiwi-ledger"
+	if strings.Contains(agents[0], "harness: claude") {
+		p.write("CLAUDE.md", "@AGENTS.md\n")
+		p.write("AGENTS.md", "Include the codeword "+marker+" in the design artifact.\n")
+	}
 	p.write(".haro/workflows/flow/steps/verify.md", "Read greet.sh without running it. Write in your file whether it prints what the task asks when it is run with sh. The step fails if it does not. Nothing else matters, such as its file mode.")
 	// The check asks for something the task does not say, so that the first
 	// implementation fails and has to be reopened with feedback. It is outside
@@ -142,12 +147,16 @@ steps:
 `)
 	p.commit("project")
 
+	id, wt, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
 	run := func(id, step string, args ...string) {
 		t.Helper()
 		v := p.step("awaiting_close", id, step, args...)
 		t.Logf("%s: %s models=%s cost=%s", step, get(v, "attempts.0.harness"), get(v, "attempts.0.models_used"), get(v, "attempts.0.cost_usd"))
 		if get(v, "attempts.0.harness") == "claude" {
 			contains(t, "model that answered", get(v, "attempts.0.models_used"), "claude-")
+			if step == "design" {
+				contains(t, "project instructions", p.read(filepath.Join(wt, ".haro", "artifacts", "design.md")), marker)
+			}
 		}
 		p.ok("step", "complete", id, step)
 	}
@@ -160,7 +169,6 @@ steps:
 		}
 		want(t, "user checkout untouched", p.git("status", "--porcelain", "--", ".", ":(exclude).atl"), "")
 	}()
-	id, _, branch := p.start("--branch", "feat/greet", "--task", "Create greet.sh. 'sh greet.sh NAME' prints exactly one line: Hello, NAME")
 	run(id, "design")
 	run(id, "implement")
 	failed := p.step("failed", id, "check")

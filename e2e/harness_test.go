@@ -176,7 +176,7 @@ func newProjectWith(t *testing.T, workflow, initBin string) *proj {
 		}
 	}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "OPENCODE_") {
+		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "OPENCODE_") && !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
 			p.env = append(p.env, kv)
 		}
 	}

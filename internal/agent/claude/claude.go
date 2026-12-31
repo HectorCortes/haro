@@ -20,6 +20,8 @@ type Adapter struct{}
 
 func (Adapter) Binary() string { return "claude" }
 
+func (Adapter) SupportsNoPersonalSetup() {}
+
 func (Adapter) Check(in agent.Invocation) error {
 	if in.Agent != "" {
 		return errors.New("the agent setting is not supported for claude")
@@ -40,8 +42,18 @@ func (Adapter) Args(in agent.Invocation) []string {
 		args = append(args, "--resume", in.Session)
 	}
 	allow, deny, ask := gitRules(in)
+	settings := map[string]any{}
 	if hooked(in, ask) {
-		args = append(args, "--settings", hookSettings(in))
+		settings["hooks"] = hooks(in)
+	}
+	if in.NoPersonalSetup {
+		args = append(args, personalArgs(in.Allow)...)
+		settings["autoMemoryEnabled"] = false
+		settings["claudeMdExcludes"] = personalInstructions(in)
+	}
+	if len(settings) > 0 {
+		data, _ := json.Marshal(settings)
+		args = append(args, "--settings", string(data))
 	}
 	if allow = append(limited(in), allow...); len(allow) > 0 {
 		args = append(append(args, "--allowedTools"), allow...)

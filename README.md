@@ -402,6 +402,14 @@ Haro runs `codex exec --json` with the prompt on standard input, the `workspace-
 
 **The sandbox.** It lets commands write only in the worktree, the scratch folder, `/tmp` and folders with `write`, and gives no network; it can read the whole disk. **A command that Haro allows may also run outside it when the agent asks**, as an approved `git push` needs, and then nothing limits what it does. `~/.cache` is not writable inside, so `go build` and similar fail with their usual cache until the agent asks to run them again outside. On Ubuntu 24.04 or later the sandbox does not start unless the system has bubblewrap with its AppArmor profile: then every command and edit goes through that request, and Haro decides on each the same way.
 
+### Claude Code personal setup
+
+New projects created with `haro init` set `harnesses.claude.personal_setup: false`. For existing projects, an omitted, empty or `true` setting keeps Claude Code's usual setup. Haro v0.7.0 and earlier reject this field.
+
+With `false`, Claude Code skips personal instructions and auto memory. Project instructions, deny rules, hooks and sign-in still apply. Bash and basic file tools remain visible. Name other tools in `allow`, including `Agent` for subagents or `Skill` for skills. Enabling `Skill` also exposes personal skills. MCP servers are disabled unless `allow` names an `mcp__` tool, which restores normal MCP loading. Your output style and any text your hooks add still apply.
+
+Command and file approvals work as usual. If a tool is hidden, add it to `allow` and repeat the step. A continued session can retain its original instructions and tools. Codex, OpenCode and Antigravity reject `personal_setup: false`.
+
 ### What to expect
 
 - Each execution works in its own folder, outside your checkout: `~/.local/state/haro/worktrees/` (`$XDG_STATE_HOME` if set, `%LocalAppData%` on Windows). It starts from a commit: uncommitted changes are not included.

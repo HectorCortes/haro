@@ -125,6 +125,9 @@ func loadConfig(root string, agents map[string]agent.Adapter) (*config.Config, e
 		if a == nil {
 			return nil, fail("invalid_config", ".haro/config.yaml: unsupported harness %q", name)
 		}
+		if _, supported := a.(agent.PersonalSetup); h.NoPersonalSetup() && !supported {
+			return nil, fail("invalid_config", ".haro/config.yaml: harnesses.%s: personal_setup: false is not supported for %s", name, name)
+		}
 		if err := a.Check(agent.Invocation{Agent: h.Agent, Allow: h.Allow, Git: h.Git}); err != nil {
 			return nil, fail("invalid_config", ".haro/config.yaml: harnesses.%s: %v", name, err)
 		}
