@@ -201,8 +201,9 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 }
 
 // ofThisAttempt takes from the usage of a whole session what the earlier
-// attempts of the step that used it recorded. What one of them did not record
-// stays in this one. Without the attempts, the usage is unknown.
+// attempts of the step and, for author consolidation, its writer recorded.
+// What one of them did not record stays in this one. Without the attempts,
+// the usage is unknown.
 func (s *session) ofThisAttempt(ctx context.Context, a *store.Attempt, session string, models []agent.Usage) (own []agent.Usage, partial bool) {
 	if len(models) == 0 || session == "" {
 		return models, false
@@ -211,9 +212,23 @@ func (s *session) ofThisAttempt(ctx context.Context, a *store.Attempt, session s
 	if err != nil {
 		return nil, true
 	}
+	attempts = slices.DeleteFunc(attempts, func(b store.Attempt) bool { return b.Number >= a.Number })
+	if def := s.flow.Step(a.Step); def != nil && def.Consolidator && s.usesAuthor(def) {
+		if writer := s.conflictWriter(def); writer != nil {
+			record, err := s.readPartConflict(writer.ID)
+			if err != nil || record == nil {
+				return nil, true
+			}
+			written, err := s.st.Attempts(ctx, s.exec.ID, writer.ID)
+			if err != nil {
+				return nil, true
+			}
+			attempts = append(attempts, slices.DeleteFunc(written, func(b store.Attempt) bool { return b.Number > record.Attempt })...)
+		}
+	}
 	earlier := agent.Tokens{}
 	for _, b := range attempts {
-		if b.Number >= a.Number || b.SessionID != session || b.Harness != a.Harness || b.Usage == nil {
+		if b.SessionID != session || b.Harness != a.Harness || b.Usage == nil {
 			continue
 		}
 		for _, m := range b.Usage.Models {

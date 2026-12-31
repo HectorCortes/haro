@@ -85,7 +85,19 @@ RESULT='{"outcome":"pass","summary":"done","findings":[]}'
 `
 
 const fakeClaude = `
-echo '{"type":"system","subtype":"init","session_id":"c-1"}'
+session=c-1
+if [ "$DISTINCT_CLAUDE_SESSIONS" = 1 ]; then
+  session="$HARO_STEP-$$"
+  previous=''
+  if [ "$NEW_CLAUDE_SESSION" != 1 ]; then
+    for arg; do
+      if [ "$previous" = --resume ]; then session="$arg"; break; fi
+      previous="$arg"
+    done
+  fi
+fi
+[ "$NO_CLAUDE_SESSION" = 1 ] && session=''
+echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
 echo '{"type":"assistant","message":{"model":"claude-exact-1"},"parent_tool_use_id":null}'
 if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":true,"result":"'"$FAIL"'"}'; exit 1; fi
 : "${D:=[]}"; [ -n "$DENY" ] && D='[{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
@@ -93,7 +105,7 @@ if [ -n "$FAIL" ]; then echo '{"type":"result","subtype":"success","is_error":tr
 [ -n "$DENY_READ" ] && [ -n "$DENY" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Bash","tool_input":{"command":"'"$DENY"'"}}]'
 [ -n "$DENY_READ" ] && [ -n "$DENY_WRITE" ] && D='[{"tool_name":"Read","tool_input":{"file_path":"'"$DENY_READ"'"}},{"tool_name":"Write","tool_input":{"file_path":"'"$DENY_WRITE"'"}}]'
 [ -n "$DENY_NOTEBOOK" ] && D='[{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"'"$DENY_NOTEBOOK"'"}}]'
-echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"c-1"'"$USED"',"permission_denials":'"$D"'}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$TEXT"'","session_id":"'"$session"'"'"$USED"',"permission_denials":'"$D"'}'
 echo '{"type":"system","subtype":"task_summary"}'
 `
 

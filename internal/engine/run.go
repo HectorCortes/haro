@@ -196,7 +196,7 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 		if i > 0 {
 			before = nil
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], nil)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +223,7 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 		}
 		return nil, fail("too_many_running", "%d %s are already running (limit %d): %s", len(running), kind, s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
 	}
-	def, err := s.consolidationDefinition(ctx, def)
+	def, author, err := s.consolidationDefinition(ctx, def)
 	if err != nil {
 		return nil, err
 	}
@@ -252,10 +252,10 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 	_ = os.Remove(s.stepCancelPath(step))
 	ctx, stop := s.watchStepCancel(ctx, step)
 	defer stop()
-	return s.runIndependent(ctx, st, def, candidates, unavailable, o)
+	return s.runIndependent(ctx, st, def, candidates, unavailable, o, author)
 }
 
-func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions) (*StepResult, error) {
+func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workflow.Step, candidates []workflow.Candidate, unavailable []string, o RunOptions, author *consolidationSession) (*StepResult, error) {
 	step := def.ID
 	res := &StepResult{Step: step, Unavailable: unavailable, Attempts: []AttemptView{}}
 	feedback := joinFeedback(st, o.Feedback)
@@ -289,6 +289,39 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 		return nil, err
 	}
 	s.copyWarning = warning
+	firstWarning := warning
+	if author != nil {
+		if author.attempt != nil {
+			author.overridden = o.Harness != "" && o.Harness != author.attempt.Harness ||
+				o.Model != "" && o.Model != author.attempt.Model || o.Effort != "" && o.Effort != author.attempt.Effort
+		}
+		if before != nil {
+			folder := def.ID
+			if writer != nil {
+				folder = writer.ID
+			}
+			before, err = s.consolidationPause(ctx, before, folder)
+			if err != nil {
+				return nil, err
+			}
+			if before == nil {
+				candidates = candidates[1:]
+			}
+		}
+		pause := before
+		choice := author.choose(step, candidates[0], pause, false)
+		candidates[0], before = choice.agent, choice.before
+		if before != nil && pause == nil {
+			// If the author's session fails, retry the candidate in a new session.
+			candidates = append([]workflow.Candidate{candidates[0]}, candidates...)
+		}
+		firstWarning = choice.warning
+		if choice.warning == "" {
+			firstWarning = warning
+		} else if pause == nil {
+			firstWarning = strings.TrimSpace(warning + " " + choice.warning)
+		}
+	}
 	if isPart(def) {
 		forceNew = exists(s.partConflictPath(def.ID)) || exists(s.partRetiredPath(def.ID))
 	}
@@ -303,7 +336,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 			}
 		}
 	}
-	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback, eventCommit, warning)
+	started, dir, err := s.beginAttempt(ctx, st, candidates[0], feedback, eventCommit, firstWarning)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +372,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 			return abort(err)
 		}
 	}
+	var sessionFailed bool
 	for i, rest := 0, candidates; len(rest) > 0; i++ {
 		c := rest[0]
 		if i > 0 {
@@ -353,12 +387,18 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 			if err != nil {
 				return nil, err
 			}
-			pre, _, err = s.beginAttempt(ctx, fresh, c, feedback, eventCommit, warning)
+			attemptWarning := warning
+			if author != nil {
+				choice := author.choose(step, c, nil, sessionFailed)
+				c, before = choice.agent, choice.before
+				attemptWarning = strings.TrimSpace(warning + " " + choice.warning)
+			}
+			pre, _, err = s.beginAttempt(ctx, fresh, c, feedback, eventCommit, attemptWarning)
 			if err != nil {
 				return nil, err
 			}
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], pre)
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], pre, author)
 		if err != nil {
 			if def.Consolidator && a == nil && pre != nil {
 				return s.failAttempt(ctx, st, pre, s.evidenceDir(step, pre.Number), fail("setup_failed", "%v", err), res)
@@ -366,6 +406,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, def *workf
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
+		sessionFailed = sessionFailed || before != nil && giveWay(a)
 		rest = following(a, before != nil, rest[1:])
 		if def.Consolidator {
 			fresh, _, err := s.step(step)
@@ -401,7 +442,7 @@ func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidate
 	if err != nil || before == nil {
 		return before, candidates, err
 	}
-	same := workflow.Candidate{Harness: before.Harness, Model: before.Model, Effort: before.Effort}
+	same := attemptCandidate(before)
 	chosen := o.Harness != "" || o.Model != "" || o.Effort != ""
 	if !chosen && slices.Contains(candidates, same) || chosen && candidates[0] == same {
 		// If its session cannot continue, the agents start again.
@@ -754,9 +795,9 @@ func timeLimit(def *workflow.Step) time.Duration {
 	return defaultCommandTimeout
 }
 
-// attempt runs a step once and records the outcome. It continues the session
-// of before, an attempt that stopped to ask for access, if there is one.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest []workflow.Candidate, started *store.Attempt) (*store.Attempt, error) {
+// attempt runs a step once and records the outcome. A prior attempt supplies
+// the session after an approval pause or when the writer solves its conflict.
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest []workflow.Candidate, started *store.Attempt, author *consolidationSession) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	// An independent step does not hold the execution's lock while it builds its
@@ -778,6 +819,8 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		in = s.invocation(c, access, scratch)
 		if before != nil {
 			in.Session = before.SessionID
+		}
+		if before != nil && before.Reason == accessNeeded {
 			var changes string
 			if !discardsChanges(def) {
 				changes, err = s.changesSoFar(record, def, true)
@@ -788,6 +831,8 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			prompt = s.continuation(before, in, feedback, changes)
 		} else if prompt, err = s.prompt(record, def, c.Harness, in, feedback, previous); err != nil {
 			return nil, err
+		} else if before != nil {
+			prompt = fmt.Sprintf("You wrote %s in this session, and that step has ended. This is another step: the rules, task, files to write and scratch folder below replace the earlier ones. Files may have changed: read them again. The branch's version is accepted work too: do not prefer yours.\n\n", before.Step) + prompt
 		}
 	}
 	a := started
@@ -811,6 +856,21 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	if prompt != "" {
 		if err := os.WriteFile(filepath.Join(dir, "prompt.md"), []byte(prompt), 0o600); err != nil {
 			return nil, err
+		}
+	}
+	if isPart(def) {
+		policyStep := def
+		if !def.Consolidator {
+			if k := s.consolidator(def); k != nil {
+				policyStep = s.flow.Step(k.ID)
+			}
+		}
+		if s.usesAuthor(policyStep) {
+			if identity := attemptFolder(s.active().Dir); identity != "" {
+				if err := os.WriteFile(filepath.Join(dir, attemptFolderFile), []byte(identity), 0o600); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	in.Notes = filepath.Join(dir, notesFile)
@@ -853,6 +913,11 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	}
 
 	refused := s.execute(ctx, def, c, in, prompt, dir, a)
+	var newSessionWarning string
+	if author != nil && before != nil && a.SessionID != "" && a.SessionID != before.SessionID {
+		newSessionWarning = author.choose(def.ID, c, nil, true).warning
+		a.Warning = newSessionWarning
+	}
 	if def.Type == workflow.Agent {
 		s.judge(def, a, refused, dir)
 	}
@@ -900,6 +965,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		detail := map[string]any{"attempt": a.Number, "reason": a.Reason, "denied_permissions": a.Denials}
 		if def.Consolidator {
 			detail["uses_attempt"] = uses
+		}
+		if newSessionWarning != "" {
+			detail["warning"] = newSessionWarning
 		}
 		if a.CLIVersion != "" {
 			detail["cli_version"] = a.CLIVersion
@@ -1216,9 +1284,10 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 				CLIVersion string `json:"cli_version"`
 			}
 			if json.Unmarshal(ev.Detail, &d) == nil {
-				if ev.Type == "attempt_started" {
+				if d.Warning != "" {
 					warnings[d.Attempt] = d.Warning
-				} else if d.CLIVersion != "" {
+				}
+				if d.CLIVersion != "" {
 					versions[d.Attempt] = d.CLIVersion
 				}
 			}

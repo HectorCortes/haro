@@ -245,6 +245,8 @@ The first release with any of them needs a rehearsal with real agents that inclu
 
 ## Progress
 
+- PR 4 adds `consolidate: author` for conflicts and records why a new session starts when Haro cannot reuse the writer's. See [the PR 4 log](parallel-writing-pr4.md).
+
 - PR 3 extends ordered joins and consolidation to parallel included workflows. See [the PR 3 log](parallel-writing-pr3.md).
 
 - PR 1a adds parallel list items and ordered joins with reopen or skip on conflict. PR 1b retains those choices and adds manual resolution and `consolidate: ask`.
