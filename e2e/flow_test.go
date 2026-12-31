@@ -72,6 +72,9 @@ func TestFullFlow(t *testing.T) {
 	}
 
 	r := p.ok("report", id)
+	want(t, "Claude version", get(r, "steps.0.history.0.cli_version"), "2.1.358")
+	want(t, "OpenCode version", get(r, "steps.1.history.0.cli_version"), "1.19.6")
+	want(t, "command version", get(r, "steps.2.history.0.cli_version"), "")
 	want(t, "changes", get(r, "changes"), "[map[path:app.txt status:modified] map[path:feature.txt status:added]]")
 	want(t, "git agrees", p.git("diff", "--name-only", "main", branch), "app.txt\nfeature.txt")
 	want(t, "cost", get(r, "cost_usd"), "1.25")

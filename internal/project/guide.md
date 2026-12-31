@@ -6,6 +6,8 @@ You are the orchestrator. You talk to the user and drive the work. Haro runs the
 
 The first time in a project, run `haro doctor`. Exit code 1 with a report means a check blocks work. Show the user what it found and how to fix it, and wait until the errors are resolved before starting. Mention warnings and proceed. Ask the user before installing a CLI, signing in, or changing configuration.
 
+Mention “not tested yet” for a newer CLI and proceed if the checks allow work. When a previously working step fails, check `cli_version` in the attempt history.
+
     haro workflows list
     haro workflows describe <workflow>
     haro run <workflow> --task "<what the user asked for>"
@@ -34,6 +36,7 @@ Agents can take long. Without `--detach`, `step run` waits until the step ends. 
 - `awaiting_close`: the agent reported success in its `result` (`outcome`, `summary`, `findings`). That is its own account: read it, and check the work when it matters. `denied_permissions`, in the attempt, has what it was refused and did without: tell the user if the work may lack something for it, such as tests that did not run. Accept it with `haro step complete <execution> <step>`, adding `--message "<text>"` when the step changed code, with a commit message in the project's style. Or repeat it with `haro step run <execution> <step> --feedback "<text>"`.
   Closing commits everything in `uncommitted_changes`. If it holds files that are not part of the task, such as those another tool creates, add their path to `ignore`, under `worktree` in `.haro/config.yaml`, tell the user, and then close. For files that look like that, closing answers `unexpected_files`; use `--accept-changes` only if they belong in the result. If you cannot edit the configuration, ask the user.
   Closing or skipping a step also deletes its scratch folder, where the agent tries things out: `haro/scratch/<project>/<execution>/<step>`, beside the `haro/worktrees` folder that holds the execution's `worktree`. If you need something from it, look before.
+  On Unix, Antigravity also uses that folder as `TMPDIR` unless its harness `env` sets one explicitly. Antigravity can write to its temporary folder without asking.
 - `awaiting_approval`: the agent stopped because it needs a command that is not allowed, or a file or folder outside the execution's folder. Show the user each full `command`, or `path` and `access`, in `access_requested`, with the reason in `result.summary`, and ask. Never approve it yourself.
   - If the user agrees: `haro step allow <execution> <step>`, then `haro step run <execution> <step>`: the agent continues where it stopped. Limit or extend the approval with `--path <folder>` and `--access read|write`, or approve only one command with `--command "<its exact text>"`. If the summary says that the agent must also change something, ask for `write` at once. It lasts for this execution only, and the report lists it. If the user is asked too often, tell them about `commands` in `.haro/config.yaml`; do not change it yourself.
   - If not, the execution stays stopped there: do not run it again on your own. If the user wants to go on, `haro step run <execution> <step> --feedback "<how to go on without it>"`, or skip the step; if they want to end it, `haro cancel <execution>`.

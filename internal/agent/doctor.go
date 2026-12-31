@@ -26,22 +26,27 @@ type Condition struct {
 
 var cliVersion = regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+\b`)
 
+// Versions declares the CLI's required and last tested versions.
+type Versions struct{ Minimum, Tested string }
+
 // FindVersion extracts only a numeric version from CLI output.
 func FindVersion(text string) string { return cliVersion.FindString(text) }
 
 // VersionAtLeast compares the three numeric components of a parsed version.
-func VersionAtLeast(version string, major, minor, patch int) bool {
-	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
+func VersionAtLeast(version, minimum string) bool {
+	have, need := FindVersion(version), FindVersion(minimum)
+	if have == "" || need == "" {
 		return false
 	}
-	for i, minimum := range [...]int{major, minor, patch} {
-		part, err := strconv.Atoi(parts[i])
-		if err != nil {
+	parts := strings.Split(need, ".")
+	for i, part := range strings.Split(have, ".") {
+		a, err := strconv.Atoi(part)
+		b, otherErr := strconv.Atoi(parts[i])
+		if err != nil || otherErr != nil {
 			return false
 		}
-		if part != minimum {
-			return part > minimum
+		if a != b {
+			return a > b
 		}
 	}
 	return true

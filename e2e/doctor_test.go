@@ -68,6 +68,21 @@ func TestDoctorHealthy(t *testing.T) {
 	}
 }
 
+func TestDoctorNewerCLIs(t *testing.T) {
+	p := newFlow(t)
+	p.env = append(p.env, "DOCTOR_CLAUDE_VERSION=99.0.0", "DOCTOR_CODEX_VERSION=99.0.0", "DOCTOR_OPENCODE_VERSION=99.0.0")
+	p.write(filepath.Join(p.fake, "agy-version"), "99.0.0")
+	r := p.ok("doctor")
+	want(t, "status", get(r, "status"), "ok")
+	for _, name := range []string{"claude", "codex", "opencode", "antigravity"} {
+		contains(t, name, get(doctorCheck(t, r, "cli", name, "ok"), "found"), "99.0.0", "not tested yet")
+	}
+	p.env = append(p.env, "DOCTOR_CLAUDE_AUTH=false")
+	r, code := p.haro("doctor")
+	want(t, "exit", fmt.Sprint(code), "1")
+	contains(t, "signed out", get(doctorCheck(t, r, "cli", "claude", "error"), "found"), "signed out", "not tested yet")
+}
+
 func TestDoctorAlternatives(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []string{"missing", "signed out"} {

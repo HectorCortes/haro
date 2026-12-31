@@ -13,17 +13,11 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/agent/policy"
 )
-
-// minimum is the first version in which codex exec runs the hooks of requests
-// and a hook can block the tool when it fails.
-var minimum = [3]int{0, 180, 0}
 
 // sessionFlags is the source that Codex gives to what came in its arguments.
 const sessionFlags = "sessionFlags"
@@ -110,19 +104,16 @@ func hookEntries(v any) (found []hookEntry) {
 	return found
 }
 
-var version = regexp.MustCompile(`/(\d+)\.(\d+)\.(\d+)`)
+var version = regexp.MustCompile(`/\d+\.\d+\.\d+`)
 
 func checkVersion(userAgent string) error {
-	m := version.FindStringSubmatch(userAgent)
-	if m == nil {
-		return errors.New("its version is unknown, and Haro needs Codex 0.180.0 or later")
+	minimum := (Adapter{}).Versions().Minimum
+	found := strings.TrimPrefix(version.FindString(userAgent), "/")
+	if found == "" {
+		return fmt.Errorf("its version is unknown, and Haro needs Codex %s or later", minimum)
 	}
-	var found [3]int
-	for i := range found {
-		found[i], _ = strconv.Atoi(m[i+1])
-	}
-	if slices.Compare(found[:], minimum[:]) < 0 {
-		return fmt.Errorf("this is Codex %d.%d.%d and Haro needs 0.180.0 or later: update it", found[0], found[1], found[2])
+	if !agent.VersionAtLeast(found, minimum) {
+		return fmt.Errorf("this is Codex %s and Haro needs %s or later: update it", found, minimum)
 	}
 	return nil
 }

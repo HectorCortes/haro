@@ -814,7 +814,11 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	return a, s.st.Update(ctx, func(tx *store.Tx) {
 		tx.FinishAttempt(id, a)
 		tx.SaveStep(id, st)
-		tx.Event(id, st.ID, "attempt_"+a.Status, map[string]any{"attempt": a.Number, "reason": a.Reason, "denied_permissions": a.Denials})
+		detail := map[string]any{"attempt": a.Number, "reason": a.Reason, "denied_permissions": a.Denials}
+		if a.CLIVersion != "" {
+			detail["cli_version"] = a.CLIVersion
+		}
+		tx.Event(id, st.ID, "attempt_"+a.Status, detail)
 	})
 }
 
@@ -868,7 +872,14 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		if in.Scratch != "" {
 			env = append(env, ceiling(in))
 		}
-		if in.Rules, err = s.inspect(ctx, c.Harness, in, env, s.tag(def.ID, a.Number)); err != nil {
+		binary, workDir, tag := s.binary(c.Harness), s.active().Dir, s.tag(def.ID, a.Number)
+		in.Rules, err = s.inspect(ctx, c.Harness, in, env, tag)
+		// The environment and arguments can both depend on the inspected rules.
+		env = append(env, adapter.Env(in)...)
+		// Record the version even if preflight refused to start the agent.
+		finishVersion := probeVersion(ctx, binary, workDir, tag, slices.Clone(env))
+		defer func() { a.CLIVersion = finishVersion() }()
+		if err != nil {
 			switch cause := context.Cause(ctx); {
 			case errors.Is(cause, errCancelled):
 				a.Status, a.Reason = cancelled, cancelled
@@ -881,9 +892,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			}
 			return nil
 		}
-		env = append(env, adapter.Env(in)...)
-		// After inspect: the arguments can need what it answered.
-		cmd = exec.Command(s.binary(c.Harness), adapter.Args(in)...)
+		cmd = exec.Command(binary, adapter.Args(in)...)
 		parser = adapter.NewParser()
 		follow := func() {}
 		if noter, ok := parser.(agent.Noter); ok {
@@ -966,6 +975,37 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Status, a.Access = succeeded, places
 	}
 	return actions
+}
+
+// probeVersion runs beside the agent and gives it at most one extra second.
+func probeVersion(ctx context.Context, binary, dir, tag string, env []string) func() string {
+	// The agent's runner handles cancellation first. Stopping the probe earlier
+	// could kill the tagged agent before it finishes reporting usage.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan string, 1)
+	go func() {
+		out := newCapture()
+		cmd := exec.Command(binary, "--version")
+		cmd.Dir, cmd.Env, cmd.Stdout = dir, append(env, "PWD="+dir), out
+		version := ""
+		if process.Run(ctx, cmd, tag, false) == nil && ctx.Err() == nil {
+			version = agent.FindVersion(out.String())
+		}
+		done <- version
+	}()
+	return func() string {
+		defer cancel()
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case version := <-done:
+			return version
+		case <-timer.C:
+			cancel()
+			<-done
+			return ""
+		}
+	}
 }
 
 // inspect returns the rules of a CLI, if its adapter needs them.
@@ -1077,20 +1117,24 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 	if err != nil {
 		return nil, err
 	}
-	// The warning of a read-only attempt is kept in its attempt_started event,
-	// not in the state, so an earlier Haro can still open it.
-	warnings := map[int]string{}
+	// Attempt warnings and versions are carried in events for older Haro builds.
+	warnings, versions := map[int]string{}, map[int]string{}
 	if events, err := e.st.Events(ctx, id); err == nil {
 		for _, ev := range events {
-			if ev.Type != "attempt_started" || ev.Step != step {
+			if ev.Step != step || !strings.HasPrefix(ev.Type, "attempt_") {
 				continue
 			}
 			var d struct {
-				Attempt int    `json:"attempt"`
-				Warning string `json:"warning"`
+				Attempt    int    `json:"attempt"`
+				Warning    string `json:"warning"`
+				CLIVersion string `json:"cli_version"`
 			}
-			if json.Unmarshal(ev.Detail, &d) == nil && d.Warning != "" {
-				warnings[d.Attempt] = d.Warning
+			if json.Unmarshal(ev.Detail, &d) == nil {
+				if ev.Type == "attempt_started" {
+					warnings[d.Attempt] = d.Warning
+				} else if d.CLIVersion != "" {
+					versions[d.Attempt] = d.CLIVersion
+				}
 			}
 		}
 	}
@@ -1099,6 +1143,7 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 		if a.Warning == "" {
 			a.Warning = warnings[a.Number]
 		}
+		a.CLIVersion = versions[a.Number]
 		list = append(list, newAttemptView(a, s.evidenceDir(step, a.Number)))
 	}
 	return list, nil

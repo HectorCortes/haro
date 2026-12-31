@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("2.1.358")
+		return
+	}
 	step := os.Getenv("HARO_STEP")
 	prompt, _ := io.ReadAll(os.Stdin)
 	write := func(name, text string) {

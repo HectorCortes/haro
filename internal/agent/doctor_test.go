@@ -16,3 +16,10 @@ func TestFindVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionAtLeast(t *testing.T) {
+	if !VersionAtLeast("CLI 1.10.0-beta", "1.9.0") || VersionAtLeast("1.9.0", "1.10.0") ||
+		!VersionAtLeast("1.9.0", "1.9.0") || VersionAtLeast("unknown", "1.9.0") {
+		t.Fatal("expected a numeric comparison of known versions")
+	}
+}

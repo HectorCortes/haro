@@ -3,16 +3,13 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
 )
 
-var quotaVersion = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
+const quotaMinimum = "1.6.5"
 
 func (Adapter) AskQuota(_ context.Context, q agent.QuotaQuery) (agent.Quota, error) {
 	if q.Quick {
@@ -22,20 +19,8 @@ func (Adapter) AskQuota(_ context.Context, q agent.QuotaQuery) (agent.Quota, err
 	if err != nil {
 		return agent.Quota{}, err
 	}
-	parts := quotaVersion.FindStringSubmatch(strings.TrimSpace(string(version)))
-	unsupported := agent.NewQuotaError("unsupported_version", "Haro needs Antigravity CLI 1.6.5 or later to check quota.")
-	if parts == nil {
-		return agent.Quota{}, unsupported
-	}
-	var found [3]int
-	for i := range found {
-		found[i], err = strconv.Atoi(parts[i+1])
-		if err != nil {
-			return agent.Quota{}, unsupported
-		}
-	}
-	if slices.Compare(found[:], []int{1, 6, 5}) < 0 {
-		return agent.Quota{}, unsupported
+	if !agent.VersionAtLeast(string(version), quotaMinimum) {
+		return agent.Quota{}, agent.NewQuotaError("unsupported_version", "Haro needs Antigravity CLI "+quotaMinimum+" or later to check quota.")
 	}
 	data, err := q.Run([]string{"usage", "--json"}, nil)
 	if err != nil {
