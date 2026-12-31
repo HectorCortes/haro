@@ -91,6 +91,7 @@ type StepResult struct {
 	Artifacts        []store.Artifact `json:"artifacts,omitempty"`
 	Commit           string           `json:"commit,omitempty"`
 	DiscardedChanges []string         `json:"discarded_changes,omitempty"`
+	Warning          string           `json:"warning,omitempty"`
 	NotInBranch      []string         `json:"not_in_branch,omitempty"`
 	// Items says what changed in the items of the lists that the step makes.
 	Items ItemChanges   `json:"items,omitzero"`
@@ -1111,6 +1112,7 @@ type WaitView struct {
 	Attempt  *AttemptView  `json:"last_attempt,omitempty"`
 	State    *StatusView   `json:"execution"`
 	Usage    *UsageSummary `json:"usage,omitempty"`
+	Warning  string        `json:"warning,omitempty"`
 }
 
 // WaitStep waits until one of the steps stops running, or until the timeout.
@@ -1147,6 +1149,9 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 			if len(attempts) > 0 {
 				v.Attempt = &attempts[len(attempts)-1]
 			}
+			if err == nil && chosen.Status == completed && chosen.Type == workflow.Command && chosen.ReadOnly && state.Branch != "" {
+				v.Warning, err = e.waitDiscardWarning(ctx, state, chosen)
+			}
 			if err == nil && finished {
 				v.Usage, err = e.stepUsage(ctx, state, chosen.ID)
 				if err == nil {
@@ -1161,6 +1166,30 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+func (e *Engine) waitDiscardWarning(ctx context.Context, state *StatusView, step *StepView) (string, error) {
+	events, err := e.st.Events(ctx, state.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, event := range slices.Backward(events) {
+		if event.Step != step.ID || event.Type != "step_completed" {
+			continue
+		}
+		var detail struct {
+			Attempt int      `json:"attempt"`
+			Changes []string `json:"discarded_changes"`
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return "", err
+		}
+		if detail.Attempt == step.Attempts && len(detail.Changes) > 0 {
+			return discardedChangesWarning(step.ID, state.Branch, e.attemptDir(state.ID, step.ID, detail.Attempt), detail.Changes), nil
+		}
+		break
+	}
+	return "", nil
 }
 
 // LogPath returns where a detached run of a step writes its output.

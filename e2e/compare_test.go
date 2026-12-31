@@ -283,7 +283,7 @@ func TestCompareChecks(t *testing.T) {
 	p := newCompareProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [{harness: claude, model: m1}], instructions: steps/implement.md}
-  - {id: test, type: command, depends_on: [implement], run: "test -f new.txt && test ! -f del.txt && grep -q changed app.txt && cmp -s bin.dat expected.bin"}
+  - {id: test, type: command, depends_on: [implement], run: "test -f new.txt && test ! -f del.txt && grep -q changed app.txt && cmp -s bin.dat expected.bin && touch build.txt"}
 `)
 	p.write("del.txt", "gone\n")
 	p.write("expected.bin", "\x00\x01\x02")
@@ -298,9 +298,12 @@ echo feature > feature.txt`)
 	p.agent("implement@b", `echo feature > feature.txt`)
 	for _, c := range []string{"a", "b"} {
 		p.step("awaiting_close", cmp, "implement@"+c)
-		p.ok("step", "complete", cmp, "implement@"+c)
+		want(t, "comparison candidate has no discard warning", get(p.ok("step", "complete", cmp, "implement@"+c), "warning"), "")
 	}
-	p.step("completed", cmp, "test@a")
+	check := p.step("completed", cmp, "test@a")
+	contains(t, "comparison check discarded files", get(check, "discarded_changes"), "build.txt")
+	want(t, "comparison check has no discard warning", get(check, "warning"), "")
+	want(t, "waiting for a comparison check has no discard warning", get(p.ok("step", "wait", cmp, "test@a"), "warning"), "")
 	p.step("failed", cmp, "test@b")
 	r := p.ok("report", cmp)
 	want(t, "a check", get(r, "comparison.results.0.id")+" "+get(r, "comparison.results.0.checks.test"), "a passed")

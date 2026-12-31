@@ -150,6 +150,9 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 	s.rememberCopy(st.ID, discarded, keep)
 	st.Status, st.Reason, st.Commit = completed, "", ""
 	res.Artifacts, res.DiscardedChanges = artifacts, discarded
+	if len(discarded) > 0 && keep == "" && s.flow.Compare == nil {
+		res.Warning = discardedChangesWarning(st.ID, s.exec.Branch, s.evidenceDir(st.ID, st.Attempt), discarded)
+	}
 	var steps []store.Step
 	steps, res.Items = s.relist(lists)
 	id := s.exec.ID
@@ -168,6 +171,11 @@ func (s *session) closeCopy(ctx context.Context, st *store.Step, def *workflow.S
 		return err
 	}
 	return s.read(context.WithoutCancel(ctx))
+}
+
+func discardedChangesWarning(step, branch, evidence string, changes []string) string {
+	return fmt.Sprintf("%s changed files, and they are not in the branch because the step has read_only: %s. They are saved in %s. If they belong in the result, apply that patch on branch %s and commit it. To let the step change code, remove read_only from it in the workflow and start a new execution; this one keeps the workflow it started with. If they are only files left by tests or a build, there is nothing to do",
+		step, brief(changes), filepath.Join(evidence, "changes.patch"), branch)
 }
 
 // notInBranch lists files present in the worktree that git or the project

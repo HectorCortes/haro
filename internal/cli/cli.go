@@ -270,14 +270,7 @@ func (a *App) commands(all []string) []command {
 			return map[string]any{"workflows": list}, err
 		}},
 		{name: "workflows describe", args: []string{"<workflow>"}, reads: true, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
-			w, err := e.Workflow(p[0])
-			if err != nil {
-				return nil, err
-			}
-			for _, s := range w.All() { // summaries, not the whole context
-				s.InstructionsText, s.Skills = "", nil
-			}
-			return w, nil
+			return e.DescribeWorkflow(p[0])
 		}},
 		{name: "workflows add", args: []string{"<workflow>"}, run: func(_ context.Context, e *engine.Engine, p []string) (any, error) {
 			return addWorkflow(e.Root(), p[0])
@@ -313,7 +306,11 @@ func (a *App) commands(all []string) []command {
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"execution_id": v.ID, "status": v.Status, "ready": v.Ready, "next": v.Next}, nil
+			answer := map[string]any{"execution_id": v.ID, "status": v.Status, "ready": v.Ready, "next": v.Next}
+			if v.NextNote != "" {
+				answer["note"] = v.NextNote
+			}
+			return answer, nil
 		}},
 		{name: "step run", args: stepArgs, flags: func(fs *flag.FlagSet) {
 			feedbackFlags(fs)

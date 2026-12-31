@@ -203,6 +203,33 @@ The copy is kept while the step can continue or repeat, including after an appro
 
 Several read-only steps can run at the same time: start each with `--detach` and wait for them with `haro step wait <execution> <step>...`, which returns as soon as one of them stops. Up to `max_parallel` read-only steps of one execution run at once; the default is 2, and a command over it answers `too_many_running`. Steps that change the project still run alone: starting one while a read-only step runs answers `steps_running`, and reopening a step that a running step depends on answers the same. `haro steps next` shows the steps to close, the decisions, and as many starts as there are free places, with `--detach` for read-only steps. `haro cancel` and `haro step cancel` stop the corresponding steps. Haro v0.2.0 rejects `read_only` and `max_parallel`.
 
+When `haro steps next` offers at least two read-only starts, its `note` says to start them together and gives the wait command. When a read-only step closes and discards changes, its `warning` names the files and gives the patch path. For a detached command, read the warning in `haro step wait`. The step still completes. Apply and commit the patch on the execution branch if the changes belong there. To let the step commit future changes, remove `read_only` and start a new execution. Ignore the warning for incidental files left by tests or builds.
+
+### Seeing which steps can run together
+
+`haro workflows describe` shows `at_the_same_time` when the workflow has read-only steps that can overlap or steps that could otherwise overlap but run alone because they lack `read_only: true`. The field includes `max_parallel`, each read-only step's possible partners in `steps`, and any such exclusive steps in `alone`. The pairs follow dependencies and the normal `after` order. They use full names for included steps. Group members are listed for the same item, since items run one after another.
+
+This workflow has two roots, a join and two ends. The nodes are agents, commands and an included workflow.
+
+```yaml
+version: 1
+steps:
+  - {id: explore, type: agent, read_only: true, agents: [{harness: claude}], instructions: steps/explore.md, produces: [notes.md]}
+  - {id: audit, type: command, read_only: true, run: npm audit}
+  - {id: implement, type: agent, depends_on: [explore, audit], agents: [{harness: claude}], instructions: steps/implement.md}
+  - {id: check, type: workflow, workflow: reviews, depends_on: [implement], with: {spec.md: notes.md}}
+  - {id: docs, type: agent, depends_on: [implement], agents: [{harness: claude}], instructions: steps/docs.md}
+  - {id: summary, type: command, read_only: true, depends_on: [check], requires: [check/risk.md], run: 'cat "$HARO_ARTIFACTS/check/risk.md"'}
+```
+
+```text
+explore (agent) ---+                    +--> check (workflow) --> summary (command)
+                   +--> implement ------+
+audit (command) ---+      (agent)       +--> docs (agent)
+```
+
+The `reviews` workflow declares `spec.md` as an input and `risk.md` as an output. Its read-only steps `risk` and `tests` can overlap as `check.risk` and `check.tests`. The other pair is `explore` and `audit`. The `docs` step runs alone because it changes code. There is no `parallel` setting, and Haro only uses `read_only` when declared for the workflow step. Changes made in its copy are discarded.
+
 ### How many run at once
 
 ```yaml
