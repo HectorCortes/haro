@@ -68,7 +68,9 @@ func (r Repo) gitInput(ctx context.Context, input string, args ...string) (strin
 func (r Repo) gitCommand(ctx context.Context, index, input string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = r.Dir
-	cmd.Env = append(CleanEnv(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	// Without optional locks, reading never gets in the way of a git that writes
+	// in the same folder.
+	cmd.Env = append(CleanEnv(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}
