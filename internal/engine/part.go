@@ -345,14 +345,15 @@ type partJoin struct {
 	Base, Tip, Joined                          string
 	Original, BeforeHook, AfterHook, HookPatch string
 	Attempt                                    int
-	ByHand                                     bool                  `json:",omitempty"`
-	ConflictEvents                             int                   `json:",omitempty"`
-	NotInBranch                                []string              `json:",omitempty"`
-	Warning                                    string                `json:",omitempty"`
-	ConsolidatedBy                             string                `json:",omitempty"`
-	Edited                                     bool                  `json:",omitempty"`
-	ConsolidationChanges                       *consolidationChanges `json:",omitempty"`
-	RetryBase, RetryOriginal                   string                `json:",omitempty"`
+	ByHand                                     bool                                 `json:",omitempty"`
+	ConflictEvents                             int                                  `json:",omitempty"`
+	NotInBranch                                []string                             `json:",omitempty"`
+	Warning                                    string                               `json:",omitempty"`
+	ConsolidatedBy                             string                               `json:",omitempty"`
+	Edited                                     bool                                 `json:",omitempty"`
+	ConsolidationChanges                       *consolidationChanges                `json:",omitempty"`
+	Authors                                    map[string]map[string]solutionAuthor `json:",omitempty"`
+	RetryBase, RetryOriginal                   string                               `json:",omitempty"`
 }
 
 func (j partJoin) appliedPart() (base, original string) {
@@ -739,6 +740,7 @@ func (s *session) joinPart(ctx context.Context, st *store.Step, message string, 
 	join := partJoin{Base: base, Tip: tip, Attempt: st.Attempt, ByHand: record != nil}
 	if record != nil {
 		join.ConsolidatedBy, join.Edited, join.ConsolidationChanges = record.ConsolidatedBy, record.Edited, record.Changes
+		join.Authors = record.ResolutionAuthors
 		if record.Retry {
 			if tip == record.Tip {
 				return "", s.conflictAnswer(ctx, st, repo.Dir, record)

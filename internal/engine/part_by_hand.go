@@ -31,14 +31,16 @@ type partConflictRecord struct {
 	CheckedSnapshot             string                               `json:"-"`
 	ConsolidatedBy              string                               `json:"-"`
 	Changes                     *consolidationChanges                `json:"-"`
+	ResolutionAuthors           map[string]map[string]solutionAuthor `json:"-"`
 }
 
 // partResolution describes Original when it is an earlier solution that
 // conflicted again. Fresh edits to the new marked folder have their own author.
 type partResolution struct {
-	ConsolidatedBy string                `json:",omitempty"`
-	Edited         bool                  `json:",omitempty"`
-	Changes        *consolidationChanges `json:",omitempty"`
+	ConsolidatedBy string                               `json:",omitempty"`
+	Edited         bool                                 `json:",omitempty"`
+	Changes        *consolidationChanges                `json:",omitempty"`
+	Authors        map[string]map[string]solutionAuthor `json:",omitempty"`
 }
 
 func (r *partConflictRecord) agentPatch(evidence string) string {
@@ -121,6 +123,9 @@ func (s *session) saveConflictState(ctx context.Context, st *store.Step, record 
 		if err != nil {
 			return err
 		}
+		if k.Reason == joinConflict {
+			facts.conflictFeedback = k.Feedback
+		}
 		decided = decideConsolidation(*k, facts, false)
 	}
 	return s.st.Update(ctx, func(tx *store.Tx) {
@@ -163,6 +168,15 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 			}
 			action = "Ask the user which action to take: " + strings.Join(choices, "; ") + "."
 		}
+		if len(record.Unmarked) > 0 {
+			action += " These have no marks: " + brief(record.Unmarked) + "."
+		}
+	} else if def := s.flow.Step(st.ID); def.Consolidator {
+		budget, err := s.consolidationBudget(ctx, def)
+		if err != nil {
+			return err
+		}
+		action = "Ask the user which action to take: " + strings.Join(s.repairConflictChoices(st.ID, budget), "; ") + "."
 		if len(record.Unmarked) > 0 {
 			action += " These have no marks: " + brief(record.Unmarked) + "."
 		}
@@ -210,7 +224,8 @@ func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo g
 		Base: base, Original: original, Tip: join.Tip, Marked: marked, Attempt: join.Attempt, ByHand: join.ByHand,
 		SavedArtifacts: join.ConsolidatedBy != ""}
 	if join.ConsolidatedBy != "" || join.Edited {
-		record.Earlier = &partResolution{ConsolidatedBy: join.ConsolidatedBy, Edited: join.Edited, Changes: join.ConsolidationChanges}
+		record.Earlier = &partResolution{ConsolidatedBy: join.ConsolidatedBy, Edited: join.Edited, Changes: join.ConsolidationChanges, Authors: join.Authors}
+		record.Authors = join.Authors
 	}
 	if join.RetryOriginal != "" {
 		previous, err := s.readPartConflict(st.ID)
@@ -329,6 +344,7 @@ func (s *session) checkPartResolution(ctx context.Context, st *store.Step, accep
 			record.CheckedSnapshot = snapshot
 			if earlier := record.Earlier; earlier != nil {
 				record.ConsolidatedBy, record.Edited, record.Changes = earlier.ConsolidatedBy, earlier.Edited, earlier.Changes
+				record.ResolutionAuthors = earlier.Authors
 			}
 			return record, nil
 		}

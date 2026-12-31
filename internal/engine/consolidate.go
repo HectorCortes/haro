@@ -127,20 +127,17 @@ func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Ste
 	return nil
 }
 
-func (s *session) canRetryConflict(ctx context.Context, repo gitrepo.Repo, r *partConflictRecord) bool {
-	if r.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) {
-		return false
-	}
+func (s *session) conflictActions(ctx context.Context, repo gitrepo.Repo, r *partConflictRecord) (retry, edited bool) {
 	snapshot, err := repo.PartSnapshot(ctx, r.Marked, s.uncommitted())
 	if err != nil {
-		return false
-	}
-	marked, err := repo.PartChangedPaths(ctx, r.Marked, snapshot)
-	if err != nil || len(marked) != 0 {
-		return false
+		return false, false
 	}
 	seen, err := repo.PartChangedPaths(ctx, cmp.Or(r.Seen, r.Marked), snapshot)
-	return err == nil && len(seen) == 0
+	if err != nil || len(seen) != 0 || r.Tip == s.repo.BranchCommit(ctx, s.exec.Branch) {
+		return false, err == nil && len(seen) != 0
+	}
+	marked, err := repo.PartChangedPaths(ctx, r.Marked, snapshot)
+	return err == nil && len(marked) == 0, false
 }
 
 func (s *session) checkConsolidationEdits(ctx context.Context, repo gitrepo.Repo, writer string, record *partConflictRecord, accept bool) (string, error) {
@@ -191,8 +188,11 @@ func (r *partConflictRecord) seeSolution(ctx context.Context, repo gitrepo.Repo,
 		}
 		versions := r.Authors[file]
 		if versions == nil {
-			versions = map[string]solutionAuthor{original: 0}
+			versions = make(map[string]solutionAuthor)
 			r.Authors[file] = versions
+		}
+		if _, known := versions[original]; !known {
+			versions[original] = 0
 		}
 		if _, known := versions[next]; !known {
 			versions[next] = versions[old] | author
@@ -234,6 +234,12 @@ func (s *session) attributeResolution(ctx context.Context, repo gitrepo.Repo, wr
 			return err
 		}
 		author := versions[version]
+		if author != 0 {
+			if r.ResolutionAuthors == nil {
+				r.ResolutionAuthors = make(map[string]map[string]solutionAuthor)
+			}
+			r.ResolutionAuthors[file] = map[string]solutionAuthor{version: author}
+		}
 		r.Edited = r.Edited || author&solutionUser != 0
 		if author&solutionAgent != 0 {
 			r.ConsolidatedBy = s.consolidator(s.flow.Step(writer)).ID
@@ -423,6 +429,9 @@ func (s *session) consolidationForFailedCheck(def *workflow.Step) *store.Step {
 func (s *session) consolidationChoices(ctx context.Context, def *workflow.Step, writer *store.Step) ([]string, error) {
 	choices := []string{fmt.Sprintf("haro step allow %s %s", s.exec.ID, def.ID)}
 	if writer == nil {
+		if exists(s.partConflictPath(def.ID)) {
+			return s.repairConflictChoices(def.ID, consolidationBudget{}), nil
+		}
 		return append(choices, "haro cancel "+s.exec.ID), nil
 	}
 	choices = append(choices, fmt.Sprintf("haro step complete %s %s --accept-changes", s.exec.ID, writer.ID),
@@ -435,6 +444,14 @@ func (s *session) consolidationChoices(ctx context.Context, def *workflow.Step, 
 		choices = append(choices, fmt.Sprintf("haro step skip %s %s --reason <text>", s.exec.ID, def.ID))
 	}
 	return choices, nil
+}
+
+func (s *session) repairConflictChoices(step string, budget consolidationBudget) []string {
+	retry := fmt.Sprintf("haro step run %s %s --detach", s.exec.ID, step)
+	if budget.Used >= budget.Allowed {
+		retry = fmt.Sprintf("haro step allow %s %s", s.exec.ID, step)
+	}
+	return []string{retry, fmt.Sprintf("haro step complete %s %s --accept-changes", s.exec.ID, step)}
 }
 
 func (s *session) checkConsolidationBudget(ctx context.Context, def *workflow.Step) error {
@@ -862,6 +879,7 @@ func repairRequested(events []store.Event, step string) consolidationRepair {
 
 type consolidationFacts struct {
 	conflict               string
+	conflictFeedback       string
 	repair                 consolidationRepair
 	solved, manual, closed bool
 	omitted                string
@@ -901,7 +919,7 @@ func decideConsolidation(st store.Step, facts consolidationFacts, keepAttempt bo
 	case facts.omitted != "":
 		st.Status, st.Reason = skipped, facts.omitted
 	case facts.conflict != "":
-		st.Reason = joinConflict
+		st.Reason, st.Feedback = joinConflict, facts.conflictFeedback
 	case facts.repair.Writer != "":
 		st.Reason, st.Feedback = reopenedConsolidation, facts.repair.Feedback
 	case facts.solved:

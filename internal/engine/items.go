@@ -233,8 +233,10 @@ func (s *session) relist(ctx context.Context, lists map[string][]workflow.Item) 
 		if err != nil {
 			return nil, changes, err
 		}
+		// A skipped repair can still have a writer closed by the consolidator.
+		keptSkip := old.Status == skipped && facts.solved
 		keep := old.Item.SameWork(*next.Item) && old.Reason != removedFromList &&
-			(facts.repair.Writer != "" || facts.conflict != "")
+			(facts.repair.Writer != "" || facts.conflict != "" || keptSkip)
 		steps[i] = decideConsolidation(next, facts, keep)
 	}
 	return steps, changes, nil

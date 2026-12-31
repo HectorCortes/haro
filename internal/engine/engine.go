@@ -732,6 +732,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	v.NotInBranch = s.partExcluded
 	markedConflicts := map[string]bool{}
 	retryJoins := map[string]bool{}
+	acceptEdits := map[string]string{}
 	consolidations := map[string]*ConsolidationView{}
 	var events []store.Event
 	if slices.ContainsFunc(s.flow.Steps, func(def workflow.Step) bool { return def.Consolidator }) {
@@ -762,8 +763,12 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if record != nil {
 					markedConflicts[st.ID] = true
 					step.Conflicts = record.Files
-					if k := s.consolidator(def); k != nil && st.Status == awaitingClose && !activeConsolidation(k) {
-						retryJoins[k.ID] = s.canRetryConflict(ctx, repo, record)
+					if k := s.consolidator(def); k != nil && st.Status == awaitingClose && k.Status != running {
+						retry, edited := s.conflictActions(ctx, repo, record)
+						retryJoins[k.ID] = retry && !activeConsolidation(k)
+						if edited {
+							acceptEdits[k.ID] = " --accept-changes"
+						}
 					}
 				}
 			}
@@ -837,6 +842,11 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 						continue
 					}
 					if st.Reason == joinConflict || markedConflicts[st.ID] {
+						if def.Consolidator && markedConflicts[st.ID] && s.partCloseBlocker(def) == nil {
+							budget := consolidations[st.ID].consolidationBudget
+							v.Next = append(v.Next, s.repairConflictChoices(st.ID, budget)...)
+							continue
+						}
 						if k != nil {
 							if retryJoins[k.ID] && s.partCloseBlocker(def) == nil {
 								v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, st.ID))
@@ -863,7 +873,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					}
 				}
 				closing = append(closing, st.ID)
-				v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s", id, st.ID))
+				v.Next = append(v.Next, fmt.Sprintf("haro step complete %s %s%s", id, st.ID, acceptEdits[st.ID]))
 			}
 		}
 		free := s.cfg.MaxParallel - len(s.runningInSlots())
@@ -884,6 +894,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			if hasOwnLock(r.def) && r.def.Parallel {
 				detach = " --detach"
 			}
+			detach += acceptEdits[r.st.ID]
 			if k := s.consolidationForFailedCheck(r.def); k != nil && r.st.Status == failed {
 				if c := consolidations[k.ID]; c != nil && c.Used < c.Allowed {
 					v.Next = append(v.Next, fmt.Sprintf("haro step reopen %s %s --cascade --feedback <text>", id, k.ID))
@@ -902,7 +913,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			case r.st.Reason == reportedFailure && s.flow.Compare == nil:
 				if r.def.Consolidator {
 					if free > 0 {
-						v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text> --detach", id, r.st.ID))
+						v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
 						free--
 					}
 					continue
@@ -913,7 +924,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if free == 0 && usesParallelSlot(r.def) {
 					continue
 				}
-				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
+				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach%s", id, r.st.ID, acceptEdits[r.st.ID]))
 				if r.st.Reason != reportedFailure { // that one needs a decision first
 					readOnlyStarts = append(readOnlyStarts, r.st.ID)
 				}
@@ -1155,17 +1166,10 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 			}
 		}
 	}
-	st.Status, st.Reason = skipped, reason
 	if def.Consolidator {
-		events, err := s.st.Events(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		facts, err := s.consolidationFacts(events, def, nil, "", nil, consolidationRepair{})
-		if err != nil {
-			return nil, err
-		}
-		*st = decideConsolidation(*st, facts, false)
+		*st = decideConsolidation(*st, consolidationFacts{omitted: reason}, false)
+	} else {
+		st.Status, st.Reason = skipped, reason
 	}
 	if err := s.st.Update(ctx, func(tx *store.Tx) {
 		tx.SaveStep(id, st)
@@ -1328,6 +1332,9 @@ func (e *Engine) Reopen(ctx context.Context, id, step, feedback string, cascade 
 		after, err := s.consolidationFacts(events, kd, projected, "", nil, repair)
 		if err != nil {
 			return nil, err
+		}
+		if k.ID == step && after.conflict != "" {
+			after.conflictFeedback = feedback
 		}
 		if k.ID != step && before.conflict == after.conflict && before.repair == after.repair &&
 			(before.repair.Writer != "" || before == after || s.remakesList(step, k.ID) && before.conflict == "") {

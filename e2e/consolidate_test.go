@@ -5,13 +5,255 @@ package e2e
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestConsolidationWalk(t *testing.T) {
+	seeds := []int{0, 24, 35, 95, 146, 173}
+	if value := os.Getenv("HARO_CONSOLIDATION_WALK_SEEDS"); value != "" {
+		count, err := strconv.Atoi(value)
+		if err != nil || count < 1 {
+			t.Fatalf("invalid seed count %q", value)
+		}
+		seeds = make([]int, count)
+		for i := range seeds {
+			seeds[i] = i
+		}
+	}
+	for _, seed := range seeds {
+		t.Run(strconv.Itoa(seed), func(t *testing.T) {
+			t.Parallel()
+			walkConsolidation(t, seed)
+		})
+	}
+}
+
+func walkConsolidation(t *testing.T, seed int) {
+	const w, w2, k, check = "implement@t2", "finish_part@t2", "consolidate@t2", "test@t2"
+	random := rand.New(rand.NewPCG(uint64(seed), 37))
+	p, id, main := twoWriterProject(t, "echo writer-one > app.txt", "echo writer-two > second.txt")
+	p.twoWriterItem(id, "t1")
+	var trace []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("seed %d operations:\n%s", seed, strings.Join(trace, "\n"))
+		}
+	}()
+	feedback := map[string]string{}
+	written := map[string]string{}
+	checked := map[string]bool{}
+	branch := get(p.ok("status", id), "branch")
+	run := func(action, step string, flags ...string) {
+		t.Helper()
+		args := append([]string{"step", action, id, step}, flags...)
+		trace = append(trace, strings.Join(args, " "))
+		v, exit := p.haro(args...)
+		if exit != 0 && get(v, "error.code") != "join_conflict" {
+			t.Fatalf("action refused: %s", dump(v))
+		}
+		if action == "reopen" {
+			if i := slices.Index(flags, "--feedback"); i >= 0 {
+				feedback[step] = flags[i+1]
+			}
+		}
+		if action == "run" && feedback[step] != "" {
+			contains(t, "reopen feedback in prompt", p.prompt(step), feedback[step])
+			delete(feedback, step)
+		}
+	}
+	reopen := func(step string) {
+		run("reopen", step, "--cascade", "--feedback", fmt.Sprintf("walk-feedback-%d", len(trace)))
+	}
+	outside := func(file string) {
+		trace = append(trace, "outside commit to "+file)
+		p.outsideCommit(main, file, fmt.Sprintf("outside-%d", len(trace)))
+	}
+	write := func(folder, author string) string {
+		name := fmt.Sprintf("walk-%s-%d.txt", author, len(trace))
+		written[name] = author
+		if folder != "" {
+			p.write(filepath.Join(folder, name), name+"\n")
+		}
+		return name
+	}
+	verify := func(status obj) {
+		t.Helper()
+		if len(written) == 0 {
+			return
+		}
+		history := p.git("log", "--format=", "--name-only", branch)
+		patches := ""
+		err := filepath.WalkDir(p.run(id), func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".patch") {
+				contents, err := os.ReadFile(path)
+				patches += string(contents)
+				return err
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range written {
+			if strings.Contains(history, name) || strings.Contains(patches, name) {
+				continue
+			}
+			found := slices.ContainsFunc(status["steps"].([]any), func(step any) bool {
+				folder := get(step, "worktree")
+				_, err := os.Stat(filepath.Join(folder, name))
+				return folder != "" && err == nil
+			})
+			if !found {
+				t.Errorf("%s disappeared from the branch, worktrees and patches", name)
+			}
+		}
+		for _, step := range []string{w, w2, k} {
+			commit := get(getStep(status, step), "commit")
+			if commit == "" || checked[commit] {
+				continue
+			}
+			checked[commit] = true
+			files := p.git("show", "--format=", "--name-only", commit)
+			var agent, user bool
+			for name, author := range written {
+				if slices.Contains(strings.Fields(files), name) {
+					agent = agent || author == "agent"
+					user = user || author == "user"
+				}
+			}
+			if step == k || !agent && !user {
+				continue
+			}
+			report := getStep(p.ok("report", id), step)
+			joined, by := "consolidated", ""
+			if user {
+				joined = "by_hand"
+			}
+			if agent {
+				by = k
+			}
+			want(t, "joined", get(report, "joined"), joined)
+			want(t, "joined_by", get(report, "joined_by"), by)
+			message := p.git("show", "-s", "--format=%B", commit)
+			if strings.Contains(message, "Haro-Consolidated-By: "+k) != agent {
+				t.Errorf("unexpected attribution in commit %s: %s", commit, message)
+			}
+		}
+	}
+	first := func(status obj) {
+		t.Helper()
+		args := strings.Fields(strings.ReplaceAll(get(status, "next.0"), "<text>", "walk"))
+		if len(args) < 5 || args[1] != "step" {
+			t.Fatalf("no actionable next: %s", dump(status))
+		}
+		action, step := args[2], args[4]
+		flags := slices.DeleteFunc(args[5:], func(flag string) bool { return flag == "--detach" })
+		if action == "reopen" && step == "<step" {
+			step, flags = w, []string{"--cascade", "--feedback", "walk"}
+		}
+		run(action, step, flags...)
+	}
+	nextRuns := func(status obj, step string) bool {
+		return strings.HasPrefix(get(status, "next.0")+" ", "haro step run "+id+" "+step+" ")
+	}
+
+	run("run", w)
+	outside("app.txt")
+	run("complete", w)
+	for turn := range 36 {
+		status := p.ok("status", id)
+		verify(status)
+		if get(status, "status") == "completed" {
+			return
+		}
+		ks := getStep(status, k)
+		writer := get(ks, "consolidation.step")
+		conflictFile := get(getStep(status, writer), "conflicts.0")
+		conflict := conflictFile != ""
+		is := func(step, state string) bool { return get(getStep(status, step), "status") == state }
+		if turn < 12 {
+			var choices []func()
+			if conflict {
+				choices = append(choices, func() {
+					trace = append(trace, "hand edit")
+					folder := get(getStep(status, writer), "worktree")
+					write(folder, "user")
+					p.write(filepath.Join(folder, conflictFile), "hand solution\n")
+					if random.IntN(2) == 0 {
+						target := writer
+						if is(k, "awaiting_close") {
+							target = k
+						}
+						run("complete", target, "--accept-changes")
+					}
+				})
+			}
+			if is(w2, "awaiting_close") || is(k, "awaiting_close") && conflictFile == "second.txt" {
+				choices = append(choices, func() { outside("second.txt") })
+			} else if is(k, "awaiting_close") || is(w, "awaiting_close") {
+				choices = append(choices, func() { outside("app.txt") })
+			}
+			if is(k, "awaiting_close") && !conflict {
+				choices = append(choices, func() { run("skip", k, "--reason", "walk") })
+			}
+			for _, step := range []string{w, w2, "specify", k} {
+				if step == k && get(ks, "consolidation.attempts_used") == get(ks, "consolidation.attempts_allowed") {
+					continue
+				}
+				if is(step, "completed") || step == k && conflict && is(step, "awaiting_close") {
+					choices = append(choices, func() { reopen(step) })
+				}
+			}
+			if get(status, "next.0") == "haro step run "+id+" "+check {
+				choices = append(choices, func() { outside("app.txt") })
+			}
+			if len(choices) > 0 && random.IntN(4) == 0 {
+				choices[random.IntN(len(choices))]()
+				status = p.ok("status", id)
+				verify(status)
+			}
+		} else if is(check, "failed") && nextRuns(status, check) {
+			// Once the random part is over, fix the failed check if the
+			// sequence left no consolidation repair to make the fix.
+			trace = append(trace, "outside commit fixes check")
+			p.git("-C", main, "rm", "broken")
+			p.git("-C", main, "commit", "-qm", "Fix check")
+			status = p.ok("status", id)
+			verify(status)
+		}
+		if nextRuns(status, k) {
+			writer = get(getStep(status, k), "consolidation.step")
+			file := get(getStep(status, writer), "conflicts.0")
+			if file == "" {
+				file = "app.txt"
+			}
+			script := ":"
+			switch {
+			case turn < 12 && random.IntN(5) == 0:
+				script = `RESULT='{"outcome":"fail","summary":"walk failure","findings":[]}'`
+			case turn >= 12 || random.IntN(4) != 0:
+				name := write("", "agent")
+				script = "echo " + name + " > " + name + "; echo agent-solution > " + file + "; rm -f broken"
+				if turn < 5 && seed%3 == 0 {
+					script += "; touch broken"
+				}
+			}
+			trace = append(trace, "agent script: "+script)
+			p.agent(k, script)
+		}
+		first(status)
+	}
+	t.Fatal("execution did not finish")
+}
 
 func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
 	for _, state := range []string{"failed", "awaiting_close", "awaiting_approval", "access_approved"} {
@@ -65,6 +307,105 @@ func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
 			p.ok("step", "complete", id, k)
 			p.step("completed", id, "test@t2")
 			want(t, "execution finishes", get(p.closed(id, "verify"), "execution.status"), "completed")
+		})
+	}
+}
+
+func TestConsolidationSkipRepairSavesDraft(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, "echo joined > app.txt")
+	p.closed(id, k)
+	p.ok("step", "reopen", id, k, "--feedback", "repair the joined work")
+	p.agent(k, "echo uncommitted-repair > repair.txt")
+	attempt := p.step("awaiting_close", id, k)
+	p.ok("step", "skip", id, k, "--reason", "keep the original join")
+	want(t, "repair skipped", p.status(id, k), "skipped")
+	want(t, "earlier join kept", p.read(filepath.Join(main, "app.txt")), "joined\n")
+	patch := filepath.Join(get(attempt, "attempts.0.evidence"), "changes.patch")
+	contains(t, "draft kept", p.read(patch), "uncommitted-repair")
+	p.ok("step", "reopen", id, "specify", "--cascade", "--feedback", "make the same list")
+	p.closed(id, "specify")
+	want(t, "repair still skipped after unchanged list", p.status(id, k), "skipped")
+}
+
+func TestConsolidationRepeatedConflictKeepsBothAuthors(t *testing.T) {
+	const k, w = "consolidate@t2", "implement@t2"
+	for _, agentFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("agent-first-%t", agentFirst), func(t *testing.T) {
+			t.Parallel()
+			p, id, main := parallelConflictProject(t, "")
+			conflict := p.fails("join_conflict", "step", "complete", id, w)
+			folder := get(conflict, "error.details.worktree")
+			if agentFirst {
+				p.agent(k, "echo earlier > app.txt; echo agent > agent.txt")
+				p.step("awaiting_close", id, k)
+				p.outsideCommit(main, "app.txt", "outside")
+				p.fails("join_conflict", "step", "complete", id, k)
+				p.write(filepath.Join(folder, "app.txt"), "later\n")
+				p.write(filepath.Join(folder, "user.txt"), "user\n")
+				p.ok("step", "complete", id, w, "--accept-changes")
+			} else {
+				p.write(filepath.Join(folder, "app.txt"), "earlier\n")
+				p.write(filepath.Join(folder, "user.txt"), "user\n")
+				p.outsideCommit(main, "app.txt", "outside")
+				p.fails("join_conflict", "step", "complete", id, w, "--accept-changes")
+				p.agent(k, "echo later > app.txt; echo agent > agent.txt")
+				p.closed(id, k)
+			}
+			want(t, "agent file", p.read(filepath.Join(main, "agent.txt")), "agent\n")
+			want(t, "user file", p.read(filepath.Join(main, "user.txt")), "user\n")
+			writer := getStep(p.ok("report", id), w)
+			want(t, "joined", get(writer, "joined"), "by_hand")
+			want(t, "joined by", get(writer, "joined_by"), k)
+			contains(t, "trailer", p.git("-C", main, "log", "-1", "--format=%B"), "Haro-Consolidated-By: "+k)
+		})
+	}
+}
+
+func TestConsolidationExhaustedRepairConflictChoices(t *testing.T) {
+	const k = "consolidate@t2"
+	p, id, main := parallelConflictProject(t, "")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(k, "echo joined > app.txt")
+	p.closed(id, k)
+	p.ok("step", "reopen", id, k, "--feedback", "repair the joined work")
+	p.agent(k, "echo repair > app.txt")
+	p.step("awaiting_close", id, k)
+	p.outsideCommit(main, "app.txt", "outside")
+	conflict := p.fails("join_conflict", "step", "complete", id, k)
+	allow := "haro step allow " + id + " " + k
+	complete := "haro step complete " + id + " " + k + " --accept-changes"
+	contains(t, "conflict choices", get(conflict, "error.message"), allow, complete)
+	contains(t, "next choices", get(p.ok("status", id), "next"), allow, complete)
+	p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "repaired by hand\n")
+	p.ok("step", "complete", id, k, "--accept-changes")
+	want(t, "repair joined", p.status(id, k), "completed")
+}
+
+func TestConsolidationReopenConflictKeepsFeedback(t *testing.T) {
+	const k, w = "consolidate@t2", "implement@t2"
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry-%t", retry), func(t *testing.T) {
+			t.Parallel()
+			p, id, main := parallelConflictProject(t, "")
+			p.fails("join_conflict", "step", "complete", id, w)
+			if retry {
+				p.agent(k, ":")
+				p.step("failed", id, k)
+			} else {
+				p.agent(k, "echo draft > app.txt")
+				p.step("awaiting_close", id, k)
+			}
+			p.ok("step", "reopen", id, k, "--feedback", "EXPLICIT REOPEN FEEDBACK")
+			if retry {
+				p.outsideCommit(main, "app.txt", "branch advanced")
+				p.fails("join_conflict", "step", "complete", id, w)
+			}
+			p.agent(k, "echo solution > app.txt")
+			p.closed(id, k)
+			contains(t, "reopen feedback in prompt", p.prompt(k), "EXPLICIT REOPEN FEEDBACK")
 		})
 	}
 }
