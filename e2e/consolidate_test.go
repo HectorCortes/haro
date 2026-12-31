@@ -18,6 +18,7 @@ import (
 )
 
 func TestConsolidationWalk(t *testing.T) {
+	t.Parallel()
 	seeds := []int{0, 24, 35, 95, 146, 173}
 	if value := os.Getenv("HARO_CONSOLIDATION_WALK_SEEDS"); value != "" {
 		count, err := strconv.Atoi(value)
@@ -292,6 +293,7 @@ func walkConsolidation(t *testing.T, seed int) {
 }
 
 func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"failed", "awaiting_close", "awaiting_approval", "access_approved"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
@@ -348,6 +350,7 @@ func TestConsolidationKeepsRepairAfterRelist(t *testing.T) {
 }
 
 func TestConsolidationSkipRepairSavesDraft(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
@@ -367,6 +370,7 @@ func TestConsolidationSkipRepairSavesDraft(t *testing.T) {
 }
 
 func TestConsolidationRepeatedConflictKeepsBothAuthors(t *testing.T) {
+	t.Parallel()
 	const k, w = "consolidate@t2", "implement@t2"
 	for _, agentFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("agent-first-%t", agentFirst), func(t *testing.T) {
@@ -401,6 +405,7 @@ func TestConsolidationRepeatedConflictKeepsBothAuthors(t *testing.T) {
 }
 
 func TestConsolidationRepeatedConflictCleanMergeKeepsAuthor(t *testing.T) {
+	t.Parallel()
 	const k, w = "consolidate@t2", "implement@t2"
 	for _, tc := range []struct {
 		name            string
@@ -462,6 +467,7 @@ func TestConsolidationRepeatedConflictCleanMergeKeepsAuthor(t *testing.T) {
 }
 
 func TestConsolidationExhaustedRepairConflictChoices(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
@@ -482,6 +488,7 @@ func TestConsolidationExhaustedRepairConflictChoices(t *testing.T) {
 }
 
 func TestConsolidationReopenConflictKeepsFeedback(t *testing.T) {
+	t.Parallel()
 	const k, w = "consolidate@t2", "implement@t2"
 	for _, retry := range []bool{false, true} {
 		t.Run(fmt.Sprintf("retry-%t", retry), func(t *testing.T) {
@@ -508,6 +515,7 @@ func TestConsolidationReopenConflictKeepsFeedback(t *testing.T) {
 }
 
 func TestConsolidationSnapshotsSurviveGC(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"ask", "after attempt"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
@@ -546,6 +554,7 @@ func TestConsolidationSnapshotsSurviveGC(t *testing.T) {
 }
 
 func TestConsolidationWriterCloseDecidesState(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"pending", "failed", "awaiting_approval", "access_approved", "cancelled"} {
 		for _, join := range []string{"git", "hand", "consolidator"} {
 			t.Run(state+"/"+join, func(t *testing.T) {
@@ -601,6 +610,7 @@ func TestConsolidationWriterCloseDecidesState(t *testing.T) {
 }
 
 func TestConsolidationDropsRepairWhenWorkIsRewritten(t *testing.T) {
+	t.Parallel()
 	for _, rewrite := range []string{"writer reopened", "item changed"} {
 		t.Run(rewrite, func(t *testing.T) {
 			t.Parallel()
@@ -632,6 +642,7 @@ func TestConsolidationDropsRepairWhenWorkIsRewritten(t *testing.T) {
 }
 
 func TestConsolidationStatusWarnsAboutMissingSnapshot(t *testing.T) {
+	t.Parallel()
 	p, id, _ := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `echo solution > app.txt`)
@@ -647,6 +658,7 @@ func TestConsolidationStatusWarnsAboutMissingSnapshot(t *testing.T) {
 }
 
 func TestConsolidationLegacyDefinitionStillAsks(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.writer("t1", "echo first > app.txt")
 	p.writer("t2", "echo second > app.txt")
@@ -675,6 +687,7 @@ func TestConsolidationLegacyDefinitionStillAsks(t *testing.T) {
 }
 
 func TestConsolidationRelistDuringConflict(t *testing.T) {
+	t.Parallel()
 	for _, second := range []string{"t2=", "t2=Second revised"} {
 		t.Run(second, func(t *testing.T) {
 			p, id, _ := parallelConflictProject(t, "")
@@ -695,6 +708,7 @@ func TestConsolidationRelistDuringConflict(t *testing.T) {
 }
 
 func TestConsolidationWaitsForReopenedEarlierItem(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.list(items("t1", "t2", "t3"))
 	p.writer("t1", "echo first > app.txt")
@@ -720,6 +734,7 @@ func TestConsolidationWaitsForReopenedEarlierItem(t *testing.T) {
 }
 
 func TestConsolidationBranchMovesDuringRun(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `echo solution > app.txt; touch "$FAKE/solving"; while [ ! -f "$FAKE/continue" ]; do sleep 0.1; done`)
@@ -736,6 +751,7 @@ func TestConsolidationBranchMovesDuringRun(t *testing.T) {
 }
 
 func TestConsolidationKeepsAuthorAcrossRepeatedJoin(t *testing.T) {
+	t.Parallel()
 	for _, author := range []string{"agent", "user"} {
 		t.Run(author, func(t *testing.T) {
 			t.Parallel()
@@ -766,6 +782,7 @@ func TestConsolidationKeepsAuthorAcrossRepeatedJoin(t *testing.T) {
 }
 
 func TestConsolidationRunsInMarkedFolder(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "")
 	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	dir := get(conflict, "error.details.worktree")
@@ -779,6 +796,7 @@ func TestConsolidationRunsInMarkedFolder(t *testing.T) {
 }
 
 func TestConsolidationClosesWriterAndRetainsItsArtifacts(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `printf 'first\nsecond\n' > app.txt; touch supporting.txt; rm .haro/artifacts/task/t2/notes.md`)
@@ -802,6 +820,7 @@ func TestConsolidationClosesWriterAndRetainsItsArtifacts(t *testing.T) {
 }
 
 func TestConsolidationBranchMovement(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"before", "unrelated", "conflicts again"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
@@ -835,6 +854,7 @@ func TestConsolidationBranchMovement(t *testing.T) {
 }
 
 func TestConsolidationLeavesMarksAndDetectsHandEdits(t *testing.T) {
+	t.Parallel()
 	p, id, _ := parallelConflictProject(t, "")
 	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	file := filepath.Join(get(conflict, "error.details.worktree"), "app.txt")
@@ -857,6 +877,7 @@ func TestConsolidationLeavesMarksAndDetectsHandEdits(t *testing.T) {
 }
 
 func TestConsolidationRecoversClosing(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"cherry-pick --no-commit", "merge --ff-only"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
@@ -883,6 +904,7 @@ func TestConsolidationRecoversClosing(t *testing.T) {
 }
 
 func TestConsolidationRepairsFailedCheck(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "\n    consolidate: {agents: [{harness: claude, model: resolver}], instructions: steps/verify.md}")
 	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `echo solution > app.txt; touch broken`)
@@ -908,6 +930,7 @@ func TestConsolidationRepairsFailedCheck(t *testing.T) {
 }
 
 func TestConsolidationStopPreservesWorkAndBudget(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cancel", "kill"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
@@ -948,6 +971,7 @@ func TestConsolidationStopPreservesWorkAndBudget(t *testing.T) {
 }
 
 func TestConsolidationAlternativesAndApproval(t *testing.T) {
+	t.Parallel()
 	p, id, _ := parallelConflictProject(t, "\n    consolidate: {agents: [{harness: opencode}, {harness: claude}]}")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	outside := p.folder("outside")
@@ -963,6 +987,7 @@ func TestConsolidationAlternativesAndApproval(t *testing.T) {
 }
 
 func TestConsolidationSkipKeepsPatch(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "")
 	conflict := p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `echo partial > app.txt`)
@@ -976,6 +1001,7 @@ func TestConsolidationSkipKeepsPatch(t *testing.T) {
 }
 
 func TestConsolidationRecordsAResolutionThatMatchesTheBranch(t *testing.T) {
+	t.Parallel()
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
 	p.agent("consolidate@t2", `echo first > app.txt`)
@@ -987,6 +1013,7 @@ func TestConsolidationRecordsAResolutionThatMatchesTheBranch(t *testing.T) {
 }
 
 func TestConsolidationTimeoutStopsBeforeTheLastAlternative(t *testing.T) {
+	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true\n    consolidate: {agents: [{harness: opencode}, {harness: claude}]}", 1)
 	flow = strings.Replace(flow, "id: implement, type: agent", "id: implement, type: agent, timeout_seconds: 1", 1)
 	p, _ := newParallel(t, flow, "")
@@ -1010,6 +1037,7 @@ func TestConsolidationTimeoutStopsBeforeTheLastAlternative(t *testing.T) {
 }
 
 func TestConsolidationUnmarkedFilesAndAgentCommit(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.write("removed", "base\n")
 	p.write("original", "line one\nline two\nline three\nbase\n")
@@ -1033,6 +1061,7 @@ func TestConsolidationUnmarkedFilesAndAgentCommit(t *testing.T) {
 }
 
 func TestConsolidationAttemptBudget(t *testing.T) {
+	t.Parallel()
 	for _, trial := range []struct {
 		name, policy string
 		automatic    int
@@ -1062,6 +1091,7 @@ func TestConsolidationAttemptBudget(t *testing.T) {
 }
 
 func TestConsolidationWaitsAndSkipsCleanJoin(t *testing.T) {
+	t.Parallel()
 	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1)
 	flow = strings.Replace(flow, "      - {id: test,", "      - {id: finish_part, type: agent, agents: [{harness: claude}], instructions: steps/implement.md, depends_on: [implement]}\n      - {id: test,", 1)
 	p, _ := newParallel(t, flow, "")
@@ -1118,6 +1148,7 @@ func (p *proj) twoWriterItem(id, item string) {
 // TestConsolidationTwoWritersDecideTogether checks that the consolidation step
 // is decided from the present closes of all its writers, whatever their order.
 func TestConsolidationTwoWritersDecideTogether(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	for _, place := range []string{"first", "second", "both", "none"} {
 		for _, solver := range []string{"agent", "hand"} {
@@ -1181,6 +1212,7 @@ func TestConsolidationTwoWritersDecideTogether(t *testing.T) {
 // other writers' work, and rewriting the part that the consolidation solved
 // resets it, listed like any other step that has work.
 func TestConsolidationTwoWritersWorkWrittenAgain(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, _ := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
 	p.step("awaiting_close", id, "implement@t2")
@@ -1220,6 +1252,7 @@ func TestConsolidationTwoWritersWorkWrittenAgain(t *testing.T) {
 // Rewriting the first writer also rewrites the second, which depends on it, so
 // a solution of the second one is discarded and listed.
 func TestConsolidationTwoWritersCascadeRewritesSolved(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, main := twoWriterProject(t, "echo own > own.txt", "echo second-note > app.txt")
 	p.twoWriterItem(id, "t1")
@@ -1240,6 +1273,7 @@ func TestConsolidationTwoWritersCascadeRewritesSolved(t *testing.T) {
 // A list made again with the same work keeps the decision of an item with
 // several writers, and the item still reaches its check.
 func TestConsolidationTwoWritersListMadeAgain(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, _ := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
 	p.step("awaiting_close", id, "implement@t2")
@@ -1264,6 +1298,7 @@ func TestConsolidationTwoWritersListMadeAgain(t *testing.T) {
 // second joins cleanly, a failed check is repaired through the consolidation,
 // and its repair is about the writer that it solved.
 func TestConsolidationTwoWritersRepairAfterCleanJoin(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
 	p.step("awaiting_close", id, "implement@t2")
@@ -1290,6 +1325,7 @@ func TestConsolidationTwoWritersRepairAfterCleanJoin(t *testing.T) {
 // A repair request for work that is still present survives the other writer's
 // work being written again and joining cleanly.
 func TestConsolidationTwoWritersKeepRepairOnOtherClose(t *testing.T) {
+	t.Parallel()
 	for _, join := range []string{"clean", "hand", "agent", "retry", "failed then hand"} {
 		t.Run(join, func(t *testing.T) {
 			t.Parallel()
@@ -1375,6 +1411,7 @@ func (p *proj) consolidationNext(id, action, step, feedback string) {
 }
 
 func TestConsolidationTwoWritersReplacesStaleRepair(t *testing.T) {
+	t.Parallel()
 	const k, first, second = "consolidate@t2", "implement@t2", "finish_part@t2"
 	p, id, main := twoWriterProject(t, "echo second > app.txt", "echo note > second.txt")
 	p.step("awaiting_close", id, first)
@@ -1408,6 +1445,7 @@ func TestConsolidationTwoWritersReplacesStaleRepair(t *testing.T) {
 // Reopening a writer lists a consolidation step that awaits close on a repair,
 // like any other step whose work the reopen discards.
 func TestConsolidationReopenWriterListsAwaitingRepair(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, _ := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
@@ -1434,6 +1472,7 @@ func TestConsolidationReopenWriterListsAwaitingRepair(t *testing.T) {
 // Closing the writer over the draft of a failed attempt explains whose draft
 // it is, and accepting it unchanged keeps the agent as its author.
 func TestConsolidationAcceptsAFailedDraft(t *testing.T) {
+	t.Parallel()
 	const k = "consolidate@t2"
 	p, id, main := parallelConflictProject(t, "")
 	p.fails("join_conflict", "step", "complete", id, "implement@t2")
@@ -1456,6 +1495,7 @@ func TestConsolidationAcceptsAFailedDraft(t *testing.T) {
 }
 
 func TestConsolidationAttributesAcceptedEdits(t *testing.T) {
+	t.Parallel()
 	const k, w = "consolidate@t2", "implement@t2"
 	for _, agentWrites := range []bool{false, true} {
 		name := "user only"
@@ -1497,6 +1537,7 @@ func TestConsolidationAttributesAcceptedEdits(t *testing.T) {
 }
 
 func TestConsolidationAttributesEditsAfterAttempt(t *testing.T) {
+	t.Parallel()
 	const k, w = "consolidate@t2", "implement@t2"
 	for _, keepAgent := range []bool{false, true} {
 		name := "replaced agent changes"

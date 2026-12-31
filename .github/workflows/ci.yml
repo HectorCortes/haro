@@ -35,7 +35,7 @@ jobs:
         run: bash scripts/verify-distribution.sh
 
       - name: Tests (race detector)
-        run: go test ./... -race
+        run: go test ./... -race -timeout 20m
 
   # The agent CLIs are simulated, as in build-and-test. On Windows most
   # end-to-end tests are not built, because those CLIs are shell scripts:
@@ -59,8 +59,10 @@ jobs:
       - name: Build
         run: go build ./...
 
+      # The end-to-end tests start thousands of processes, which is slow on
+      # the macOS runners: the default limit of 10 minutes is not enough there.
       - name: Tests
-        run: go test ./...
+        run: go test ./... -timeout 20m
 
   lint:
     runs-on: ubuntu-latest

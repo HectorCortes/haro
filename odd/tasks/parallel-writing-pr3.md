@@ -45,6 +45,10 @@ Each unit reuses the existing consolidation attempts and attribution. A repair c
 - A plain `GET /` reproduced the quota proxy failure. It now receives HTTP 400 without failing the test. A CONNECT with the wrong host or an Authorization header still fails and reports the method and host.
 - Twenty seeds of each included-workflow walk passed alongside both skip regressions, the prepared-solution check and the quota test. The focused run took 123.654 seconds with two test workers.
 
-The orchestrator owns the comparison with v0.7.0.
+The comparison with v0.7.0 gave the same 58 answers and prompts, and an execution started with it continues.
+
+### Time in CI
+
+The first CI run reached the limit of 10 minutes of `go test` for the end-to-end package on macOS. That package had been growing there: 123 to 284 seconds before parallel writing, 365 with it, and 468 with the consolidation step. When the limit was reached, only tests that run one at a time had run: 87 of 404, most of them from the last pull requests. 77 of them now run at the same time as the others. The rest use real agents, compare builds or change the environment. CI sets a limit of 20 minutes.
 
 `consolidate: author` is PR 4. A rehearsal with real agents remains required before release.

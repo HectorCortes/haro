@@ -22,6 +22,7 @@ import (
 // respect the earlier child's turn, and the branch ends with the work of every
 // unit that was not left out.
 func TestIncludedChildrenWalk(t *testing.T) {
+	t.Parallel()
 	for _, seed := range walkSeeds(t, "HARO_INCLUDED_CHILDREN_WALK_SEEDS", 0, 3) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			t.Parallel()
@@ -31,6 +32,7 @@ func TestIncludedChildrenWalk(t *testing.T) {
 }
 
 func TestIncludedListsWalk(t *testing.T) {
+	t.Parallel()
 	for _, seed := range walkSeeds(t, "HARO_INCLUDED_LISTS_WALK_SEEDS", 0) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			t.Parallel()

@@ -20,6 +20,7 @@ steps:
 `
 
 func TestParallelIncludedWalk(t *testing.T) {
+	t.Parallel()
 	seeds := []int{0, 1, 2, 3, 4, 6}
 	if value := os.Getenv("HARO_PARALLEL_INCLUDED_WALK_SEEDS"); value != "" {
 		count, err := strconv.Atoi(value)
@@ -259,6 +260,7 @@ func TestParallelIncludedWithListsAndNestedWorkflow(t *testing.T) {
 }
 
 func TestParallelIncludedConsolidationPolicyAndInputs(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"ask", "{agents: [{harness: claude}], instructions: steps/verify.md}"} {
 		t.Run(policy, func(t *testing.T) {
 			t.Parallel()

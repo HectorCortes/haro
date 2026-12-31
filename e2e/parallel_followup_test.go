@@ -12,6 +12,7 @@ import (
 const parallelSubmoduleMessage = `this project has git submodules, and items cannot be written at the same time with them yet: remove "parallel: true" from task`
 
 func TestParallelWritingRejectsSubmodules(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	base := p.git("rev-parse", "HEAD")
 	// A gitlink can exist without a local clone or .gitmodules.
@@ -41,6 +42,7 @@ func TestParallelWritingRejectsSubmodules(t *testing.T) {
 }
 
 func TestParallelWritingRetryReplacesRetiredFolder(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	flow := filepath.Join(p.dir, ".haro/workflows/flow/workflow.yaml")
 	p.write(flow, strings.Replace(p.read(flow), "  - id: task", `  - {id: prep, type: command, depends_on: [specify], run: 'echo new >> prepared'}
@@ -74,6 +76,7 @@ func TestParallelWritingRetryReplacesRetiredFolder(t *testing.T) {
 }
 
 func TestParallelWritingClearsRecoveredEvidenceError(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.writer("t1", "echo first > first")
 	id, _, branch := p.startParts()

@@ -24,6 +24,7 @@ func includedProject(t *testing.T, flow, first, second string) *proj {
 }
 
 func TestParallelIncludedListCommandsWait(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"ordered", "parallel"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -104,6 +105,7 @@ func TestParallelIncludedDoctorConsolidationAgents(t *testing.T) {
 }
 
 func TestParallelIncludedSkipRequiresAnotherClosedWriter(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"c.implement", "c.optional"} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()

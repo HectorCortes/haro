@@ -50,6 +50,7 @@ func (p *proj) partHistory(branch string, steps ...string) {
 }
 
 func TestParallelWritingExcludedEvidence(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"complete", "skip", "reopen", "feedback"} {
 		t.Run(action, func(t *testing.T) {
 			p := parallelFixture(t, "true")
@@ -110,6 +111,7 @@ mkdir large; dd if=/dev/zero of=large/blob bs=1048576 count=2 2>/dev/null`)
 }
 
 func TestParallelWritingRecoveryIsLocal(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			p := parallelFixture(t, "true")
@@ -165,6 +167,7 @@ func TestParallelWritingRecoveryIsLocal(t *testing.T) {
 }
 
 func TestParallelWritingJoinedPartReopensWithItsWork(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.writer("t1", "echo first > first")
 	id, _, branch := p.startParts()
@@ -182,6 +185,7 @@ func TestParallelWritingJoinedPartReopensWithItsWork(t *testing.T) {
 }
 
 func TestParallelWritingNextOffersDetachedFailureRetry(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.writer("t1", `RESULT='{"outcome":"fail","summary":"try again","findings":[]}'`)
 	id, _, branch := p.startParts()
@@ -195,6 +199,7 @@ func TestParallelWritingNextOffersDetachedFailureRetry(t *testing.T) {
 }
 
 func TestParallelWritingRecordedJoinWithKeptFolder(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.writer("t1", "echo first > first; git init -q nested; echo local > nested/file")
 	id, _, branch := p.startParts()
@@ -224,6 +229,7 @@ func TestParallelWritingRecordedJoinWithKeptFolder(t *testing.T) {
 }
 
 func TestParallelWritingCombinedCheckAndReopen(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "! { test -f first && test -f incompatible; }")
 	p.writer("t1", "echo first > first")
 	p.writer("t2", "test ! -f first || exit 2; echo second > second; touch incompatible")
@@ -251,6 +257,7 @@ func TestParallelWritingCombinedCheckAndReopen(t *testing.T) {
 }
 
 func TestParallelWritingFileOperationsAndMainChanges(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.write("old", "rename me\n")
 	p.write("obsolete", "delete me\n")
@@ -280,6 +287,7 @@ func TestParallelWritingFileOperationsAndMainChanges(t *testing.T) {
 }
 
 func TestParallelWritingIdenticalPartHasNoSecondCommit(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	for _, item := range []string{"t1", "t2"} {
 		p.writer(item, "echo identical > common")
@@ -294,6 +302,7 @@ func TestParallelWritingIdenticalPartHasNoSecondCommit(t *testing.T) {
 }
 
 func TestParallelWritingKillDuringJoin(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"before", "after", "after with missing folder"} {
 		t.Run(phase, func(t *testing.T) {
 			after := phase != "before"
@@ -336,6 +345,7 @@ func TestParallelWritingKillDuringJoin(t *testing.T) {
 }
 
 func TestParallelWritingStopOnePart(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cancel", "kill"} {
 		t.Run(action, func(t *testing.T) {
 			p := parallelFixture(t, "true")
@@ -381,6 +391,7 @@ exec sleep 60`)
 }
 
 func TestParallelWritingGroupInIncludedWorkflow(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, "version: 1\nsteps:\n  - {id: child, type: workflow, workflow: child}\n")
 	p.nested("child", strings.Replace(strings.TrimPrefix(itemsFlow, "version: 1\n"), "for_each: tasks.json", "for_each: tasks.json\n    parallel: true", 1))
 	for _, name := range []string{"design", "implement", "verify"} {

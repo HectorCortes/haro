@@ -28,6 +28,7 @@ func newUses(t *testing.T) (*proj, string) {
 }
 
 func TestAStepUsesWhatWasNotSkipped(t *testing.T) {
+	t.Parallel()
 	p, id := newUses(t)
 	p.closed(id, "risk")
 	p.agent("style", `echo STYLE-REPORT > .haro/artifacts/style.md; RESULT='{"outcome":"fail","summary":"no","findings":[]}'`)
@@ -44,6 +45,7 @@ func TestAStepUsesWhatWasNotSkipped(t *testing.T) {
 }
 
 func TestAStepUsesEverythingThatWasClosed(t *testing.T) {
+	t.Parallel()
 	p, id := newUses(t)
 	p.closed(id, "risk")
 	p.fails("dependencies_pending", "step", "run", id, "fix") // it still waits for the other

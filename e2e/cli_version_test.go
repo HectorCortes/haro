@@ -11,6 +11,7 @@ import (
 )
 
 func TestAttemptCLIVersion(t *testing.T) {
+	t.Parallel()
 	p := newFlow(t)
 	id, _, _ := p.start()
 	p.step("awaiting_close", id, "design")

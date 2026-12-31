@@ -11,6 +11,7 @@ import (
 )
 
 func TestParallelWritingRestoresHookEdits(t *testing.T) {
+	t.Parallel()
 	for _, result := range []string{"refuse", "pass", "stage and refuse", "stage and pass", "kill", "format then refuse", "format then pass"} {
 		t.Run(result, func(t *testing.T) {
 			p := parallelFixture(t, "true")
@@ -90,6 +91,7 @@ func TestParallelWritingRestoresHookEdits(t *testing.T) {
 }
 
 func TestParallelWritingUntrackedObstruction(t *testing.T) {
+	t.Parallel()
 	p := parallelFixture(t, "true")
 	p.write(".gitignore", "local/\n")
 	p.commit("ignore local directory")
@@ -109,6 +111,7 @@ func TestParallelWritingUntrackedObstruction(t *testing.T) {
 }
 
 func TestParallelWritingPartEvidenceDoesNotBlock(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"complete", "reopen", "skip"} {
 		t.Run(action, func(t *testing.T) {
 			p := parallelFixture(t, "true")

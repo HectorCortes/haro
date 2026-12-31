@@ -69,6 +69,7 @@ func TestDoctorHealthy(t *testing.T) {
 }
 
 func TestDoctorNewerCLIs(t *testing.T) {
+	t.Parallel()
 	p := newFlow(t)
 	p.env = append(p.env, "DOCTOR_CLAUDE_VERSION=99.0.0", "DOCTOR_CODEX_VERSION=99.0.0", "DOCTOR_OPENCODE_VERSION=99.0.0")
 	p.write(filepath.Join(p.fake, "agy-version"), "99.0.0")
