@@ -16,6 +16,7 @@ Small changes agreed for a coming version. Remove an entry in the change that ma
 
 ## Workflows of this repository
 
+- Speed up the `e2e` package on macOS CI runners, where it takes 10 to 12 minutes.
 - The `test` step of `feature` and `complete` runs golangci-lint, if it is installed.
 - `verify.md` does not repeat the whole suite that the `test` step ran.
 - The four reviews of `complete` move to an included workflow.

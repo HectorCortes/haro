@@ -58,34 +58,45 @@ func activeConsolidation(st *store.Step) bool {
 	return st != nil && (st.Status == running || st.Status == awaitingClose)
 }
 
-func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step) (*workflow.Step, error) {
+func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step) (*workflow.Step, *consolidationSession, error) {
 	if !def.Consolidator {
-		return def, nil
+		return def, nil, nil
 	}
 	copy := *def
 	writer := s.conflictWriter(def)
-	if writer == nil {
+	conflict := writer != nil
+	var repair consolidationRepair
+	if !conflict {
 		events, err := s.st.Events(ctx, s.exec.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		repair := repairRequested(events, def.ID)
+		repair = repairRequested(events, def.ID)
 		writer, _, _ = s.step(repair.Writer)
 	}
+	var author *consolidationSession
 	if writer != nil {
 		original := s.flow.Step(writer.ID)
 		if len(copy.Agents) == 0 {
 			copy.Agents = original.Agents
 		}
 		copy.TimeoutSeconds = original.TimeoutSeconds
-		if s.conflictWriter(def) != nil && copy.InstructionsText == "" {
+		if s.usesAuthor(def) {
+			var err error
+			author, err = s.authorSession(ctx, writer.ID, repair.Attempt, conflict)
+			if err != nil {
+				return nil, nil, err
+			}
+			copy.Agents = author.candidates(copy.Agents)
+		}
+		if conflict && copy.InstructionsText == "" {
 			copy.InstructionsText = fmt.Sprintf("Git could not join the work of %s with the branch. Solve it in this folder. The marks show the branch's version, the original one and the part's version; HEAD is the branch. Keep what both parts wanted, and change only what that needs, also in other files if necessary. Leave no marks. If the parts contradict each other, do not choose: report \"fail\" and say where. Run the tests that you can.", writer.ID)
 		}
 	}
 	if copy.InstructionsText == "" {
 		copy.InstructionsText = "Use the test output and feedback to repair the joined work. Keep what both parts wanted. Run the tests that you can."
 	}
-	return &copy, nil
+	return &copy, author, nil
 }
 
 func (s *session) checkConsolidationStart(ctx context.Context, writer *store.Step, accept bool) error {
@@ -309,12 +320,22 @@ type ConsolidationView struct {
 	consolidationChanges
 }
 
-func (s *session) asksBeforeConsolidation(def *workflow.Step) bool {
+func (s *session) consolidationPolicy(def *workflow.Step) *workflow.Consolidation {
 	policy := def.Consolidate
 	if policy == nil && def.Group != "" {
 		policy = s.flow.Step(def.Group).Consolidate
 	}
+	return policy
+}
+
+func (s *session) asksBeforeConsolidation(def *workflow.Step) bool {
+	policy := s.consolidationPolicy(def)
 	return policy != nil && policy.Ask
+}
+
+func (s *session) usesAuthor(def *workflow.Step) bool {
+	policy := s.consolidationPolicy(def)
+	return policy != nil && policy.Author
 }
 
 func (s *session) consolidationBudget(ctx context.Context, def *workflow.Step) (consolidationBudget, error) {

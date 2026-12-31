@@ -261,7 +261,7 @@ func TestParallelIncludedWithListsAndNestedWorkflow(t *testing.T) {
 
 func TestParallelIncludedConsolidationPolicyAndInputs(t *testing.T) {
 	t.Parallel()
-	for _, policy := range []string{"ask", "{agents: [{harness: claude}], instructions: steps/verify.md}"} {
+	for _, policy := range []string{"ask", "author", "{agents: [{harness: claude}], instructions: steps/verify.md}"} {
 		t.Run(policy, func(t *testing.T) {
 			t.Parallel()
 			p := newProject(t, `version: 1
@@ -282,7 +282,7 @@ steps:
 			p.agent("c.consolidate", "printf 'API\nWEB\n' > app.txt")
 			id, _, branch := p.start()
 			p.step("completed", id, "plan")
-			p.step("awaiting_close", id, "c.write")
+			written := p.step("awaiting_close", id, "c.write")
 			p.closed(id, "b.write")
 			p.step("completed", id, "b.test")
 			p.fails("join_conflict", "step", "complete", id, "c.write")
@@ -290,12 +290,17 @@ steps:
 				p.fails("attempts_used", "step", "run", id, "c.consolidate")
 				p.ok("step", "allow", id, "c.consolidate")
 			}
-			p.step("awaiting_close", id, "c.consolidate")
+			resolved := p.step("awaiting_close", id, "c.consolidate")
 			prompt := p.prompt("c.consolidate")
 			for _, text := range []string{"Included workflow build, as b.", "Included workflow build, as c.", "Read your specification and edit app.txt.", "Input b/spec.md", "Input c/spec.md"} {
 				contains(t, "consolidation context", prompt, text)
 			}
-			if policy != "ask" {
+			if policy == "author" {
+				want(t, "included writer session", get(resolved, "attempts.0.session_id"), get(written, "attempts.0.session_id"))
+				want(t, "no warning", get(resolved, "attempts.0.warning"), "")
+				contains(t, "author context", prompt, "You wrote c.write in this session")
+				contains(t, "resume flag", p.args("02-claude-c.consolidate"), "--resume\nc-1\n")
+			} else if policy != "ask" {
 				contains(t, "configured instructions in including workflow", prompt, "INSTRUCTIONS-verify")
 			}
 			folder := get(getStep(p.ok("status", id), "c.consolidate"), "worktree")

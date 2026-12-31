@@ -12,7 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const invalidConsolidate = `consolidate: must be "ask", or have agents, instructions or both`
+const invalidConsolidate = `consolidate: must be "ask" or "author", or have agents, instructions or both`
 const misplacedConsolidate = "consolidate: only a group or an included workflow with parallel: true can have it"
 
 // ConsolidationFolder holds the diffs given to the conflict solver.
@@ -21,6 +21,7 @@ const ConsolidationFolder = "_consolidate"
 // Consolidation is the conflict policy of a parallel group.
 type Consolidation struct {
 	Ask          bool        `yaml:"-" json:"ask,omitempty"`
+	Author       bool        `yaml:"-" json:"author,omitempty"`
 	Agents       []Candidate `yaml:"agents" json:"agents,omitempty"`
 	Instructions string      `yaml:"instructions" json:"instructions,omitempty"`
 	problem      string
@@ -37,8 +38,8 @@ func (c *Consolidation) UnmarshalJSON(data []byte) error {
 
 func (c *Consolidation) UnmarshalYAML(node *yaml.Node) error {
 	c.problem = invalidConsolidate
-	if node.Kind == yaml.ScalarNode && node.Value == "ask" {
-		c.Ask, c.problem = true, ""
+	if node.Kind == yaml.ScalarNode && (node.Value == "ask" || node.Value == "author") {
+		c.Ask, c.Author, c.problem = node.Value == "ask", node.Value == "author", ""
 		return nil
 	}
 	if node.Kind != yaml.MappingNode || len(node.Content) == 0 {
