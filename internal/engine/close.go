@@ -617,6 +617,8 @@ type ReportStep struct {
 	StepView
 	History   []AttemptView    `json:"history"`
 	Artifacts []store.Artifact `json:"artifacts,omitempty"`
+	// Warning repeats what a read-only step changed, for whoever missed it.
+	Warning string `json:"warning,omitempty"`
 }
 
 // ReportView lists what an execution changed and how.
@@ -672,6 +674,11 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	usedAgent := false
 	for _, v := range state.Steps {
 		step := ReportStep{StepView: v}
+		if !comparison && v.ReadOnly && v.Status == completed {
+			if step.Warning, err = e.discardWarning(ctx, state, &v); err != nil {
+				return nil, err
+			}
+		}
 		if step.History, err = e.StepOutput(ctx, id, v.ID); err != nil {
 			return nil, err
 		}

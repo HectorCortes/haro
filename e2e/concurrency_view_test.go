@@ -170,4 +170,8 @@ steps:
 	contains(t, "second warning", lines[1], "many changed files", "file19.txt and 2 more")
 	want(t, "only the named steps", get(p.ok("step", "wait", id, "one"), "warning"), lines[0])
 	want(t, "nothing changed", get(p.ok("step", "wait", id, "clean"), "warning"), "")
+	report := p.ok("report", id)
+	want(t, "report without changes", get(report, "steps.0.warning"), "")
+	want(t, "report of the first", get(report, "steps.1.warning"), lines[0])
+	want(t, "report of the second", get(report, "steps.2.warning"), lines[1])
 }

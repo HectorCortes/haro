@@ -1177,7 +1177,7 @@ func (e *Engine) waitDiscardWarnings(ctx context.Context, state *StatusView, nam
 		if !slices.Contains(names, step.ID) || step.Status != completed || step.Type != workflow.Command || !step.ReadOnly || state.Branch == "" {
 			continue
 		}
-		warning, err := e.waitDiscardWarning(ctx, state, step)
+		warning, err := e.discardWarning(ctx, state, step)
 		if err != nil {
 			return "", err
 		}
@@ -1188,7 +1188,7 @@ func (e *Engine) waitDiscardWarnings(ctx context.Context, state *StatusView, nam
 	return strings.Join(warnings, "\n"), nil
 }
 
-func (e *Engine) waitDiscardWarning(ctx context.Context, state *StatusView, step *StepView) (string, error) {
+func (e *Engine) discardWarning(ctx context.Context, state *StatusView, step *StepView) (string, error) {
 	events, err := e.st.Events(ctx, state.ID)
 	if err != nil {
 		return "", err
