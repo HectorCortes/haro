@@ -59,6 +59,7 @@ func walkSeeds(t *testing.T, variable string, fixed ...int) []int {
 
 // includedWalk holds the state and the per-scenario maps of one walk.
 type includedWalk struct {
+	author bool
 	t      *testing.T
 	p      *proj
 	id     string
@@ -90,6 +91,11 @@ func (w *includedWalk) run(action, step string, flags ...string) {
 	w.t.Helper()
 	args := append([]string{"step", action, w.id, step}, flags...)
 	w.trace = append(w.trace, strings.Join(args, " "))
+	author := w.author && action == "run" && strings.HasPrefix(step, "b.") && w.kFor(step) == step
+	writer := ""
+	if author {
+		writer = get(getStep(w.p.ok("status", w.id), step), "consolidation.step")
+	}
 	v, exit := w.p.haro(args...)
 	if exit != 0 && get(v, "error.code") != "join_conflict" {
 		w.t.Fatalf("action refused: %s", dump(v))
@@ -112,6 +118,9 @@ func (w *includedWalk) run(action, step string, flags ...string) {
 			contains(w.t, "reopen feedback in prompt", w.p.prompt(step), w.feedback[step])
 		}
 		delete(w.feedback, step)
+	}
+	if author {
+		checkAuthorContinuation(w.t, w.p, w.id, step, writer, v)
 	}
 }
 
@@ -444,12 +453,16 @@ func (w *includedWalk) startPair(status obj) bool {
 
 func walkIncludedChildren(t *testing.T, seed int) {
 	random := rand.New(rand.NewPCG(uint64(seed), 71))
-	p := newProject(t, `version: 1
+	author := seed%2 == 0
+	p := newProject(t, includedWalkPolicy(author, `version: 1
 steps:
   - {id: b, type: workflow, workflow: first, parallel: true}
   - {id: c, type: workflow, workflow: second, parallel: true}
   - {id: verify, type: command, depends_on: [b, c], run: 'test -f first && test -f app.txt && test ! -f broken-b && test ! -f broken-c'}
-`)
+`))
+	if author {
+		p.env = append(p.env, "DISTINCT_CLAUDE_SESSIONS=1")
+	}
 	p.nested("first", `steps:
   - {id: implement, type: agent, agents: [{harness: claude}], instructions: write.md}
   - {id: test, type: command, depends_on: [implement], run: 'test -f first && test ! -f broken-b'}
@@ -469,7 +482,7 @@ steps:
 	p.env = append(p.env, "SYNC="+sync)
 	p.commit("included children")
 	w := &includedWalk{
-		t: t, p: p, sync: sync, random: random,
+		t: t, p: p, sync: sync, random: random, author: author,
 		feedback: map[string]string{}, written: map[string]string{}, checked: map[string]bool{}, joinedAt: map[string]bool{},
 		started: map[string]int{}, leftOut: map[string]bool{},
 		consolidatorOf: map[string]string{
@@ -638,12 +651,16 @@ func (w *includedWalk) failedCheckWriter(status obj) string {
 
 func walkIncludedLists(t *testing.T, seed int) {
 	random := rand.New(rand.NewPCG(uint64(seed), 97))
-	p := newProject(t, `version: 1
+	author := seed%2 == 0
+	p := newProject(t, includedWalkPolicy(author, `version: 1
 steps:
   - {id: b, type: workflow, workflow: first, parallel: true}
   - {id: c, type: workflow, workflow: second, parallel: true}
   - {id: verify, type: command, depends_on: [b, c], run: 'test -f first-list && test -f second-list && test ! -f broken-b && test ! -f broken-c'}
-`)
+`))
+	if author {
+		p.env = append(p.env, "DISTINCT_CLAUDE_SESSIONS=1")
+	}
 	p.nested("first", `steps:
   - {id: list, type: agent, agents: [{harness: claude}], instructions: write.md, produces: [items.json]}
   - id: task
@@ -685,7 +702,7 @@ steps:
 	p.commit("included lists")
 	list := `mkdir -p .haro/artifacts/CHILD; printf '%s' '` + items("t1", "t2") + `' > .haro/artifacts/CHILD/items.json; touch MARK`
 	w := &includedWalk{
-		t: t, p: p, sync: sync, random: random,
+		t: t, p: p, sync: sync, random: random, author: author,
 		feedback: map[string]string{}, written: map[string]string{}, checked: map[string]bool{}, joinedAt: map[string]bool{},
 		started: map[string]int{}, leftOut: map[string]bool{},
 		consolidatorOf: map[string]string{

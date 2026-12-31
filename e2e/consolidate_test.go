@@ -74,7 +74,15 @@ func walkPatches(t *testing.T, p *proj, id string) string {
 func walkConsolidation(t *testing.T, seed int) {
 	const w, w2, k, check = "implement@t2", "finish_part@t2", "consolidate@t2", "test@t2"
 	random := rand.New(rand.NewPCG(uint64(seed), 37))
-	p, id, main := twoWriterProject(t, "echo writer-one > app.txt", "echo writer-two > second.txt")
+	author := seed%2 == 0
+	policy := ""
+	if author {
+		policy = authorPolicy
+	}
+	p, id, main := twoWriterProject(t, "echo writer-one > app.txt", "echo writer-two > second.txt", policy)
+	if author {
+		p.env = append(p.env, "DISTINCT_CLAUDE_SESSIONS=1")
+	}
 	p.twoWriterItem(id, "t1")
 	p.write(filepath.Join(main, "shared.txt"), sharedSolutionBase)
 	p.git("-C", main, "add", "shared.txt")
@@ -93,6 +101,10 @@ func walkConsolidation(t *testing.T, seed int) {
 		t.Helper()
 		args := append([]string{"step", action, id, step}, flags...)
 		trace = append(trace, strings.Join(args, " "))
+		writer := ""
+		if author && action == "run" && step == k {
+			writer = get(getStep(p.ok("status", id), k), "consolidation.step")
+		}
 		v, exit := p.haro(args...)
 		if exit != 0 && get(v, "error.code") != "join_conflict" {
 			t.Fatalf("action refused: %s", dump(v))
@@ -105,6 +117,9 @@ func walkConsolidation(t *testing.T, seed int) {
 		if action == "run" && feedback[step] != "" {
 			contains(t, "reopen feedback in prompt", p.prompt(step), feedback[step])
 			delete(feedback, step)
+		}
+		if author && action == "run" && step == k {
+			checkAuthorContinuation(t, p, id, step, writer, v)
 		}
 	}
 	reopen := func(step string) {
@@ -931,10 +946,16 @@ func TestConsolidationRepairsFailedCheck(t *testing.T) {
 
 func TestConsolidationStopPreservesWorkAndBudget(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"cancel", "kill"} {
-		t.Run(action, func(t *testing.T) {
+	for _, trial := range []struct{ action, policy string }{
+		{"cancel", ""}, {"kill", ""}, {"cancel", authorPolicy}, {"kill", authorPolicy},
+	} {
+		name := trial.action
+		if trial.policy == authorPolicy {
+			name += "-author"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p, id, main := parallelConflictProject(t, "")
+			p, id, main := parallelConflictProject(t, trial.policy)
 			p.fails("join_conflict", "step", "complete", id, "implement@t2")
 			p.agent("consolidate@t2", `echo partial > app.txt; touch "$FAKE/consolidator-ready"; exec sleep 60`)
 			cmd := p.cmd("step", "run", id, "consolidate@t2")
@@ -949,7 +970,7 @@ func TestConsolidationStopPreservesWorkAndBudget(t *testing.T) {
 			})
 			waitFor(t, "consolidator wrote its partial solution", func() bool { return isThere(filepath.Join(p.fake, "consolidator-ready")) })
 			used := "0"
-			if action == "cancel" {
+			if trial.action == "cancel" {
 				p.ok("cancel", id)
 				p.ok("resume", id)
 			} else {
@@ -963,7 +984,10 @@ func TestConsolidationStopPreservesWorkAndBudget(t *testing.T) {
 			want(t, "stopped consolidation", get(step, "status"), "failed")
 			want(t, "attempts charged", get(step, "consolidation.attempts_used"), used)
 			p.agent("consolidate@t2", `test "$(cat app.txt)" = partial || exit 3; echo solution > app.txt`)
-			p.step("awaiting_close", id, "consolidate@t2")
+			run := p.step("awaiting_close", id, "consolidate@t2")
+			if trial.policy == authorPolicy {
+				want(t, "continues after stop", get(run, "attempts.0.session_id")+get(run, "attempts.0.warning"), "c-1")
+			}
 			p.ok("step", "complete", id, "consolidate@t2")
 			want(t, "retained solution closes", p.read(filepath.Join(main, "app.txt")), "solution\n")
 		})
@@ -1124,9 +1148,9 @@ func twoWritersFlow() string {
 
 // twoWriterProject prepares a parallel project whose items have two writers,
 // with the given work for the writers of the second item.
-func twoWriterProject(t *testing.T, implementWork, finishWork string) (*proj, string, string) {
+func twoWriterProject(t *testing.T, implementWork, finishWork string, policy ...string) (*proj, string, string) {
 	t.Helper()
-	p := newProject(t, twoWritersFlow())
+	p := newProject(t, strings.Replace(twoWritersFlow(), "parallel: true", "parallel: true"+strings.Join(policy, ""), 1))
 	p.list(items("t1", "t2"))
 	p.writer("t1", "echo first > app.txt")
 	p.agent("finish_part@t1", "echo first-done > first.txt")

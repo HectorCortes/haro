@@ -121,9 +121,8 @@ type Attempt struct {
 	Message    string   `json:"message,omitempty"`
 	Output     string   `json:"output,omitempty"`
 	Feedback   string   `json:"feedback,omitempty"`
-	// Warning says what a read-only attempt works without: uncommitted
-	// changes of the main worktree, or commits that left the branch. It is
-	// kept in the attempt_started event, not in the state.
+	// Warning explains a worktree limitation or why consolidation needed a
+	// new session. It is kept in the attempt events.
 	Warning    string   `json:"warning,omitempty"`
 	CLIVersion string   `json:"cli_version,omitempty"` // kept in the event that ends the attempt
 	Denials    []string `json:"denied_permissions,omitempty"`
