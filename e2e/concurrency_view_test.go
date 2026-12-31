@@ -147,3 +147,27 @@ steps:
 	want(t, "reopened command completed", get(res, "status"), "completed")
 	contains(t, "reopened step still discards changes", get(res, "warning"), filepath.Join(p.run(id), "attempts", "edit", "2", "changes.patch"))
 }
+
+func TestWaitWarnsAboutEveryEndedCommand(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: clean, type: command, read_only: true, run: 'true'}
+  - {id: one, type: command, read_only: true, run: 'echo x > one.txt'}
+  - {id: many, type: command, read_only: true, run: 'for i in $(seq 10 21); do echo x > "file$i.txt"; done'}
+`)
+	id, _, _ := p.start()
+	for _, step := range []string{"clean", "one", "many"} {
+		p.step("completed", id, step)
+	}
+	res := p.ok("step", "wait", id, "clean", "one", "many")
+	want(t, "first step", get(res, "step"), "clean")
+	lines := strings.Split(get(res, "warning"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%d warnings: %q", len(lines), lines)
+	}
+	contains(t, "first warning", lines[0], "one changed files", "one.txt")
+	contains(t, "second warning", lines[1], "many changed files", "file19.txt and 2 more")
+	want(t, "only the named steps", get(p.ok("step", "wait", id, "one"), "warning"), lines[0])
+	want(t, "nothing changed", get(p.ok("step", "wait", id, "clean"), "warning"), "")
+}

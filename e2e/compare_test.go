@@ -290,6 +290,12 @@ steps:
 	p.commit("files for the check")
 	id, _ := runOriginal(t, p, "implement")
 	cmp := p.ok("compare", id, "implement", "--agent", "claude m1", "--agent", "opencode p/m2")["execution_id"].(string)
+	contains(t, "two candidates", get(p.ok("steps", "next", cmp), "note"), "haro step wait "+cmp+" implement@a implement@b")
+	p.agent("implement@a", `RESULT='{"outcome":"fail","summary":"no","findings":[]}'`)
+	want(t, "candidate that reports a failure", get(p.step("failed", cmp, "implement@a"), "reason"), "reported_failure")
+	next := p.ok("steps", "next", cmp)
+	contains(t, "both can still start", get(next, "next"), "step run "+cmp+" implement@a", "step run "+cmp+" implement@b")
+	want(t, "a reported failure is not named", get(next, "note"), "")
 	p.agent("implement@a", `echo changed > app.txt
 rm del.txt
 echo new > new.txt

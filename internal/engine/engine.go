@@ -756,7 +756,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					continue
 				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
-				readOnlyStarts = append(readOnlyStarts, r.st.ID)
+				if r.st.Reason != reportedFailure { // that one needs a decision first
+					readOnlyStarts = append(readOnlyStarts, r.st.ID)
+				}
 				free--
 				if s.flow.Compare != nil && r.st.Status == failed {
 					v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, r.st.ID))

@@ -1149,8 +1149,8 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 			if len(attempts) > 0 {
 				v.Attempt = &attempts[len(attempts)-1]
 			}
-			if err == nil && chosen.Status == completed && chosen.Type == workflow.Command && chosen.ReadOnly && state.Branch != "" {
-				v.Warning, err = e.waitDiscardWarning(ctx, state, chosen)
+			if err == nil {
+				v.Warning, err = e.waitDiscardWarnings(ctx, state, steps)
 			}
 			if err == nil && finished {
 				v.Usage, err = e.stepUsage(ctx, state, chosen.ID)
@@ -1166,6 +1166,26 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// waitDiscardWarnings joins the warnings of every named command that has ended:
+// they close by themselves, and nothing offers to wait for them again.
+func (e *Engine) waitDiscardWarnings(ctx context.Context, state *StatusView, names []string) (string, error) {
+	var warnings []string
+	for i := range state.Steps {
+		step := &state.Steps[i]
+		if !slices.Contains(names, step.ID) || step.Status != completed || step.Type != workflow.Command || !step.ReadOnly || state.Branch == "" {
+			continue
+		}
+		warning, err := e.waitDiscardWarning(ctx, state, step)
+		if err != nil {
+			return "", err
+		}
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+	return strings.Join(warnings, "\n"), nil
 }
 
 func (e *Engine) waitDiscardWarning(ctx context.Context, state *StatusView, step *StepView) (string, error) {
