@@ -91,6 +91,7 @@ type StepResult struct {
 	Artifacts        []store.Artifact `json:"artifacts,omitempty"`
 	Commit           string           `json:"commit,omitempty"`
 	DiscardedChanges []string         `json:"discarded_changes,omitempty"`
+	Warning          string           `json:"warning,omitempty"`
 	NotInBranch      []string         `json:"not_in_branch,omitempty"`
 	// Items says what changed in the items of the lists that the step makes.
 	Items ItemChanges   `json:"items,omitzero"`
@@ -1111,6 +1112,7 @@ type WaitView struct {
 	Attempt  *AttemptView  `json:"last_attempt,omitempty"`
 	State    *StatusView   `json:"execution"`
 	Usage    *UsageSummary `json:"usage,omitempty"`
+	Warning  string        `json:"warning,omitempty"`
 }
 
 // WaitStep waits until one of the steps stops running, or until the timeout.
@@ -1147,6 +1149,9 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 			if len(attempts) > 0 {
 				v.Attempt = &attempts[len(attempts)-1]
 			}
+			if err == nil {
+				v.Warning, err = e.waitDiscardWarnings(ctx, state, steps)
+			}
 			if err == nil && finished {
 				v.Usage, err = e.stepUsage(ctx, state, chosen.ID)
 				if err == nil {
@@ -1161,6 +1166,50 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// waitDiscardWarnings joins the warnings of every named command that has ended:
+// they close by themselves, and nothing offers to wait for them again.
+func (e *Engine) waitDiscardWarnings(ctx context.Context, state *StatusView, names []string) (string, error) {
+	var warnings []string
+	for i := range state.Steps {
+		step := &state.Steps[i]
+		if !slices.Contains(names, step.ID) || step.Status != completed || step.Type != workflow.Command || !step.ReadOnly || state.Branch == "" {
+			continue
+		}
+		warning, err := e.waitDiscardWarning(ctx, state, step)
+		if err != nil {
+			return "", err
+		}
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+	return strings.Join(warnings, "\n"), nil
+}
+
+func (e *Engine) waitDiscardWarning(ctx context.Context, state *StatusView, step *StepView) (string, error) {
+	events, err := e.st.Events(ctx, state.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, event := range slices.Backward(events) {
+		if event.Step != step.ID || event.Type != "step_completed" {
+			continue
+		}
+		var detail struct {
+			Attempt int      `json:"attempt"`
+			Changes []string `json:"discarded_changes"`
+		}
+		if err := json.Unmarshal(event.Detail, &detail); err != nil {
+			return "", err
+		}
+		if detail.Attempt == step.Attempts && len(detail.Changes) > 0 {
+			return discardedChangesWarning(step.ID, state.Branch, e.attemptDir(state.ID, step.ID, detail.Attempt), detail.Changes), nil
+		}
+		break
+	}
+	return "", nil
 }
 
 // LogPath returns where a detached run of a step writes its output.

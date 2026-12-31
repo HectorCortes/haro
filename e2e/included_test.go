@@ -27,6 +27,9 @@ func TestIncludedWorkflowDefaults(t *testing.T) {
 		steps := w["steps"].([]any)
 		if name == "complete" {
 			steps = append(steps, getStep(w, "task")["steps"].([]any)...)
+			view := w["at_the_same_time"]
+			want(t, "complete has no independent writing steps", get(view, "alone"), "")
+			want(t, "the four reviews can overlap", get(view, "steps"), "[map[step:risk with:[reliability resilience readability]] map[step:reliability with:[risk resilience readability]] map[step:resilience with:[risk reliability readability]] map[step:readability with:[risk reliability resilience]]]")
 		}
 		for _, step := range steps {
 			switch get(step, "type") {

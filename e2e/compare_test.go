@@ -283,13 +283,19 @@ func TestCompareChecks(t *testing.T) {
 	p := newCompareProject(t, `version: 1
 steps:
   - {id: implement, type: agent, agents: [{harness: claude, model: m1}], instructions: steps/implement.md}
-  - {id: test, type: command, depends_on: [implement], run: "test -f new.txt && test ! -f del.txt && grep -q changed app.txt && cmp -s bin.dat expected.bin"}
+  - {id: test, type: command, depends_on: [implement], run: "test -f new.txt && test ! -f del.txt && grep -q changed app.txt && cmp -s bin.dat expected.bin && touch build.txt"}
 `)
 	p.write("del.txt", "gone\n")
 	p.write("expected.bin", "\x00\x01\x02")
 	p.commit("files for the check")
 	id, _ := runOriginal(t, p, "implement")
 	cmp := p.ok("compare", id, "implement", "--agent", "claude m1", "--agent", "opencode p/m2")["execution_id"].(string)
+	contains(t, "two candidates", get(p.ok("steps", "next", cmp), "note"), "haro step wait "+cmp+" implement@a implement@b")
+	p.agent("implement@a", `RESULT='{"outcome":"fail","summary":"no","findings":[]}'`)
+	want(t, "candidate that reports a failure", get(p.step("failed", cmp, "implement@a"), "reason"), "reported_failure")
+	next := p.ok("steps", "next", cmp)
+	contains(t, "both can still start", get(next, "next"), "step run "+cmp+" implement@a", "step run "+cmp+" implement@b")
+	want(t, "a reported failure is not named", get(next, "note"), "")
 	p.agent("implement@a", `echo changed > app.txt
 rm del.txt
 echo new > new.txt
@@ -298,9 +304,12 @@ echo feature > feature.txt`)
 	p.agent("implement@b", `echo feature > feature.txt`)
 	for _, c := range []string{"a", "b"} {
 		p.step("awaiting_close", cmp, "implement@"+c)
-		p.ok("step", "complete", cmp, "implement@"+c)
+		want(t, "comparison candidate has no discard warning", get(p.ok("step", "complete", cmp, "implement@"+c), "warning"), "")
 	}
-	p.step("completed", cmp, "test@a")
+	check := p.step("completed", cmp, "test@a")
+	contains(t, "comparison check discarded files", get(check, "discarded_changes"), "build.txt")
+	want(t, "comparison check has no discard warning", get(check, "warning"), "")
+	want(t, "waiting for a comparison check has no discard warning", get(p.ok("step", "wait", cmp, "test@a"), "warning"), "")
 	p.step("failed", cmp, "test@b")
 	r := p.ok("report", cmp)
 	want(t, "a check", get(r, "comparison.results.0.id")+" "+get(r, "comparison.results.0.checks.test"), "a passed")

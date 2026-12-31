@@ -167,6 +167,39 @@ func (e *Engine) Workflow(name string) (*workflow.Workflow, error) {
 	return w, nil
 }
 
+// WorkflowDescription is the definition and its scheduling information for describe.
+type WorkflowDescription struct {
+	*workflow.Workflow
+	AtTheSameTime *WorkflowConcurrency `json:"at_the_same_time,omitempty"`
+}
+
+type WorkflowConcurrency struct {
+	MaxParallel  int                       `json:"max_parallel"`
+	Steps        []workflow.ConcurrentStep `json:"steps,omitempty"`
+	Alone        []string                  `json:"alone,omitempty"`
+	AloneBecause string                    `json:"alone_because,omitempty"`
+}
+
+func (e *Engine) DescribeWorkflow(name string) (*WorkflowDescription, error) {
+	w, err := e.Workflow(name)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range w.All() {
+		s.InstructionsText, s.Skills = "", nil
+	}
+	description := &WorkflowDescription{Workflow: w}
+	steps, alone := w.Concurrency()
+	if len(steps) > 0 || len(alone) > 0 {
+		view := &WorkflowConcurrency{MaxParallel: e.cfg.MaxParallel, Steps: steps, Alone: alone}
+		if len(alone) > 0 {
+			view.AloneBecause = "they do not have read_only: true. Add it only to a step that does not have to change code: its changes are discarded"
+		}
+		description.AtTheSameTime = view
+	}
+	return description, nil
+}
+
 // WorkflowSummary is one entry of the workflow list.
 type WorkflowSummary struct {
 	Name        string `json:"name"`
@@ -581,6 +614,7 @@ type StatusView struct {
 	Steps                 []StepView      `json:"steps"`
 	Ready                 []string        `json:"ready"`
 	Next                  []string        `json:"next"`
+	NextNote              string          `json:"-"`
 	Warnings              []string        `json:"warnings,omitempty"`
 }
 
@@ -694,7 +728,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	case completed:
 		v.Next = append(v.Next, "haro report "+id)
 	default:
-		var closing []string
+		var closing, readOnlyStarts []string
 		for _, st := range s.steps {
 			if st.Status == awaitingClose {
 				closing = append(closing, st.ID)
@@ -722,6 +756,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					continue
 				}
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach", id, r.st.ID))
+				if r.st.Reason != reportedFailure { // that one needs a decision first
+					readOnlyStarts = append(readOnlyStarts, r.st.ID)
+				}
 				free--
 				if s.flow.Compare != nil && r.st.Status == failed {
 					v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, r.st.ID))
@@ -729,6 +766,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			default:
 				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
 			}
+		}
+		if len(readOnlyStarts) > 1 {
+			v.NextNote = fmt.Sprintf("start these read-only steps together, each with --detach, and then wait for them: haro step wait %s %s", id, strings.Join(readOnlyStarts, " "))
 		}
 		for _, name := range closing {
 			if s.flow.Compare == nil {
