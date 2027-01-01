@@ -33,6 +33,28 @@ func TestShowUsage(t *testing.T) {
 	}
 }
 
+func TestWorktreeIgnorePaths(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".haro")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const config = "version: 1\nworktree:\n  ignore: [tools, tools/, ./tools]\n  copy: [./tools/]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.Worktree.Ignore, " "); got != "tools tools tools" {
+		t.Errorf("ignore = %q", got)
+	}
+	if got := strings.Join(cfg.Worktree.Copy, " "); got != "./tools/" {
+		t.Errorf("copy = %q", got)
+	}
+}
+
 func TestGit(t *testing.T) {
 	for value, want := range map[string]string{
 		"":              "unset",
