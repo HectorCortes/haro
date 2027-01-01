@@ -16,12 +16,15 @@ import (
 // run anything: this is a reminder for the agent, not a barrier. With changed,
 // something before the line may alter what an approved command does.
 func (p Policy) forbidden(cwd, command string, changed bool) (why string) {
-	repository := false // set for the rest of the line, wherever git runs
+	return p.forbiddenLine(cwd, command, changed, gitEnvironment{}, nil)
+}
+
+func (p Policy) forbiddenLine(cwd, command string, changed bool, environment gitEnvironment, copies []string) (why string) {
 	shell.Each(cwd, command, changed, func(c shell.Simple) {
 		if why != "" || p.approvedPart(c) {
 			return
 		}
-		other := repository
+		other := environment
 		for len(c.Words) > 0 {
 			word := c.Words[0]
 			if slices.Contains(shell.ShellWords, word) {
@@ -34,20 +37,36 @@ func (p Policy) forbidden(cwd, command string, changed bool) (why string) {
 			if !shell.Assignment.MatchString(word) {
 				break
 			}
-			other = other || chooses.MatchString(word)
+			other.assign(word)
 			c.Words, c.Plain = c.Words[1:], false
 		}
 		if len(c.Words) == 0 || shell.SetsVariables(c.Words) {
-			repository = repository || other || slices.ContainsFunc(c.Words, chooses.MatchString)
+			if len(c.Words) > 0 {
+				for _, word := range c.Words[1:] {
+					if c.Words[0] == "unset" {
+						other.assign(word + "=")
+					} else if slices.Contains([]string{"export", "declare", "typeset"}, c.Words[0]) {
+						other.assign(word)
+					}
+				}
+			}
+			environment = other
 			return
 		}
-		for why = p.forbiddenCall(c, other); why == ""; why = p.forbiddenCall(c, other) {
-			rest, variables, same := unwrap(c.Words)
+		wrapped := false
+		for why = p.forbiddenCall(c, other, wrapped, copies); why == ""; why = p.forbiddenCall(c, other, wrapped, copies) {
+			if p.Any && p.Scratch != "" {
+				copies = p.trackCopiedGitFiles(c, copies)
+			}
+			rest, assignments, same := unwrap(c.Words)
 			if len(rest) == 0 {
 				return
 			}
+			wrapped = wrapped || filepath.Base(c.Words[0]) == "xargs"
 			c.Words, c.Plain = rest, c.Plain && same
-			other = other || slices.ContainsFunc(variables, chooses.MatchString)
+			for _, word := range assignments {
+				other.assign(word)
+			}
 			if p.approvedPart(c) {
 				return
 			}
@@ -63,15 +82,18 @@ func (p Policy) approvedPart(c shell.Simple) bool {
 	return p.Any && c.Plain && slices.Contains(p.ApprovedParts, part(c))
 }
 
-func (p Policy) forbiddenCall(c shell.Simple, repository bool) string {
+func (p Policy) forbiddenCall(c shell.Simple, environment gitEnvironment, wrapped bool, copies []string) string {
 	words, name := c.Words, filepath.Base(c.Words[0])
 	texts := []string{strings.Join(words, " "), strings.Join(append([]string{name}, words[1:]...), " ")}
+	var gitCommand, dir string
+	var gitArgs, globals []string
+	var plain bool
 	switch {
 	case name == "eval":
-		return p.forbidden(c.Cwd, strings.Join(words[1:], " "), !c.Plain)
+		return p.forbiddenLine(c.Cwd, strings.Join(words[1:], " "), !c.Plain, environment, copies)
 	case slices.Contains(shells, name):
 		if i := slices.IndexFunc(words, shellCommand.MatchString); i > 0 && i+1 < len(words) {
-			if why := p.forbidden(c.Cwd, words[i+1], !c.Plain); why != "" {
+			if why := p.forbiddenLine(c.Cwd, words[i+1], !c.Plain, environment, copies); why != "" {
 				return why
 			}
 		}
@@ -86,23 +108,44 @@ func (p Policy) forbiddenCall(c shell.Simple, repository bool) string {
 		}
 		texts = append(texts, "gh "+strings.Join(rest, " "))
 	case name == "git":
-		sub, args, dir, _ := gitCall(words[1:], c.Cwd)
-		texts = append(texts, strings.Join(append([]string{"git", sub}, args...), " "))
-		options := words[1 : len(words)-len(args)]
-		for i, w := range options {
-			repository = repository || strings.HasPrefix(w, "--git-dir") || strings.HasPrefix(w, "--work-tree") ||
-				i > 0 && options[i-1] == "-C" && shell.Unknown(c.Cwd, w)
-		}
-		repository = repository || c.Cwd == "" && !slices.Contains(options, "-C")
-		limited := (p.Any || len(p.Git) == 0) && !slices.Equal(p.Git, []string{agent.GitAll})
-		if limited && sub != "" && !slices.Contains(p.Git, sub) && (!p.Any || repository || !p.scratch(dir)) {
-			return "The project does not allow git " + sub + " without the user's approval."
-		}
+		gitCommand, gitArgs, dir, plain = gitCall(words[1:], c.Cwd)
+		texts = append(texts, strings.Join(append([]string{"git", gitCommand}, gitArgs...), " "))
+		globals = words[1 : len(words)-len(gitArgs)]
 	}
 	for _, pattern := range p.Forbid {
 		if slices.ContainsFunc(texts, func(t string) bool { return matchCommand(pattern, t) }) {
 			return "The project forbids " + pattern + " without the user's approval."
 		}
+	}
+	if gitCommand == "" || slices.Equal(p.Git, []string{agent.GitAll}) {
+		return ""
+	}
+	listed := slices.Contains(p.Git, gitCommand)
+	if listed && !p.Consult {
+		return ""
+	}
+	if p.Any && listed && p.Consult && !slices.Contains(agent.GitRead, gitCommand) {
+		listed = plain && p.gitRead(gitCommand, gitArgs, dir)
+	}
+	if p.Any && p.Scratch != "" {
+		r, known := scratchGitLocation(c.Cwd, globals[:len(globals)-1])
+		if wrapped && (r.dir != c.Cwd || !known) {
+			r.dir = "" // xargs can supply the location.
+		}
+		if p.scratchLocation(r) || r.dir == "" || p.initializesScratch(r.dir, gitCommand, gitArgs) {
+			legacyRead := slices.Contains(agent.GitRead, gitCommand) && !slices.ContainsFunc(gitArgs, gitOutputOption)
+			if key := p.externalGitVariable(r.dir, environment); key != "" && !legacyRead {
+				return "Git " + gitCommand + " needs the user's approval because " + key + " points outside scratch. Use a path inside scratch or unset " + key + "."
+			}
+			return p.scratchGit(r, gitCommand, gitArgs, copies, known && !environment.changed && !wrapped)
+		}
+	}
+	if !listed && (p.Any || len(p.Git) == 0) {
+		reason := "The project does not allow git " + gitCommand + " without the user's approval."
+		if p.Any && p.Scratch != "" {
+			reason += " For sample repositories, use git -C with a path inside scratch."
+		}
+		return reason
 	}
 	return ""
 }
@@ -112,7 +155,7 @@ var (
 	shells       = []string{"sh", "bash", "dash", "zsh"}
 	shellCommand = regexp.MustCompile(`^-[a-z]*c[a-z]*$`)
 	// chooses matches the variables that make git use another repository.
-	chooses = regexp.MustCompile(`^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|INDEX_FILE|CONFIG\w*)=`)
+	chooses = regexp.MustCompile(`^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|INDEX_FILE|REFERENCE_BACKEND|CONFIG\w*)=`)
 )
 
 // wrappers run the command in their arguments. The letters are the options that

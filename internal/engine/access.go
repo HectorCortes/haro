@@ -18,7 +18,8 @@ import (
 const (
 	// accessNeeded is the reason of a step that cannot go on without a command, or
 	// a folder outside the worktree, that nobody approved.
-	accessNeeded = "access_needed"
+	accessNeeded  = "access_needed"
+	folderMissing = "folder_missing"
 	// accessDecided is the reason of a step that can go on after an approval.
 	accessDecided = "access_approved"
 	// awaitingApproval is how a step with accessNeeded is shown.
@@ -112,6 +113,7 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 	if a.Mode == "" || a.Path == "" || strings.ContainsFunc(a.Path, unicode.IsControl) {
 		return a, false
 	}
+	folder := namesFolder(a)
 	if !filepath.IsAbs(a.Path) {
 		a.Path = filepath.Join(s.active().Dir, a.Path)
 	}
@@ -119,7 +121,8 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 	if s.ownPlace(a.Path, scratch) || a.Path == filepath.Dir(a.Path) {
 		return a, false
 	}
-	if info, err := os.Stat(a.Path); err == nil && info.IsDir() {
+	if info, err := os.Stat(a.Path); folder || err == nil && info.IsDir() {
+		a.MissingFolder = os.IsNotExist(err)
 		return a, true
 	}
 	home, _ := os.UserHomeDir()
@@ -135,6 +138,8 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 		return a, true
 	}
 	a.Path = dir
+	_, err := os.Stat(dir)
+	a.MissingFolder = os.IsNotExist(err)
 	return a, true
 }
 
@@ -173,7 +178,7 @@ func (s *session) ofAnotherScratch(command, step string) bool {
 // did not need what it only tried to read, nor the system's temporary folder, nor
 // the user's checkout, which it often reaches for by mistake. Asking again for what it already has would not
 // change anything.
-func (s *session) denied(harness string, res agent.Result, access []agent.Access, scratch string) (actions []string, places []agent.Access, stopped bool) {
+func (s *session) denied(harness string, res agent.Result, access []agent.Access, scratch string) (actions []string, places []agent.Access, missing []string, stopped bool) {
 	type denial struct {
 		text string
 		file agent.Access
@@ -185,6 +190,15 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 			continue
 		}
 		file, ok := res.Denied[d]
+		if file.SearchPath != "" {
+			base := file.SearchPath
+			if !filepath.IsAbs(base) {
+				base = filepath.Join(s.active().Dir, base)
+			}
+			if _, err := os.Stat(base); os.IsNotExist(err) {
+				file.Path = filepath.Clean(base) + string(filepath.Separator)
+			}
+		}
 		for _, f := range s.missing(file, access, scratch) {
 			list = append(list, denial{d, f, ok})
 		}
@@ -230,6 +244,22 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 			}
 			continue
 		}
+		if place.Mode == agent.Read {
+			denied := file.Path
+			if !filepath.IsAbs(denied) {
+				denied = filepath.Join(s.active().Dir, denied)
+			}
+			dir := place.Path
+			if !namesFolder(file) {
+				dir = accessFolder(place.Path, agent.Real(denied))
+			}
+			if _, err := os.Stat(dir); os.IsNotExist(err) {
+				if !slices.Contains(missing, dir) {
+					missing = append(missing, dir)
+				}
+				continue
+			}
+		}
 		if !covered(places, place) {
 			places = append(slices.DeleteFunc(places, func(old agent.Access) bool { return covers(place, old) }), place)
 		}
@@ -237,7 +267,20 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 			stopped = true
 		}
 	}
-	return actions, places, stopped
+	return actions, places, missing, stopped
+}
+
+func namesFolder(a agent.Access) bool {
+	return len(a.Path) > 0 && os.IsPathSeparator(a.Path[len(a.Path)-1])
+}
+
+// accessFolder finds the folder involved even when request kept a file alone
+// to avoid asking about the whole disk or the user's home directory.
+func accessFolder(asked, denied string) string {
+	if info, err := os.Stat(asked); asked == denied && (err != nil || !info.IsDir()) {
+		return filepath.Dir(asked)
+	}
+	return asked
 }
 
 // missing separates the paths of a denial that names several, without the ones
@@ -263,9 +306,7 @@ func (s *session) missing(a agent.Access, access []agent.Access, scratch string)
 // or only the denied file in it, which is asked for alone when the user's home
 // is inside. An agent leaves trials there but never work for the user.
 func temporary(asked, denied string) bool {
-	if info, err := os.Stat(asked); asked == denied && (err != nil || !info.IsDir()) {
-		asked = filepath.Dir(asked)
-	}
+	asked = accessFolder(asked, denied)
 	return asked == agent.Real(os.TempDir()) || runtime.GOOS != "windows" && asked == agent.Real("/tmp")
 }
 
@@ -283,7 +324,11 @@ func describeAccess(list []agent.Access) string {
 		if a.Link != "" {
 			verb += a.Link + ", which is "
 		}
-		texts = append(texts, verb+a.Path)
+		text := verb + a.Path
+		if a.Mode == agent.Write && a.MissingFolder {
+			text += " (the folder does not exist yet and would be created)"
+		}
+		texts = append(texts, text)
 	}
 	return strings.Join(texts, ", ")
 }
@@ -392,7 +437,7 @@ func (e *Engine) Allow(ctx context.Context, id, step, path, command, mode string
 // paused returns the attempt of a step that stopped to ask for access, whose
 // session can continue.
 func (s *session) paused(ctx context.Context, st *store.Step) (*store.Attempt, error) {
-	if st.Reason != accessNeeded && st.Reason != accessDecided {
+	if st.Reason != accessNeeded && st.Reason != accessDecided && st.Reason != folderMissing {
 		return nil, nil
 	}
 	attempts, err := s.st.Attempts(ctx, s.exec.ID, st.ID)

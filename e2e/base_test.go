@@ -185,7 +185,7 @@ func transcript(t *testing.T, bin string) []string {
 	prompt("implement")
 	run("step", "complete", "ID", "implement")
 	run("step", "run", "ID", "check")
-	p.agent("verify", `DENY_READ=/etc/x/y`+needsAccess)
+	p.agent("verify", `DENY_READ="`+p.folder("external")+`/y"`+needsAccess)
 	run("step", "run", "ID", "verify")
 	run("step", "allow", "ID", "verify")
 	p.agent("verify", `echo V > .haro/artifacts/verification.md`)

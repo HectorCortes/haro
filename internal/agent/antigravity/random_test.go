@@ -52,7 +52,7 @@ func TestRulesForRandomLines(t *testing.T) {
 		settings, _ := settingsFor(t, in)
 		for c := range approved {
 			if got := Simulate(settings, "command", c); got != "allow" {
-				t.Fatalf("approved %q: %s with approvals %q", c, got, in.Commands)
+				t.Fatalf("approved %q: %s with approvals %v", c, got, in.Commands)
 			}
 		}
 		for range 10 {

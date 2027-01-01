@@ -16,8 +16,25 @@ import (
 // GitAll stands for every git command.
 const GitAll = "all"
 
+// GitReadMode selects the adapter's default read commands.
+const GitReadMode = "read"
+
 // GitRead are the git commands to consult the history and the changes.
 var GitRead = []string{"log", "diff", "show", "status", "blame", "ls-files"}
+
+// GitConsult adds commands whose options the hook checks individually.
+var GitConsult = slices.Concat(GitRead, []string{
+	"rev-parse", "merge-base", "ls-tree", "show-ref", "rev-list", "cat-file",
+	"describe", "for-each-ref", "branch", "tag", "grep", "archive",
+})
+
+// DefaultGit reports whether the project selected the default read policy.
+func DefaultGit(git []string) bool {
+	return git == nil || slices.Equal(git, []string{GitReadMode})
+}
+
+// ScratchGitNote describes the exception applied by the Claude and Codex hooks.
+const ScratchGitNote = " You can use Git in a repository inside scratch, including scripts that use variables or create and enter a repository. Haro asks when it can identify a change outside scratch, global or system Git configuration, or a copied .git file or link at the destination. The project's existing Git and forbidden command rules still apply."
 
 // Ways to use a folder.
 const (
@@ -43,6 +60,10 @@ type Access struct {
 	// Also has the other paths of a denial that names several. The CLI may
 	// already let the agent use some of them.
 	Also []string `yaml:"-" json:"-"`
+	// SearchPath is the explicit base of a search, which can also name a file.
+	SearchPath string `yaml:"-" json:"-"`
+	// MissingFolder is used to describe a new folder in the approval question.
+	MissingFolder bool `yaml:"-" json:"-"`
 }
 
 // Paths returns every form of the path.

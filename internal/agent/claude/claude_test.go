@@ -110,6 +110,8 @@ func TestDenied(t *testing.T) {
 		`"tool_name":"Read","tool_input":{"file_path":"/c/a"}`:                    "/c/a",
 		`"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/c/n"}`:        "/c/n",
 		`"tool_name":"Glob","tool_input":{"pattern":"/c/**/*.go"}`:                "/c/",
+		`"tool_name":"Glob","tool_input":{"pattern":"/c/sample.go"}`:              "/c/sample.go",
+		`"tool_name":"Glob","tool_input":{"pattern":"sample.go","path":"/c/a"}`:   "/c/a",
 		`"tool_name":"Glob","tool_input":{"pattern":"` + x + `*.go","path":"/c"}`: x,
 		`"tool_name":"Grep","tool_input":{"pattern":"/c/"}`:                       "",
 		`"tool_name":"Bash","tool_input":{"command":"/c/gradlew","path":"/c/x"}`:  "",

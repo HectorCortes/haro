@@ -10,7 +10,7 @@ harnesses:
     # Haro limits Edit and Write to the worktree of each execution and the
     # scratch folder of each step. It cannot limit what a command does.
     allow: [Read, Glob, Grep, Edit, Write, "Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)"]
-    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # Git commands the agent may use: read (the CLI's supported read-only Git forms),
     # a list such as [log, diff], none, or all. With all, an agent can push with
     # your credentials and change the branches and settings of your repository.
     git: read

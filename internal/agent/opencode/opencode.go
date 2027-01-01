@@ -601,7 +601,7 @@ func (p *parser) Result() agent.Result {
 func folders(request string) agent.Access {
 	list := strings.Split(strings.TrimSuffix(request, "/*"), "/*, ")
 	for i, f := range list {
-		list[i] = filepath.FromSlash(f)
+		list[i] = filepath.FromSlash(strings.TrimSuffix(f, "/") + "/")
 	}
 	return agent.Access{Path: list[0], Mode: agent.Write, Also: list[1:]}
 }

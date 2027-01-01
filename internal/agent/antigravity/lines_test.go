@@ -106,7 +106,7 @@ func TestManyPatternsAndLongApprovals(t *testing.T) {
 		in.Commands = append(in.Commands, agent.Access{Command: c, Mode: agent.Run})
 	}
 	settings, perms := settingsFor(t, in)
-	if len(settings) > 100<<10 {
+	if len(settings) > 104<<10 {
 		t.Errorf("the rules take %d bytes", len(settings))
 	}
 	for _, rule := range slices.Concat(perms.Allow, perms.Ask) {

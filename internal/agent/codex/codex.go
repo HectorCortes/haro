@@ -87,8 +87,8 @@ func (Adapter) Args(in agent.Invocation) []string {
 // Git returns the git commands the project allows. The default is reading the
 // history.
 func (Adapter) Git(in agent.Invocation) []string {
-	if in.Git == nil {
-		return agent.GitRead
+	if agent.DefaultGit(in.Git) {
+		return agent.GitConsult
 	}
 	return in.Git
 }
@@ -116,6 +116,8 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 	note += "\n- Write commands plainly, with full paths, without variables, wildcards or redirections."
 	if !in.AnyCommand {
 		note += " To read the files of your worktree, your scratch folder and the step's folders you can use ls, cat, head, tail, wc, nl, pwd, grep, rg, find and sed -n with line numbers."
+	} else if !slices.Equal(a.Git(in), []string{agent.GitAll}) {
+		note += agent.ScratchGitNote
 	}
 	note += "\n- Commands run in a sandbox that writes only in your worktree, your scratch folder, /tmp and the folders you can change, and has no network. If it stops a command that you are allowed to run, for example one that needs the network or writes in ~/.cache, as go build does, run the same text again asking to leave the sandbox. These errors usually come from it: Could not resolve host, Read-only file system, Operation not permitted, Permission denied."
 	return len(a.Usable([]agent.Access{{Path: in.Scratch, Mode: agent.Write}})) == 1, note
@@ -153,7 +155,7 @@ func policyFor(in agent.Invocation) hookPolicy {
 		p.Allow = append(p.Allow, "git *")
 	} else {
 		for _, c := range git {
-			if !slices.Contains(agent.GitRead, c) {
+			if !slices.Contains(agent.GitRead, c) && !agent.DefaultGit(in.Git) {
 				p.Allow = append(p.Allow, "git "+c+" *")
 			}
 		}

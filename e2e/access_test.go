@@ -89,7 +89,11 @@ func TestWhatNeedsApproval(t *testing.T) {
 	t.Parallel()
 	p := newFlow(t)
 	ext := p.folder("ext")
-	id, _, _ := p.start()
+	id, wt, _ := p.start()
+	relative, err := filepath.Rel(wt, filepath.Join(ext, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	const work = `; mkdir -p .haro/artifacts; echo D > .haro/artifacts/design.md`
 	for _, c := range []struct{ name, script, status, reason string }{
 		{"it finished without reading", `DENY_READ="` + ext + `/a"` + work, "awaiting_close", ""},
@@ -105,7 +109,7 @@ func TestWhatNeedsApproval(t *testing.T) {
 		{"a command without a result", `DENY_READ="` + ext + `/a"; DENY=x; RESULT=none`, "awaiting_approval", "access_needed"},
 		{"a command and an edit, without a result", `D='[{"tool_name":"Bash","tool_input":{"command":"x"}},{"tool_name":"X"}]'; RESULT=none`, "failed", "permission_denied"},
 		{"the agent broke", `DENY_READ="` + ext + `/a"; FAIL=overloaded`, "failed", "agent_failed"},
-		{"a relative path", `DENY_READ="../../../../../a/b"` + needsAccess, "awaiting_approval", "access_needed"},
+		{"a relative path", `DENY_READ="` + filepath.ToSlash(relative) + `"` + needsAccess, "awaiting_approval", "access_needed"},
 		{"nothing was denied", `true` + needsAccess, "failed", "reported_failure"},
 		{"inside the worktree", `DENY_NOTEBOOK="$PWD/a.ipynb"` + work, "awaiting_close", ""},
 		{"inside the worktree, and it needs it", `DENY_NOTEBOOK="$PWD/a.ipynb"` + needsAccess, "failed", "permission_denied"},
@@ -146,6 +150,88 @@ func TestAccessThatIsNotApproved(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, "skipped", get(p.ok("step", "skip", id, "design", "--reason", "not needed"), "steps.0.status"), "skipped")
+}
+
+func TestMissingReadFolder(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	missing := p.folder("ext") + "/missing"
+	id, _, _ := p.start()
+	p.agent("design", `DENY_READ="`+missing+`/a"`+needsAccess)
+	v := p.step("failed", id, "design")
+	want(t, "reason", get(v, "reason"), "folder_missing")
+	contains(t, "message", dump(v), missing, "the user was not asked")
+	p.step("failed", id, "design")
+	contains(t, "continuation", p.prompt("design"), "You asked to read", missing, "the user was not asked")
+	contains(t, "session", p.args("01-claude-design"), "--resume\nc-1")
+	want(t, "skipped", get(p.ok("step", "skip", id, "design", "--reason", "unneeded"), "steps.0.status"), "skipped")
+}
+
+func TestMissingClaudeSearchFolder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ tool, pattern, subdir, status, reason string }{
+		{"Glob", "note.txt", "/missing", "failed", "folder_missing"},
+		{"Glob", "*.txt", "/missing", "failed", "folder_missing"},
+		{"Grep", "note", "/missing", "failed", "folder_missing"},
+		{"Glob", "note.txt", "", "awaiting_approval", "access_needed"},
+		{"Grep", "note", "", "awaiting_approval", "access_needed"},
+	} {
+		p := newFlow(t)
+		path := p.folder("ext") + tc.subdir
+		id, _, _ := p.start()
+		p.agent("design", `D='[{"tool_name":"`+tc.tool+`","tool_input":{"path":"`+path+`","pattern":"`+tc.pattern+`"}}]'`+needsAccess)
+		v := p.step(tc.status, id, "design")
+		want(t, tc.tool+" reason", get(v, "reason"), tc.reason)
+	}
+}
+
+func TestMissingFolderAccessDecisions(t *testing.T) {
+	t.Parallel()
+	p := newAgy(t)
+	ext := p.folder("ext")
+	missing := filepath.Join(ext, "missing")
+	read := `DENY_READ="` + missing + `/a"`
+	id, _, _ := p.start()
+	p.agent("design", read+needsAccess)
+	want(t, "missing read", get(p.step("failed", id, "design"), "reason"), "folder_missing")
+	p.agent("design", read+"; "+design)
+	v := p.step("awaiting_close", id, "design")
+	contains(t, "recorded denial", get(v, "attempts.0.denied_permissions"), missing)
+	contains(t, "continued", p.args("01-agy-design"), "--conversation\nag-1")
+
+	id, _, _ = p.start()
+	p.agent("design", read+needsAccess)
+	p.step("failed", id, "design")
+	if err := os.Mkdir(missing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v = p.step("awaiting_approval", id, "design")
+	want(t, "created meanwhile", get(v, "attempts.0.access_requested.0.path"), missing)
+
+	p = newFlow(t)
+	id, _, _ = p.start()
+	ext = p.folder("ext")
+	toCreate := filepath.Join(ext, "to-create")
+	p.agent("design", `DENY_READ="`+toCreate+`/a"; DENY_WRITE="`+filepath.Join(ext, "note")+`"`+needsAccess)
+	v = p.step("awaiting_approval", id, "design")
+	want(t, "mixed requests", get(v, "attempts.0.access_requested"), "[map[access:write path:"+ext+"]]")
+	p.ok("cancel", id)
+	p = newAgy(t)
+	id, _, _ = p.start()
+	toCreate = filepath.Join(p.folder("ext"), "to-create")
+	p.agent("design", `DENY_WRITE="`+toCreate+`/a"`+needsAccess)
+	v = p.step("awaiting_approval", id, "design")
+	want(t, "new folder requested for writing", get(v, "attempts.0.access_requested.0.path"), toCreate)
+	contains(t, "write approval explains creation", get(v, "attempts.0.message"), "the folder does not exist yet and would be created")
+
+	open := newFlow(t)
+	id, _, _ = open.start()
+	open.step("awaiting_close", id, "design")
+	open.ok("step", "complete", id, "design")
+	missing = filepath.Join(open.folder("ext"), "missing")
+	open.agent("implement", `DENY_FILE="`+missing+`/a"`+needsAccess)
+	v = open.step("awaiting_approval", id, "implement")
+	want(t, "OpenCode requests read and write", get(v, "attempts.0.access_requested"), "[map[access:write path:"+missing+"]]")
 }
 
 func TestDeclaredFolders(t *testing.T) {

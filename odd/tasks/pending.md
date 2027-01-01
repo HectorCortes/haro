@@ -2,12 +2,6 @@
 
 Small changes agreed for a coming version. Remove an entry in the change that makes it.
 
-## Less friction
-
-- Git works without asking in repositories inside a step's scratch folder, at least with `commands.allow: all`: any program can already run there.
-- `git: read` also allows commands that only read, such as `git archive <tag>` and `git rev-parse`, if they cannot write outside the agent's folders.
-- A request for access to a folder that does not exist is refused without asking the user.
-
 ## Details
 
 - Haro was not tried on Windows beyond its unit tests in CI. The end-to-end tests of parallel parts ran once on Linux with `core.autocrlf=true` and showed no defect.

@@ -53,8 +53,8 @@ func (g *Git) UnmarshalYAML(n *yaml.Node) error {
 	switch n.Kind {
 	case yaml.ScalarNode:
 		switch n.Value {
-		case "read":
-			*g = slices.Clone(agent.GitRead)
+		case agent.GitReadMode:
+			*g = Git{agent.GitReadMode}
 		case agent.GitAll:
 			*g = Git{agent.GitAll}
 		case "none":

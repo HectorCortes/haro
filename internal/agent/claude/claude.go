@@ -101,6 +101,8 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 	note += "."
 	if !in.AnyCommand {
 		note += " In a shell, the same limits apply there as in your worktree."
+	} else if !slices.Equal(a.Git(in), []string{agent.GitAll}) {
+		note += agent.ScratchGitNote
 	}
 	if _, _, ask := gitRules(in); ask && in.Haro != "" && !in.AnyCommand {
 		where := "in your scratch folder"
@@ -336,14 +338,17 @@ func (p *parser) Line(line []byte) {
 		if command, _ := d.Input["command"].(string); d.Tool == "Bash" && command != "" {
 			p.res.Denied[denial] = agent.Access{Command: command, Mode: agent.Run}
 		} else if file := target(d.Tool, d.Input); file != "" {
-			mode := ""
+			access := agent.Access{Path: file}
 			switch d.Tool {
 			case "Read", "Glob", "Grep":
-				mode = agent.Read
+				access.Mode = agent.Read
 			case "Edit", "Write", "MultiEdit", "NotebookEdit":
-				mode = agent.Write
+				access.Mode = agent.Write
 			}
-			p.res.Denied[denial] = agent.Access{Path: file, Mode: mode}
+			if d.Tool == "Glob" || d.Tool == "Grep" {
+				access.SearchPath, _ = d.Input["path"].(string)
+			}
+			p.res.Denied[denial] = access
 		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
@@ -542,20 +547,31 @@ func target(tool string, input map[string]any) string {
 	switch tool {
 	case "Bash":
 		return ""
-	case "Glob": // its pattern can be a whole path, which prevails
-		if v, _ := input["pattern"].(string); filepath.IsAbs(v) {
-			keys = []string{"pattern"}
-		} else {
-			keys = append(slices.Clone(keys), "pattern")
+	case "Glob":
+		pattern, _ := input["pattern"].(string)
+		path, _ := input["path"].(string)
+		i := strings.IndexAny(pattern, "*?[{")
+		if i < 0 {
+			if filepath.IsAbs(pattern) || path == "" {
+				return pattern
+			}
+			if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && info.IsDir() {
+				return filepath.Join(path, pattern)
+			}
+			return path
 		}
+		base := filepath.ToSlash(pattern[:i])
+		base = base[:strings.LastIndex(base, "/")+1]
+		if filepath.IsAbs(pattern) {
+			return base
+		}
+		if path == "" && base == "" {
+			return ""
+		}
+		return strings.TrimSuffix(filepath.ToSlash(filepath.Join(path, base)), "/") + "/"
 	}
 	for _, key := range keys {
 		if v, ok := input[key].(string); ok && v != "" {
-			if key == "pattern" { // only the part before the wildcards is a path
-				if i := strings.IndexAny(v, "*?[{"); i >= 0 {
-					v = v[:strings.LastIndex(v[:i], "/")+1]
-				}
-			}
 			return v
 		}
 	}

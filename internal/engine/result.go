@@ -96,9 +96,12 @@ func parseResult(data []byte) (*store.Result, error) {
 // cannot be used. An agent that could not go on without some access is not a
 // failure: the user decides. What it was refused does not matter if it did the
 // work without it.
-func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, evidence string) {
+func (s *session) judge(def *workflow.Step, a *store.Attempt, refused, missing []string, evidence string) {
 	r, err := s.collectResult(evidence)
 	a.Result = r
+	if a.Reason == folderMissing && err == nil && r.Outcome != store.NeedsAccess {
+		a.Status, a.Reason, a.Message = succeeded, "", ""
+	}
 	asks := err == nil && r.Outcome == store.NeedsAccess
 	if len(a.Access) > 0 && (asks || len(refused) == 0) {
 		// Denied commands are then other ways it tried to reach the place.
@@ -111,6 +114,9 @@ func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, 
 		if asks { // what it was denied may not be what it needs
 			a.Message = "the agent could not go on: " + strings.TrimSpace(r.Summary) + "\n" + a.Message
 		}
+	}
+	if len(missing) > 0 && a.Status == succeeded && (asks || err != nil) {
+		a.Status, a.Reason, a.Message = failed, folderMissing, missingFoldersMessage(missing)
 	}
 	if a.Reason == accessNeeded {
 		a.Message = "the agent needs the user's approval to " + describeAccess(a.Access)
@@ -152,4 +158,14 @@ func (s *session) judge(def *workflow.Step, a *store.Attempt, refused []string, 
 			a.Status, a.Reason, a.Message = failed, "invalid_items", err.Error()
 		}
 	}
+}
+
+const missingFolderRetry = " Check the path in the task, or create the folder, and run the step again."
+
+func missingFoldersMessage(dirs []string) string {
+	paths := strings.Join(dirs, ", ")
+	if len(dirs) == 1 {
+		return "the agent asked to read " + paths + ", which does not exist, so the user was not asked." + missingFolderRetry
+	}
+	return "the agent asked to read " + paths + ", which do not exist, so the user was not asked." + missingFolderRetry
 }

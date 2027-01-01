@@ -22,7 +22,7 @@ func (p Policy) listed(cwd, command string) (decision, reason string, outside []
 	}
 	cwd = agent.Real(cwd)
 	need := func(path string) {
-		if !slices.Contains(outside, path) {
+		if !slices.ContainsFunc(outside, func(seen string) bool { return filepath.Clean(seen) == filepath.Clean(path) }) {
 			outside = append(outside, path)
 		}
 	}
@@ -34,7 +34,11 @@ func (p Policy) listed(cwd, command string) (decision, reason string, outside []
 			}
 			dir := shell.Resolve(cwd, words[1])
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-				return "", "", nil
+				if p.Reads && os.IsNotExist(err) && !p.visible(dir) {
+					need(dir + string(filepath.Separator))
+				} else {
+					return "", "", nil
+				}
 			}
 			if !p.visible(dir) {
 				need(dir)
