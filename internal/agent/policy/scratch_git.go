@@ -219,6 +219,7 @@ func (p Policy) externalConfig(dir string, args []string) bool {
 }
 
 func configRead(args []string, global bool) bool {
+	implicitRead := global
 	for i := 0; i < len(args); i++ {
 		opt, _, attached := strings.Cut(args[i], "=")
 		switch opt {
@@ -226,6 +227,7 @@ func configRead(args []string, global bool) bool {
 			return !attached
 		case "--get-urlmatch":
 			return !global && !attached
+		case "--global", "--system":
 		case "--type", "--default":
 			if !attached {
 				i++
@@ -234,8 +236,10 @@ func configRead(args []string, global bool) bool {
 			return false
 		default:
 			if !strings.HasPrefix(opt, "-") {
-				return false
+				return implicitRead && i == len(args)-1 && strings.Contains(opt, ".") &&
+					literalGitArg(args[i]) && !strings.ContainsAny(args[i], "*?[{")
 			}
+			implicitRead = false
 		}
 	}
 	return false

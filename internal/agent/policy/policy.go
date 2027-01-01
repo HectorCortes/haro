@@ -240,16 +240,18 @@ func (p Policy) allowed(name string, args []string, dir string) bool {
 	if !slices.Contains(agent.GitRead, name) {
 		return true
 	}
-	for _, a := range args {
-		// Git accepts any abbreviation of --output, which writes to a file.
-		option, _, _ := strings.Cut(a, "=")
-		if len(option) > 2 && strings.HasPrefix("--output", option) {
-			return false
-		}
+	if slices.ContainsFunc(args, gitOutputOption) {
+		return false
 	}
 	return !slices.ContainsFunc(paths(args, dir), func(path string) bool {
 		return !p.readable(path)
 	})
+}
+
+// Git accepts any abbreviation of --output, which writes to a file.
+func gitOutputOption(arg string) bool {
+	option, _, _ := strings.Cut(arg, "=")
+	return len(option) > 2 && strings.HasPrefix("--output", option)
 }
 
 // paths returns every path the arguments could name.

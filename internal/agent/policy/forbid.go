@@ -133,7 +133,8 @@ func (p Policy) forbiddenCall(c shell.Simple, environment gitEnvironment, wrappe
 			r.dir = "" // xargs can supply the location.
 		}
 		if p.scratchLocation(r) || r.dir == "" || p.initializesScratch(r.dir, gitCommand, gitArgs) {
-			if key := p.externalGitVariable(r.dir, environment); key != "" {
+			legacyRead := slices.Contains(agent.GitRead, gitCommand) && !slices.ContainsFunc(gitArgs, gitOutputOption)
+			if key := p.externalGitVariable(r.dir, environment); key != "" && !legacyRead {
 				return "Git " + gitCommand + " needs the user's approval because " + key + " points outside scratch. Use a path inside scratch or unset " + key + "."
 			}
 			return p.scratchGit(r, gitCommand, gitArgs, copies, known && !environment.changed && !wrapped)
