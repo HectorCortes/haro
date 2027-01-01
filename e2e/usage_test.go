@@ -251,7 +251,7 @@ func TestUsageAfterACrash(t *testing.T) {
 			_ = cmd.Wait()
 			v := p.ok("usage", id)
 			want(t, "usage", get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), c.cost+" "+c.tokens+" map[cost:1 duration:1 tokens:1]")
-			want(t, "again", dump(p.ok("usage", id)), dump(v))
+			want(t, "again", get(p.ok("usage", id), "total"), get(v, "total"))
 		})
 	}
 }

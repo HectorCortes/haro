@@ -566,13 +566,13 @@ func (s *Store) events(ctx context.Context, sql string, args ...any) ([]Event, e
 	}, sql, args...)
 }
 
-// AttemptTimeline reads the fields needed to tell whether earlier failures
-// still apply, without loading outputs, results, or usage records.
+// AttemptTimeline reads the times and outcomes of attempts without loading
+// outputs, results, or usage records.
 func (s *Store) AttemptTimeline(ctx context.Context, execution string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
-		err := scan(&a.Step, &a.Number, &a.Harness, &a.Model, &a.Status, &a.Reason, &a.StartedAt, &a.EndedAt)
+		err := scan(&a.Step, &a.Number, &a.Harness, &a.Model, &a.Status, &a.Reason, &a.StartedAt, &a.EndedAt, &a.Message)
 		return a, err
-	}, `SELECT step_id,number,harness,model,status,reason,started_at,ended_at
+	}, `SELECT step_id,number,harness,model,status,reason,started_at,ended_at,message
 		FROM attempts WHERE execution_id=? ORDER BY step_id,number`, execution)
 }

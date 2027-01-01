@@ -43,6 +43,7 @@ type ModelUsage struct {
 	Harness        string `json:"harness"`
 	Model          string `json:"model,omitempty"`
 	RequestedModel string `json:"requested_model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
 	UsageView
 }
 
@@ -52,6 +53,7 @@ type StepUsage struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`
 	UsageView
+	wallTime
 	Models          []ModelUsage `json:"models,omitempty"`
 	requestedModels map[string][]string
 }
@@ -73,6 +75,8 @@ type ExecutionUsage struct {
 	Items  []ItemUsage  `json:"items,omitempty"`
 	Models []ModelUsage `json:"models"`
 	Total  UsageView    `json:"total"`
+	wallTime
+	activityTime
 }
 
 // UsageSummary is what the answer to a command that ends a step adds if the
@@ -113,11 +117,11 @@ func plus(a, b *float64) *float64 {
 
 func addModel(list []ModelUsage, m ModelUsage) []ModelUsage {
 	i := slices.IndexFunc(list, func(o ModelUsage) bool {
-		return o.Harness == m.Harness && o.Model == m.Model && o.RequestedModel == m.RequestedModel
+		return o.Harness == m.Harness && o.Model == m.Model && o.RequestedModel == m.RequestedModel && o.Effort == m.Effort
 	})
 	if i < 0 {
 		i = len(list)
-		list = append(list, ModelUsage{Harness: m.Harness, Model: m.Model, RequestedModel: m.RequestedModel})
+		list = append(list, ModelUsage{Harness: m.Harness, Model: m.Model, RequestedModel: m.RequestedModel, Effort: m.Effort})
 	}
 	list[i].add(m.UsageView)
 	return list
@@ -146,7 +150,7 @@ func attemptCosts(a store.Attempt, known *store.Usage) (reported, estimated *flo
 // attemptUsage returns what an attempt used, in total and by model.
 func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	v := UsageView{Attempts: 1}
-	if a.Status == interrupted && a.Message == processDied {
+	if attemptProcessDied(a) {
 		v.Incomplete.Duration = 1 // its end is when somebody noticed
 	} else {
 		end := time.Now()
@@ -335,11 +339,19 @@ func (e *Engine) Usage(ctx context.Context, id string) (*ExecutionUsage, error) 
 	if err != nil {
 		return nil, err
 	}
-	return e.usage(ctx, state)
+	timing, err := e.executionTime(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	return e.usage(ctx, state, &timing)
 }
 
-func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage, error) {
+func (e *Engine) usage(ctx context.Context, state *StatusView, timing *executionTiming) (*ExecutionUsage, error) {
 	u := &ExecutionUsage{ID: state.ID, Status: state.Status, Steps: []StepUsage{}, Models: []ModelUsage{}}
+	if timing != nil {
+		u.wallTime = timing.wallTime
+		u.activityTime = timing.activityTime
+	}
 	var group string // the steps of its items come after it
 	for _, st := range state.Steps {
 		if st.Type == workflow.Group {
@@ -351,6 +363,9 @@ func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage,
 			return nil, err
 		}
 		step := StepUsage{ID: st.ID, Type: st.Type, Status: st.Status}
+		if timing != nil {
+			step.wallTime = timing.stepTime(step)
+		}
 		for _, a := range attempts {
 			v, models := attemptUsage(a)
 			if e.cfg.ShowUsage && a.Harness != "" {
@@ -362,8 +377,11 @@ func (e *Engine) usage(ctx context.Context, state *StatusView) (*ExecutionUsage,
 			step.add(v)
 			u.Total.add(v)
 			for _, m := range models {
-				step.Models = addModel(step.Models, m)
 				u.Models = addModel(u.Models, m)
+				if timing != nil {
+					m.Effort = a.Effort
+				}
+				step.Models = addModel(step.Models, m)
 			}
 		}
 		u.Steps = append(u.Steps, step)
@@ -383,7 +401,7 @@ func (e *Engine) stepsUsage(ctx context.Context, state *StatusView, steps ...str
 	if !e.cfg.ShowUsage || len(steps) == 0 {
 		return nil, nil
 	}
-	u, err := e.usage(ctx, state)
+	u, err := e.usage(ctx, state, nil)
 	if err != nil {
 		return nil, err
 	}
