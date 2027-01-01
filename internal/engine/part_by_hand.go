@@ -238,8 +238,8 @@ func (s *session) conflictIgnoreHint(ctx context.Context, step string, repo gitr
 		if len(created) == 1 {
 			subject = "it"
 		}
-		hints = append(hints, fmt.Sprintf("Both sides created %s, which did not exist in %.7s, where %s started. If a tool writes %s wherever an agent starts, the user can add %s to worktree.ignore in .haro/config.yaml. That does not end this conflict: solve it, or remove %s from the branch and close %s again.",
-			brief(created), start, step, subject, brief(proposed), subject, step))
+		hints = append(hints, fmt.Sprintf("Both sides created %s, which did not exist in %.7s, where %s started. If a tool writes %s wherever an agent starts, the user can add %s to worktree.ignore in .haro/config.yaml. That does not end this conflict: solve it. Only if a tool wrote %s, you can instead remove %s from the branch and close %s again.",
+			brief(created), start, step, subject, brief(proposed), subject, subject, step))
 	}
 	if len(ignored) == 1 {
 		hints = append(hints, fmt.Sprintf("%s is in worktree.ignore, but the branch already has it: solve the conflict, or remove the file from the branch and close %s again.", ignored[0], step))

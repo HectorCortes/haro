@@ -123,7 +123,8 @@ func TestJoinConflictIgnoreEntry(t *testing.T) {
 				return
 			}
 			want(t, "ignore entries", get(conflict, "error.details.ignore_entries"), "["+tc.entry+"]")
-			contains(t, "hint", get(conflict, "error.message"), "Both sides created "+tc.file, "where "+second+" started", fmt.Sprintf("add %q to worktree.ignore", tc.entry))
+			contains(t, "hint", get(conflict, "error.message"), "Both sides created "+tc.file, "where "+second+" started", fmt.Sprintf("add %q to worktree.ignore", tc.entry),
+				"That does not end this conflict: solve it. Only if a tool wrote it, you can instead remove it from the branch and close "+second+" again.")
 		})
 	}
 }
@@ -188,5 +189,6 @@ func TestJoinConflictIgnoreDuringRepair(t *testing.T) {
 	p.outsideCommit(main, file, "outside")
 	conflict := p.fails("join_conflict", "step", "complete", id, repair)
 	want(t, "repair ignore entry", get(conflict, "error.details.ignore_entries"), "[.atl]")
-	contains(t, "repair hint", get(conflict, "error.message"), "Both sides created "+file, "where "+repair+" started")
+	contains(t, "repair hint", get(conflict, "error.message"), "Both sides created "+file, "where "+repair+" started",
+		"That does not end this conflict: solve it. Only if a tool wrote it, you can instead remove it from the branch and close "+repair+" again.")
 }
