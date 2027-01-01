@@ -1397,6 +1397,9 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 					e.addQuota(ctx, v.Usage)
 				}
 			}
+			if err == nil {
+				err = e.addFinishTime(ctx, state)
+			}
 			return v, err
 		}
 		select {

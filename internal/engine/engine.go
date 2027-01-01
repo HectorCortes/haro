@@ -651,6 +651,8 @@ type StepView struct {
 
 // StatusView is the public state of an execution.
 type StatusView struct {
+	startedAt             string
+	Time                  *finishTime     `json:"time,omitempty"`
 	ID                    string          `json:"execution_id"`
 	Workflow              string          `json:"workflow"`
 	Status                string          `json:"status"`
@@ -811,7 +813,7 @@ func (s *session) transitionBlocker(ctx context.Context, st *store.Step, def *wo
 }
 
 func (s *session) view(ctx context.Context) (*StatusView, error) {
-	v := &StatusView{ID: s.exec.ID, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
+	v := &StatusView{ID: s.exec.ID, startedAt: s.exec.CreatedAt, Workflow: s.exec.Workflow, Status: s.status(), Task: s.exec.Task, Branch: s.exec.Branch,
 		BaseCommit: s.exec.BaseCommit, HeadCommit: s.exec.HeadCommit, Since: s.flow.Since, Steps: []StepView{}, Ready: []string{}, Next: []string{}}
 	v.Warnings = append(v.Warnings, s.partWarnings...)
 	v.NotInBranch = s.partExcluded
