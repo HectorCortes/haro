@@ -35,6 +35,9 @@ type Simple struct {
 	// MaybeCwd marks a cd whose target or success is uncertain.
 	// Cwd retains its original meaning for stored approvals.
 	MaybeCwd bool
+	// Script is the command with known scratch paths resolved. Stored approvals
+	// continue to use the original words and Cwd above.
+	Script *Simple
 }
 
 // Unknown reports whether a folder cannot be known from the text.
@@ -47,10 +50,19 @@ func Unknown(cwd, dir string) bool {
 // given to other programs. Variables are not replaced. Unlike Parse, it accepts
 // any line and never says that it is safe.
 func Each(cwd, line string, changed bool, visit func(Simple)) {
+	each(cwd, line, changed, nil, visit)
+}
+
+// EachScratch also follows ordinary directory creation and path assignments.
+func EachScratch(cwd, line string, changed bool, scratch string, visit func(Simple)) {
+	each(cwd, line, changed, &scratchScript{root: scratch, cwd: agent.Real(cwd)}, visit)
+}
+
+func each(cwd, line string, changed bool, script *scratchScript, visit func(Simple)) {
 	if cwd != "" {
 		cwd = agent.Real(cwd)
 	}
-	s := splitter{line: line, cwd: cwd, changed: changed, visit: visit}
+	s := splitter{line: line, cwd: cwd, changed: changed, script: script, visit: visit}
 	s.list(0)
 }
 
@@ -62,6 +74,7 @@ type splitter struct {
 	missing  bool // a cd target that does not exist yet
 	guarded  bool // reached only if that cd succeeded
 	expanded bool
+	script   *scratchScript
 	visit    func(Simple)
 }
 
@@ -246,6 +259,8 @@ func (s *splitter) text(end byte, word *strings.Builder) {
 func (s *splitter) substitution(word *strings.Builder) {
 	from, cwd := s.i, s.cwd
 	missing, guarded, expanded := s.missing, s.guarded, s.expanded
+	script := s.script
+	s.script = script.child()
 	if s.line[s.i] == '`' {
 		s.i++
 		s.list('`')
@@ -258,6 +273,7 @@ func (s *splitter) substitution(word *strings.Builder) {
 	}
 	s.cwd = cwd
 	s.missing, s.guarded, s.expanded = missing, guarded, expanded
+	s.script = script
 	word.WriteString(s.line[from:s.i])
 }
 
@@ -274,7 +290,9 @@ func (s *splitter) list(end byte) {
 		tabs, literal, shell bool
 	}
 	var words []string
+	var quoted []bool
 	var word strings.Builder
+	literal := false
 	var inputs []input
 	started, file := false, false
 	fed, piped := false, false // the command has an input
@@ -285,17 +303,22 @@ func (s *splitter) list(end byte) {
 	endWord := func() {
 		if started && !file {
 			words = append(words, word.String())
+			quoted = append(quoted, literal)
 		}
 		file = file && !started
 		word.Reset()
 		started = false
+		literal = false
 	}
-	endCommand := func() {
+	endCommand := func(after string) bool {
 		endWord()
 		file = false
 		if len(words) > 0 {
 			c := Simple{Words: words, Cwd: s.cwd, MaybeCwd: s.expanded || s.missing && !s.guarded}
 			c.Plain = !s.changed && !fed && !piped && s.cwd != "" && !slices.ContainsFunc(words, func(w string) bool { return strings.ContainsAny(w, "$`") })
+			if s.script != nil {
+				c.Script = s.script.command(c, quoted, connector, after)
+			}
 			s.visit(c)
 			s.changed = s.changed || SetsVariables(words) || !slices.ContainsFunc(words, func(w string) bool { return !Assignment.MatchString(w) })
 			moved = s.enter(words)
@@ -309,23 +332,27 @@ func (s *splitter) list(end byte) {
 				s.cwd = target
 			}
 			target = ""
-			words, fed, piped = nil, false, false
+			words, quoted, fed, piped = nil, nil, false, false
+			return true
 		}
+		return false
 	}
 	for s.i < len(s.line) {
 		c, rest := s.line[s.i], s.line[s.i+1:]
 		s.i++
 		switch {
 		case c == end && end != 0:
-			endCommand()
+			endCommand("")
 			return
 		case c == '\'':
 			started = true
 			text, _, _ := strings.Cut(rest, "'")
+			literal = literal || strings.Contains(text, "$")
 			word.WriteString(text)
 			s.i += len(text) + 1
 		case c == '$' && strings.HasPrefix(rest, "'"):
 			started = true
+			literal = true
 			for s.i++; s.i < len(s.line) && s.line[s.i] != '\''; s.i++ {
 				if s.line[s.i] == '\\' && s.i+1 < len(s.line) {
 					s.i++
@@ -335,11 +362,14 @@ func (s *splitter) list(end byte) {
 			s.i++
 		case c == '"':
 			started = true
+			from := s.i
 			s.text('"', &word)
+			literal = literal || strings.Contains(s.line[from:s.i], "\\$")
 		case c == '\\':
 			if rest != "" && rest[0] != '\n' {
 				started = true
 				word.WriteByte(rest[0])
+				literal = literal || rest[0] == '$'
 			}
 			s.i++
 		case c == '$' && strings.HasPrefix(rest, "("), c == '`':
@@ -359,9 +389,10 @@ func (s *splitter) list(end byte) {
 		case c == ' ' || c == '\t' || c == '\r':
 			endWord()
 		case c == '\n':
-			endCommand()
-			s.guarded = false
-			connector = ""
+			if endCommand("") || connector != "&&" && connector != "||" && connector != "|" {
+				s.guarded = false
+				connector = ""
+			}
 			for _, in := range inputs {
 				var body []string
 				for s.i < len(s.line) {
@@ -375,7 +406,7 @@ func (s *splitter) list(end byte) {
 					}
 					body = append(body, text)
 				}
-				inside := splitter{line: strings.Join(body, "\n"), cwd: s.cwd, changed: true, visit: s.visit}
+				inside := splitter{line: strings.Join(body, "\n"), cwd: s.cwd, changed: true, script: s.script.child(), visit: s.visit}
 				if in.shell {
 					inside.list(0)
 				} else if !in.literal {
@@ -405,14 +436,21 @@ func (s *splitter) list(end byte) {
 				s.i += len(m[0]) - 1
 				continue
 			}
-			endCommand()
+			endCommand("")
 			cwd := s.cwd // a subshell has its own
 			missing, guarded, expanded := s.missing, s.guarded, s.expanded
+			script := s.script
+			s.script = script.child()
 			s.list(')')
 			s.cwd = cwd
 			s.missing, s.guarded, s.expanded = missing, guarded, expanded
+			s.script = script
 		case c == ';' || c == '&' || c == '|' || c == ')':
-			endCommand()
+			after := string(c)
+			if (c == '&' || c == '|') && strings.HasPrefix(rest, after) {
+				after += after
+			}
+			endCommand(after)
 			switch {
 			case c == '&' && strings.HasPrefix(rest, "&"):
 				s.i++
@@ -436,6 +474,9 @@ func (s *splitter) list(end byte) {
 				s.guarded = false
 				s.missing = s.missing || c == '&' && moved
 				connector = ""
+				if c == '&' {
+					connector = "&"
+				}
 			}
 		default:
 			started = true
@@ -443,7 +484,7 @@ func (s *splitter) list(end byte) {
 		}
 	}
 	s.i = len(s.line)
-	endCommand()
+	endCommand("")
 }
 
 // Parts splits a path into names.

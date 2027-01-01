@@ -288,13 +288,13 @@ func TestCodexScratchGitAndMissingDirectory(t *testing.T) {
 	head := p.git("rev-parse", branch)
 	p.step("awaiting_close", id, "implement")
 	scratch := p.scratch("implement")
+	repo := scratch + "/repo"
 	p.agent("implement", does(
-		"run git -C "+scratch+" init",
-		"run git -C "+scratch+" -c user.name=Test -c user.email=test@example.org commit --allow-empty -m scratch",
+		"run mkdir -p "+repo+"; cd "+repo+"; git init; git -c user.name=Test -c user.email=test@example.org commit --allow-empty -m scratch",
 		"patch "+scratch+"/new/sample",
 	))
 	p.step("awaiting_close", id, "implement")
-	contains(t, "Git ran inside scratch", p.git("-C", scratch, "log", "-1", "--format=%s"), "scratch")
+	contains(t, "Git ran inside scratch", p.git("-C", repo, "log", "-1", "--format=%s"), "scratch")
 	want(t, "the execution branch stayed put", p.git("rev-parse", branch), head)
 	want(t, "a new scratch folder needs no approval", p.read(scratch+"/new/sample"), "x\n")
 	contains(t, "prompt", p.prompt("implement"), "repository inside scratch")

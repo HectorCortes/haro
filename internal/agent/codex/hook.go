@@ -144,17 +144,23 @@ func (p hookPolicy) command(cwd, command string) (reason string, access []agent.
 	case decision == "allow":
 		return "", nil
 	case len(outside) > 0:
-		var missing []string
+		var missing, existing []string
 		for _, file := range outside {
 			access = append(access, agent.Access{Path: file, Mode: agent.Read})
-			if len(file) > 0 && os.IsPathSeparator(file[len(file)-1]) {
+			if _, err := os.Stat(file); os.IsNotExist(err) && len(file) > 0 && os.IsPathSeparator(file[len(file)-1]) {
 				missing = append(missing, filepath.Clean(file))
+			} else {
+				existing = append(existing, file)
 			}
 		}
+		var reasons []string
 		if len(missing) > 0 {
-			return "the user was not asked to approve reading missing folders. Check " + strings.Join(missing, ", ") + ".", access
+			reasons = append(reasons, "the user was not asked to approve reading missing folders. Check "+strings.Join(missing, ", ")+".")
 		}
-		return "reading " + strings.Join(outside, ", ") + " needs the user's approval", access
+		if len(existing) > 0 {
+			reasons = append(reasons, "reading "+strings.Join(existing, ", ")+" needs the user's approval")
+		}
+		return strings.Join(reasons, " "), access
 	}
 	return "the project does not allow this command", nil
 }

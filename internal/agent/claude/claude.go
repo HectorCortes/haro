@@ -345,9 +345,6 @@ func (p *parser) Line(line []byte) {
 			case "Edit", "Write", "MultiEdit", "NotebookEdit":
 				mode = agent.Write
 			}
-			if d.Tool == "Glob" {
-				file = strings.TrimSuffix(filepath.ToSlash(file), "/") + "/"
-			}
 			p.res.Denied[denial] = agent.Access{Path: file, Mode: mode}
 		}
 	}
@@ -547,20 +544,31 @@ func target(tool string, input map[string]any) string {
 	switch tool {
 	case "Bash":
 		return ""
-	case "Glob": // its pattern can be a whole path, which prevails
-		if v, _ := input["pattern"].(string); filepath.IsAbs(v) {
-			keys = []string{"pattern"}
-		} else {
-			keys = append(slices.Clone(keys), "pattern")
+	case "Glob":
+		pattern, _ := input["pattern"].(string)
+		path, _ := input["path"].(string)
+		i := strings.IndexAny(pattern, "*?[{")
+		if i < 0 {
+			if filepath.IsAbs(pattern) || path == "" {
+				return pattern
+			}
+			if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && info.IsDir() {
+				return filepath.Join(path, pattern)
+			}
+			return path
 		}
+		base := filepath.ToSlash(pattern[:i])
+		base = base[:strings.LastIndex(base, "/")+1]
+		if filepath.IsAbs(pattern) {
+			return base
+		}
+		if path == "" && base == "" {
+			return ""
+		}
+		return strings.TrimSuffix(filepath.ToSlash(filepath.Join(path, base)), "/") + "/"
 	}
 	for _, key := range keys {
 		if v, ok := input[key].(string); ok && v != "" {
-			if key == "pattern" { // only the part before the wildcards is a path
-				if i := strings.IndexAny(v, "*?[{"); i >= 0 {
-					v = v[:strings.LastIndex(v[:i], "/")+1]
-				}
-			}
 			return v
 		}
 	}

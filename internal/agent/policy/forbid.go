@@ -21,15 +21,19 @@ func (p Policy) forbidden(cwd, command string, changed bool) (why string) {
 
 func (p Policy) forbiddenLine(cwd, command string, changed bool, inherited []string, copied bool) (why string) {
 	variables := slices.Clone(inherited)
-	shell.Each(cwd, command, changed, func(c shell.Simple) {
+	visit := func(c shell.Simple) {
 		if why != "" || p.approvedPart(c) {
 			return
 		}
+		script := c.Script
 		env := slices.Clone(variables)
 		for len(c.Words) > 0 {
 			word := c.Words[0]
 			if slices.Contains(shell.ShellWords, word) {
 				c.Words = c.Words[1:]
+				if script != nil {
+					script.Words = script.Words[1:]
+				}
 				if p.approvedPart(c) {
 					return
 				}
@@ -40,6 +44,9 @@ func (p Policy) forbiddenLine(cwd, command string, changed bool, inherited []str
 			}
 			env = append(env, word)
 			c.Words, c.Plain = c.Words[1:], false
+			if script != nil {
+				script.Words = script.Words[1:]
+			}
 		}
 		if len(c.Words) == 0 || shell.SetsVariables(c.Words) {
 			variables = append(env, c.Words...)
@@ -47,20 +54,30 @@ func (p Policy) forbiddenLine(cwd, command string, changed bool, inherited []str
 		}
 		var changesGitCall bool
 		for why = p.forbiddenCall(c, env, copied, changesGitCall); why == ""; why = p.forbiddenCall(c, env, copied, changesGitCall) {
-			copied = copied || p.Any && copiesGitFile(c)
+			if script != nil {
+				copied = copied || copiesGitFile(*script)
+			}
 			rest, assignments, same := unwrap(c.Words)
 			if len(rest) == 0 {
 				return
 			}
 			wrapper := filepath.Base(c.Words[0])
 			changesGitCall = changesGitCall || wrapper == "xargs" || wrapper == "sudo"
+			if script != nil {
+				script.Words = script.Words[len(c.Words)-len(rest):]
+			}
 			c.Words, c.Plain = rest, c.Plain && same
 			env = append(env, assignments...)
 			if p.approvedPart(c) {
 				return
 			}
 		}
-	})
+	}
+	if p.Any && p.Scratch != "" {
+		shell.EachScratch(cwd, command, changed, p.Scratch, visit)
+	} else {
+		shell.Each(cwd, command, changed, visit)
+	}
 	return why
 }
 
@@ -79,6 +96,12 @@ func (p Policy) forbiddenCall(c shell.Simple, env []string, copied, changesGitCa
 	cwd := c.Cwd
 	if c.MaybeCwd {
 		cwd = ""
+	}
+	if c.Script != nil {
+		cwd = c.Script.Cwd
+		if c.Script.MaybeCwd {
+			cwd = ""
+		}
 	}
 	switch {
 	case name == "eval":
@@ -120,6 +143,10 @@ func (p Policy) forbiddenCall(c shell.Simple, env []string, copied, changesGitCa
 		if p.Any && p.Scratch != "" {
 			if changesGitCall {
 				return "Git " + gitCommand + " needs the user's approval because the wrapper can change Git's arguments or environment. " + useScratchGit
+			}
+			if c.Script != nil {
+				c = *c.Script
+				gitArgs = c.Words[len(c.Words)-len(gitArgs):]
 			}
 			return p.scratchGit(c, gitCommand, gitArgs, env, copied)
 		}

@@ -56,8 +56,23 @@ func TestScratchGitLocations(t *testing.T) {
 		{"cd $S/missing; git commit", "deny"},
 		{"cd $S/missing; sh -c 'git commit'", "deny"},
 		{"false && cd $S/repo; git commit", "deny"},
+		{"false &&\ncd $S/repo\ngit commit", "deny"},
+		{"false && mkdir $S/new; cd $S/new; git commit", "deny"},
+		{"mkdir $S/missing/child; cd $S/missing/child; git commit", "deny"},
+		{"git -C $S/missing init $S/new; cd $S/new; git commit", "deny"},
+		{"cd $S/repo & git commit", "deny"},
+		{"cd $S/repo | git commit", "deny"},
 		{"true || cd $S/repo && git commit", "deny"},
 		{"cd $S/missing && git commit", "allow"},
+		{"cd $S/missing &&\ngit commit", "allow"},
+		{"mkdir -p $S/b\ncd $S/b\ngit init", "allow"},
+		{"mkdir $S/c; cd $S/c; git init", "allow"},
+		{"mkdir -p $S/e && cd $S/e && git init\ngit add .", "allow"},
+		{"git init $S/d; cd $S/d; git status; git commit -m x", "allow"},
+		{"git clone $W $S/c; cd $S/c; git commit", "allow"},
+		{"cp -r $S/cop* $S/new && cd $S/new && git commit", "deny"},
+		{"cp $W/testdata/*.go $S; git -C $S init", "allow"},
+		{"cp \"$UNKNOWN\" $S; git -C $S init", "allow"},
 		{"cd $S/repo && git config --global user.name x", "deny"},
 		{"echo --global user.name x | xargs git -C $S/repo config", "deny"},
 		{"cd $S/repo && git config --file=$W/config user.name x", "deny"},
@@ -94,6 +109,25 @@ func TestScratchGitLocations(t *testing.T) {
 	out := string(Adapter{}.Hook(hookArg(in), data))
 	if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "outside scratch") {
 		t.Fatalf("Git would discover the parent repository: %s", out)
+	}
+}
+
+func TestScratchGitInheritedConfig(t *testing.T) {
+	h := newHook(t)
+	config := filepath.Join(h.base, "gitconfig")
+	if err := os.WriteFile(config, []byte("[user]\nname = Test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
+	for command, want := range map[string]string{
+		"git -C " + h.scratch + " init":                                  "allow",
+		"GIT_CONFIG_GLOBAL=" + config + " git -C " + h.scratch + " init": "deny",
+	} {
+		input, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+		if out := string(Adapter{}.Hook(hookArg(in), input)); !strings.Contains(out, `"permissionDecision":"`+want+`"`) {
+			t.Errorf("%s: want %s, got %s", command, want, out)
+		}
 	}
 }
 
@@ -186,6 +220,7 @@ func TestReadGitArchiveWithoutAnyCommand(t *testing.T) {
 		"git grep --textconv -e x", "git rev-list --out=y HEAD", "git describe --dirty",
 		"git branch -vv new", "git tag --sort=v:refname new", "git cat-file --filters HEAD:a",
 		"git for-each-ref --format='%(signature:grade)'", "git archive --remote=origin --exec=foo HEAD",
+		"git for-each-ref --sort=signature", "git branch --sort=-signature:grade --list",
 		"git archive --worktree-attributes HEAD", "git archive -o " + filepath.ToSlash(filepath.Join(original, "outside.tar")) + " HEAD",
 	} {
 		if got := decision(line); got != "ask" {

@@ -55,7 +55,7 @@ func (p Policy) scratchGit(c shell.Simple, name string, args, env []string, copi
 	if c.MaybeCwd {
 		r.dir = ""
 	}
-	for _, setting := range append(os.Environ(), env...) {
+	for _, setting := range env {
 		if !chooses.MatchString(setting) {
 			continue
 		}
@@ -112,10 +112,12 @@ func (p Policy) scratchGit(c shell.Simple, name string, args, env []string, copi
 			r.options = append(r.options, opt+"="+value)
 		}
 	}
-	if c.MaybeCwd && r.dir == "" {
+	dest := shell.GitDestination(r.dir, append([]string{name}, args...))
+	explicitDestination := dest != "" && len(args) != 0 && len(r.options) == 0 && p.scratch(dest)
+	if c.MaybeCwd && r.dir == "" && !explicitDestination {
 		return deny("the preceding cd could fail or resolve to another folder", "Join a literal cd in scratch to git with &&, or use git -C with the full scratch path.")
 	}
-	if r.dir == "" || !p.scratch(r.dir) {
+	if !p.scratch(r.dir) && !explicitDestination {
 		return deny("its working directory is outside scratch or unknown", useScratchGit)
 	}
 	for i, option := range r.options {
@@ -128,7 +130,11 @@ func (p Policy) scratchGit(c shell.Simple, name string, args, env []string, copi
 			r.options[i] = key + "=" + path
 		}
 	}
-	hasRepo, why := p.scratchRepository(r)
+	repository := r
+	if explicitDestination {
+		repository.dir = dest
+	}
+	hasRepo, why := p.scratchRepository(repository)
 	if why != "" {
 		return deny(why, useScratchGit)
 	}
@@ -339,15 +345,23 @@ func copiesGitFile(c shell.Simple) bool {
 		if i == len(args)-1 && !hasTargetOption || strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if !literalGitPath(c.Cwd, arg) {
-			return true
+		if shell.Unknown(c.Cwd, arg) || c.MaybeCwd && !filepath.IsAbs(arg) {
+			continue
 		}
-		path := shell.Resolve(c.Cwd, arg)
-		if filepath.Base(path) == ".git" {
-			return true
+		paths := []string{filepath.Join(shell.Resolve(c.Cwd, filepath.Dir(arg)), filepath.Base(arg))}
+		if strings.ContainsAny(arg, "*?[") {
+			paths, _ = filepath.Glob(paths[0])
 		}
-		if info, err := os.Lstat(filepath.Join(path, ".git")); err == nil && (!info.IsDir() || command == "mv" || command == "ln") {
-			return true
+		for _, path := range paths {
+			if filepath.Base(path) == ".git" {
+				return true
+			}
+			if info, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+				source, _ := os.Lstat(path)
+				if !info.IsDir() || command == "mv" || command == "ln" || source != nil && source.Mode()&os.ModeSymlink != 0 {
+					return true
+				}
+			}
 		}
 	}
 	return false

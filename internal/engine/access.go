@@ -122,6 +122,7 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 		return a, false
 	}
 	if info, err := os.Stat(a.Path); folder || err == nil && info.IsDir() {
+		a.MissingFolder = os.IsNotExist(err)
 		return a, true
 	}
 	home, _ := os.UserHomeDir()
@@ -137,6 +138,8 @@ func (s *session) request(a agent.Access, scratch string) (agent.Access, bool) {
 		return a, true
 	}
 	a.Path = dir
+	_, err := os.Stat(dir)
+	a.MissingFolder = os.IsNotExist(err)
 	return a, true
 }
 
@@ -313,10 +316,8 @@ func describeAccess(list []agent.Access) string {
 			verb += a.Link + ", which is "
 		}
 		text := verb + a.Path
-		if a.Mode == agent.Write {
-			if _, err := os.Stat(a.Path); os.IsNotExist(err) {
-				text += " (the folder does not exist yet and would be created)"
-			}
+		if a.Mode == agent.Write && a.MissingFolder {
+			text += " (the folder does not exist yet and would be created)"
 		}
 		texts = append(texts, text)
 	}

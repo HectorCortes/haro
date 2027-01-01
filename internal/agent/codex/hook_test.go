@@ -118,6 +118,23 @@ func TestReadingList(t *testing.T) {
 	})
 }
 
+func TestReadDenialNamesEachFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, event := range []string{preToolUse, permissionRequest} {
+		why := f.ask(event, "Bash", "ls /")
+		if !strings.Contains(why, "reading / needs the user's approval") {
+			t.Errorf("existing root: %s", why)
+		}
+		why = f.ask(event, "Bash", "cd $O/missing && cat $O/secret")
+		for _, want := range []string{"Check " + f.outside + "/missing", "reading " + f.outside + "/secret needs the user's approval"} {
+			if !strings.Contains(why, want) {
+				t.Errorf("want %q in %s", want, why)
+			}
+		}
+	}
+}
+
 func TestCommandPolicy(t *testing.T) {
 	f := newFixture(t)
 	f.in.Allow = append(f.in.Allow, "Bash(go test *)", "Bash(touch *)")

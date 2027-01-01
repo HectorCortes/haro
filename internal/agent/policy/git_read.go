@@ -80,7 +80,7 @@ func (p Policy) gitRead(name string, args []string, dir string) bool {
 			return false
 		}
 		switch opt {
-		case "--format":
+		case "--format", "--sort":
 			if strings.Contains(strings.ToLower(value), "signature") || name == "archive" && value != "tar" && value != "zip" {
 				return false
 			}
