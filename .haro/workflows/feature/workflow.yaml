@@ -27,7 +27,10 @@ steps:
   - id: test
     type: command
     depends_on: [implement]
-    run: go build ./... && go vet ./... && bash scripts/verify-distribution.sh && go test ./...
+    run: |
+      go build ./... && go vet ./... && bash scripts/verify-distribution.sh || exit 1
+      if command -v golangci-lint >/dev/null; then golangci-lint run ./... || exit 1; fi
+      go test ./...
 
   # Verify and review only read, each in its own copy, so they can run at the
   # same time.
