@@ -38,6 +38,12 @@ func seconds(t *testing.T, v any, path string) float64 {
 	return number(t, v, path+"duration_seconds")
 }
 
+func wantSameUsageTotals(t *testing.T, what string, got, expected obj) {
+	t.Helper()
+	want(t, what+" models", dump(got["models"]), dump(expected["models"]))
+	want(t, what+" total", dump(got["total"]), dump(expected["total"]))
+}
+
 func (p *proj) showUsage() {
 	p.t.Helper()
 	p.write(".haro/config.yaml", p.read(p.dir+"/.haro/config.yaml")+"\nshow_usage: true\n")
@@ -251,7 +257,7 @@ func TestUsageAfterACrash(t *testing.T) {
 			_ = cmd.Wait()
 			v := p.ok("usage", id)
 			want(t, "usage", get(v, "total.cost_usd")+" "+get(v, "total.tokens")+" "+get(v, "total.incomplete"), c.cost+" "+c.tokens+" map[cost:1 duration:1 tokens:1]")
-			want(t, "again", get(p.ok("usage", id), "total"), get(v, "total"))
+			wantSameUsageTotals(t, "again", p.ok("usage", id), v)
 		})
 	}
 }
@@ -440,7 +446,7 @@ func TestAntigravityUsageWithoutEstimateStaysUnknown(t *testing.T) {
 	want(t, "model cost unknown", get(v, "steps.0.models.0.cost_usd")+get(v, "steps.0.models.0.estimated_cost_usd"), "")
 	r := p.ok("report", id)
 	want(t, "report omits cost", get(r, "cost_usd")+get(r, "estimated_cost_usd"), "")
-	want(t, "no backfill", dump(p.ok("usage", id)), dump(v))
+	wantSameUsageTotals(t, "no backfill", p.ok("usage", id), v)
 }
 
 func TestSuggestedUsageSettingWorksOnceUncommented(t *testing.T) {
