@@ -245,6 +245,10 @@ The first release with any of them needs a rehearsal with real agents that inclu
 
 ## Progress
 
+- The v0.8.0 rehearsal found a conflict caused by three parts generating different copies of `.atl/skill-registry.md`. Haro now reports paths created by both sides and suggests `.atl` when the whole hidden folder was absent from the start commit. The orchestrator reports the hint while consolidation proceeds. Adding the entry takes effect on the next command, and committing removal of the tracked file lets later parts join without consolidation.
+- Configuration loading normalizes `worktree.ignore` for serial steps, list parts, and included workflows. Patch publication uses a project lock around publishing by hard link or falling back to a rename, so concurrent Haro writers preserve complete evidence and reuse or number patches as before.
+- Focused tests verified staged clones stay out of parallel joins, ignored files are saved as evidence, and conflicts follow the documented recovery paths. The patch test forced link failures alongside successful links. The focused tests, `go vet ./...`, and lint on the changed packages passed.
+
 - PR 4 adds `consolidate: author` for conflicts and records why a new session starts when Haro cannot reuse the writer's. See [the PR 4 log](parallel-writing-pr4.md).
 
 - PR 3 extends ordered joins and consolidation to parallel included workflows. See [the PR 3 log](parallel-writing-pr3.md).

@@ -207,5 +207,8 @@ func Load(root string) (*Config, error) {
 			}
 		}
 	}
+	for i, p := range c.Worktree.Ignore {
+		c.Worktree.Ignore[i] = filepath.ToSlash(filepath.Clean(p))
+	}
 	return &c, nil
 }

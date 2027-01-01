@@ -522,7 +522,7 @@ steps:
 	p.write(".haro/config.yaml", "version: 1\nworktree:\n  ignore: [.tool, deps/cache, only/, out]\n")
 	p.commit("config")
 	id, _, _ := p.start()
-	want(t, "reported", get(p.step("completed", id, "a"), "not_in_branch"), "[.tool/ deps/ only/ out]")
+	want(t, "reported", get(p.step("completed", id, "a"), "not_in_branch"), "[.tool/ deps/ only out]")
 }
 
 func TestAgentsSeeWhatChangedWithoutGit(t *testing.T) {
