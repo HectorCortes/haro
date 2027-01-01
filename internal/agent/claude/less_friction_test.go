@@ -203,9 +203,10 @@ func TestScratchGitInheritedConfig(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
+	scratch, config := filepath.ToSlash(h.scratch), filepath.ToSlash(config)
 	for command, want := range map[string]string{
-		"git -C " + h.scratch + " init":                                  "allow",
-		"GIT_CONFIG_GLOBAL=" + config + " git -C " + h.scratch + " init": "allow",
+		"git -C " + scratch + " init":                                  "allow",
+		"GIT_CONFIG_GLOBAL=" + config + " git -C " + scratch + " init": "allow",
 	} {
 		input, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
 		if out := string(Adapter{}.Hook(hookArg(in), input)); !strings.Contains(out, `"permissionDecision":"`+want+`"`) {
