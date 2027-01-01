@@ -196,18 +196,14 @@ func (s *session) quotaWarnings(ctx context.Context, offered []*workflow.Step, e
 	applyAttemptDetails(attempts, details)
 	var steps []quotaStep
 	for _, def := range offered {
-		agents := def.Agents
-		if def.Consolidator {
-			resolved, _, err := s.consolidationDefinition(ctx, def, events)
-			if err != nil {
-				continue
-			}
-			agents, _, err = s.candidates(resolved, RunOptions{})
-			if err != nil {
-				continue
-			}
+		st, _, err := s.work(def.ID)
+		if err != nil {
+			continue
 		}
-		steps = append(steps, quotaStep{def.ID, agents})
+		plan, err := s.runCandidates(ctx, st, def, RunOptions{}, events)
+		if err == nil {
+			steps = append(steps, quotaStep{def.ID, plan.agents})
+		}
 	}
 	return stillWithoutQuota(attempts, steps, time.Now()), nil
 }
@@ -253,7 +249,8 @@ func applyAttemptDetails(attempts []store.Attempt, details map[attemptKey]attemp
 		a := &attempts[i]
 		d := details[attemptKey{a.Step, a.Number}]
 		if a.Status != running {
-			a.CLIVersion, a.QuotaUsedUp, a.GaveWay, a.AgentExited = d.CLIVersion, d.QuotaUsedUp, d.GaveWay, d.AgentExited
+			a.CLIVersion, a.QuotaUsedUp, a.GaveWay = d.CLIVersion, d.QuotaUsedUp, d.GaveWay
+			a.AgentExited = d.AgentExited || a.Status == succeeded && a.Harness != ""
 		}
 		if a.Warning == "" {
 			a.Warning = d.Warning

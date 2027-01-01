@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,7 +133,10 @@ func (s *session) consolidationPause(ctx context.Context, pause *store.Attempt, 
 	if pause == nil {
 		return nil, nil
 	}
-	repo, err := s.stepRepo(folder)
+	repo, err := s.existingStepRepo(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // The previous folder is gone, so the run starts fresh.
+	}
 	if err != nil || !s.sameAttemptFolder(pause, repo.Dir) {
 		return nil, err
 	}

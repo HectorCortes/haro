@@ -110,6 +110,15 @@ fi`, failure, moveOn))
 				v = p.step("awaiting_close", id, "implement")
 			}
 			check(v)
+			if tc.name == "length" {
+				want(t, "ordinary failure fell back", get(v, "attempts.1.harness"), next)
+				report := dump(p.ok("report", id))
+				for _, field := range []string{"agent_exited", "gave_way"} {
+					if strings.Contains(report, `"`+field+`"`) {
+						t.Errorf("ordinary report exposed %s", field)
+					}
+				}
+			}
 			if tc.name == "timeout" {
 				want(t, "failure remains a timeout", get(v, "attempts.0.reason"), "timeout")
 			}
@@ -130,6 +139,64 @@ fi`, failure, moveOn))
 			}
 			p.step("awaiting_close", id, "verify")
 			want(t, "success clears quota warning", get(p.ok("steps", "next", id), "still_without_quota.0.harness"), "")
+		})
+	}
+}
+
+func TestQuotaWarningSkipsMissingCLI(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: codex}, {harness: opencode}], instructions: steps/implement.md}
+`)
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  codex: {binary: ./missing/codex}\n")
+	id, _, _ := p.start()
+	p.agent("implement", "FAIL='"+freeQuotaMessage+"'")
+	run := p.step("failed", id, "implement")
+	want(t, "run starts with the installed CLI", get(run, "attempts.0.harness"), "opencode")
+	for _, v := range []obj{p.ok("status", id), p.ok("steps", "next", id)} {
+		want(t, "warning names the installed CLI", get(v, "still_without_quota.0.harness"), "opencode")
+		want(t, "warning names the step", get(v, "still_without_quota.0.steps.0"), "implement")
+	}
+}
+
+func TestQuotaWarningFollowsApprovedSession(t *testing.T) {
+	t.Parallel()
+	const agents = "[{harness: opencode}, {harness: claude}]"
+	for _, name := range []string{"implement", "consolidate@t2"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var p *proj
+			var id string
+			if name == "implement" {
+				p = newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: `+agents+`, instructions: steps/implement.md}
+`)
+				id, _, _ = p.start()
+			} else {
+				p, id, _ = parallelConflictProject(t, "\n    consolidate: {agents: "+agents+"}")
+				p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			}
+			outside := p.folder("outside")
+			p.agent(name, `if [ ! -f "$FAKE/ran-out" ]; then
+  touch "$FAKE/ran-out"
+  FAIL='`+freeQuotaMessage+`'
+else
+  DENY_READ="`+outside+`/notes.txt"`+needsAccess+`
+fi`)
+			paused := p.step("awaiting_approval", id, name)
+			want(t, "first agent ran out", get(paused, "quota_used_up.agents.0.harness"), "opencode")
+			want(t, "alternative paused", get(paused, "attempts.1.harness"), "claude")
+			p.ok("step", "allow", id, name, "--path", outside)
+			for _, v := range []obj{p.ok("status", id), p.ok("steps", "next", id)} {
+				contains(t, "resume is offered", get(v, "next"), "haro step run "+id+" "+name)
+				want(t, "the paused agent goes before the exhausted one", get(v, "still_without_quota.0.harness"), "")
+			}
+			p.agent(name, "echo joined > app.txt")
+			run := p.step("awaiting_close", id, name)
+			want(t, "run resumes with the alternative", get(run, "attempts.0.harness"), "claude")
+			contains(t, "run uses the paused session", p.prompt(name), "You stopped because you needed something that was denied.")
 		})
 	}
 }
@@ -322,7 +389,7 @@ fi`, tc.codexMessage, event, claude))
 			wait := p.ok("step", "wait", id, "implement")
 			want(t, "wait earliest reset", get(wait, "quota_used_up.earliest_reset"), earliest)
 			report := p.ok("report", id)
-			contains(t, "report preserves event evidence", dump(report), `"quota_used_up"`, `"gave_way": true`)
+			contains(t, "report preserves event evidence", dump(report["events"]), `"quota_used_up"`)
 			p.agent("implement", `:`)
 			p.step("awaiting_close", id, "implement")
 			want(t, "second run does not replay the first", get(p.ok("step", "wait", id, "implement"), "quota_used_up.agents.0.harness"), "")

@@ -444,6 +444,9 @@ func TestCompareJudgeQuota(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0], "opencode-judge@1") {
 		t.Fatalf("the override did not run alone: %v", calls)
 	}
+	next := p.ok("steps", "next", cmp)
+	want(t, "default retry still uses the declared judge", get(next, "still_without_quota.0.harness"), "antigravity")
+	want(t, "the override is excluded from default candidates", get(next, "still_without_quota.1.harness"), "")
 	p.agent("judge@1", verdictTwoScript("", `["a"]`, `["a"]`))
 	p.step("awaiting_close", cmp, "judge@1", "--harness", "opencode", "--model", "p/judge")
 	p.ok("step", "complete", cmp, "judge@1")
