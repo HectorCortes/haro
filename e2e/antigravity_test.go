@@ -306,6 +306,10 @@ func TestAntigravityGitModes(t *testing.T) {
 		config, command, status string
 	}{
 		"read log":    {"read", "git log", "awaiting_close"},
+		"read rev":    {"read", "git rev-parse --show-toplevel", "awaiting_close"},
+		"read count":  {"read", "git rev-list --count HEAD", "awaiting_close"},
+		"read grep":   {"read", "git grep -n text", "awaiting_approval"},
+		"rev output":  {"read", "git rev-list --output=x HEAD", "awaiting_approval"},
 		"read status": {"read", "git status --short", "awaiting_close"},
 		"read push":   {"read", "git push origin main", "awaiting_approval"},
 		"read C":      {"read", "git -C . log", "awaiting_approval"},

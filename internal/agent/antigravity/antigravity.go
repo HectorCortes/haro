@@ -65,8 +65,8 @@ func (Adapter) Args(in agent.Invocation) []string {
 // Git returns the git commands the project allows. Antigravity does not decide
 // them from its own configuration, so the default is reading the history.
 func (Adapter) Git(in agent.Invocation) []string {
-	if in.Git == nil {
-		return agent.GitRead
+	if agent.DefaultGit(in.Git) {
+		return slices.Concat(agent.GitRead, []string{"rev-parse", "merge-base", "ls-tree", "show-ref", "rev-list"})
 	}
 	return in.Git
 }
@@ -98,6 +98,8 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 	note += "."
 	if !in.AnyCommand {
 		note += " In a shell, the same limits apply there as in your worktree."
+	} else if !slices.Equal(a.Git(in), []string{agent.GitAll}) {
+		note += " Git commands need the same approvals there as in the worktree, because Antigravity's rules cannot tell which repository git would use."
 	}
 	return len(a.Usable([]agent.Access{{Path: in.Scratch, Mode: agent.Write}})) == 1, note
 }

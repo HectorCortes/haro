@@ -30,5 +30,11 @@ Branch: `feat/approve-command`, on top of `feat/whole-process`. Tests: `go test 
 - A second review by DeepSeek Flash, reading only (0.05 USD), found that a command was not shown when it named a folder that was also asked for, so the user was asked twice. Fixed: both are shown. It also pointed out two limits of the rules of OpenCode, now in the README. The first review ended at its time limit without a result.
 - State version 7 only adds the table `approved_commands`.
 - Evidence: real Haiku and DeepSeek Flash asked for the command, did not run it before, and finished after the approval (0.22 and 0.01 USD, one run each). Every mock case passed. Some runs of OpenCode hang on this machine until their time limit; a direct comparison showed it also without the new setting.
+
+### Less friction
+
+- A missing external folder requested for reading produces `folder_missing` if the step stops on it. The request never becomes an approval. Run the step again to continue the same session with the missing path in the prompt. The user can skip it, and it uses no consolidation attempt. A successful result keeps the denial in `denied_permissions`. A write request asks as before, with a message explaining that the folder would be created. OpenCode asks for read and write together, so it takes the write path.
+- The end-to-end cases cover repeating a missing path, creating it between attempts, combining a missing read with an approvable write, reporting success despite the denial, skipping the step, and creating a folder in scratch. The pre-change Claude simulation produced `awaiting_approval` for the missing read. Existing relative-path and comparison fixtures now request a file in a real folder. The approvals and attempt schema are unchanged.
+- The focused policy, adapter, configuration and engine tests passed, as did an uncached run of the selected end-to-end tests, `go vet ./...` and golangci-lint on the changed packages. The end-to-end tests used simulated CLIs. The full suite belongs to the workflow's test step.
 - The tests of `e2e/uses_test.go` and `e2e/example_test.go` did not compile on Windows, for lack of a build tag. Fixed here.
 - Risk: item 2 (permissions) and item 1 (state format, only an addition).

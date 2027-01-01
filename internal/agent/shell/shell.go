@@ -32,6 +32,9 @@ type Simple struct {
 	// Plain is true if its words and folder say all that it does: it has no
 	// variables, no input and nothing before it in the line changes it.
 	Plain bool
+	// MaybeCwd marks a cd whose target or success is uncertain.
+	// Cwd retains its original meaning for stored approvals.
+	MaybeCwd bool
 }
 
 // Unknown reports whether a folder cannot be known from the text.
@@ -52,11 +55,14 @@ func Each(cwd, line string, changed bool, visit func(Simple)) {
 }
 
 type splitter struct {
-	line    string
-	i       int
-	cwd     string
-	changed bool // by an earlier command
-	visit   func(Simple)
+	line     string
+	i        int
+	cwd      string
+	changed  bool // by an earlier command
+	missing  bool // a cd target that does not exist yet
+	guarded  bool // reached only if that cd succeeded
+	expanded bool
+	visit    func(Simple)
 }
 
 // Segments splits a line into the text of its top-level simple commands. It
@@ -205,6 +211,7 @@ func (s *splitter) enter(words []string) (moved bool) {
 	if len(words) != 2 || strings.HasPrefix(words[1], "-") || Unknown(s.cwd, words[1]) {
 		s.cwd = ""
 	} else {
+		s.expanded = s.expanded || strings.ContainsAny(words[1], "*?[{")
 		s.cwd = Resolve(s.cwd, words[1])
 	}
 	return true
@@ -238,6 +245,7 @@ func (s *splitter) text(end byte, word *strings.Builder) {
 // them in the word as they are.
 func (s *splitter) substitution(word *strings.Builder) {
 	from, cwd := s.i, s.cwd
+	missing, guarded, expanded := s.missing, s.guarded, s.expanded
 	if s.line[s.i] == '`' {
 		s.i++
 		s.list('`')
@@ -249,6 +257,7 @@ func (s *splitter) substitution(word *strings.Builder) {
 		s.list(')')
 	}
 	s.cwd = cwd
+	s.missing, s.guarded, s.expanded = missing, guarded, expanded
 	word.WriteString(s.line[from:s.i])
 }
 
@@ -271,6 +280,8 @@ func (s *splitter) list(end byte) {
 	fed, piped := false, false // the command has an input
 	moved := false             // the last command changed the folder
 	target := ""               // the folder after a command that runs if that fails
+	var connector string
+	cdAfterOr := false
 	endWord := func() {
 		if started && !file {
 			words = append(words, word.String())
@@ -283,11 +294,17 @@ func (s *splitter) list(end byte) {
 		endWord()
 		file = false
 		if len(words) > 0 {
-			c := Simple{Words: words, Cwd: s.cwd}
+			c := Simple{Words: words, Cwd: s.cwd, MaybeCwd: s.expanded || s.missing && !s.guarded}
 			c.Plain = !s.changed && !fed && !piped && s.cwd != "" && !slices.ContainsFunc(words, func(w string) bool { return strings.ContainsAny(w, "$`") })
 			s.visit(c)
 			s.changed = s.changed || SetsVariables(words) || !slices.ContainsFunc(words, func(w string) bool { return !Assignment.MatchString(w) })
 			moved = s.enter(words)
+			if moved {
+				info, err := os.Stat(s.cwd)
+				cdAfterOr = connector == "||"
+				s.missing = s.missing || err != nil || !info.IsDir() || connector == "&&" || cdAfterOr ||
+					slices.Contains(ShellWords, words[0])
+			}
 			if target != "" && !moved {
 				s.cwd = target
 			}
@@ -343,6 +360,8 @@ func (s *splitter) list(end byte) {
 			endWord()
 		case c == '\n':
 			endCommand()
+			s.guarded = false
+			connector = ""
 			for _, in := range inputs {
 				var body []string
 				for s.i < len(s.line) {
@@ -388,21 +407,35 @@ func (s *splitter) list(end byte) {
 			}
 			endCommand()
 			cwd := s.cwd // a subshell has its own
+			missing, guarded, expanded := s.missing, s.guarded, s.expanded
 			s.list(')')
 			s.cwd = cwd
+			s.missing, s.guarded, s.expanded = missing, guarded, expanded
 		case c == ';' || c == '&' || c == '|' || c == ')':
 			endCommand()
 			switch {
+			case c == '&' && strings.HasPrefix(rest, "&"):
+				s.i++
+				s.guarded = !cdAfterOr && (moved || s.guarded)
+				connector = "&&"
 			case c == '|' && strings.HasPrefix(rest, "|"):
 				s.i++
+				s.guarded = false
+				connector = "||"
 				if moved {
 					target, s.cwd = s.cwd, ""
 				}
 			case c == '|':
 				piped = true
+				s.missing, s.guarded = s.missing || moved, false
+				connector = "|"
 				if strings.HasPrefix(rest, "&") {
 					s.i++
 				}
+			default:
+				s.guarded = false
+				s.missing = s.missing || c == '&' && moved
+				connector = ""
 			}
 		default:
 			started = true

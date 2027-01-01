@@ -65,6 +65,10 @@ func (s *session) continuation(before *store.Attempt, in agent.Invocation, feedb
 		}
 	}
 	text := "You stopped because you needed something that was denied."
+	if before.Reason == folderMissing {
+		text = "You" + strings.TrimPrefix(strings.TrimSuffix(before.Message, missingFolderRetry), "the agent") +
+			" Look for the right path, or do the step without it."
+	}
 	if len(approved) > 0 {
 		text += "\n\nThe user approved it: you can " + describeAccess(approved) + "."
 	}
@@ -212,12 +216,21 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 	}
 	switch {
 	case in.AnyCommand && git != nil && !slices.Equal(git, []string{agent.GitAll}):
-		operating += "\n- Git commands other than these also need the user's approval: " + cmp.Or(strings.Join(git, ", "), "none") + "."
+		where := ""
+		if in.Scratch != "" && (harness == "claude" || harness == "codex") {
+			where = " outside your scratch folder"
+		}
+		operating += "\n- Git commands other than these also need the user's approval" + where + ": " + cmp.Or(strings.Join(git, ", "), "none") + "."
 	case slices.Equal(git, []string{agent.GitAll}):
 		operating += "\n- Do not change the user's other branches, remotes or git configuration."
 	case len(git) > 0:
 		operating += "\n- With git you may only use " + strings.Join(git, ", ") + ". Write each command plainly, with your worktree as its folder; you may join several with && and pipe them to head, tail, wc or grep." +
-			" Variables, redirections other than 2>&1, --output and paths outside your worktree are denied."
+			" Variables, redirections other than 2>&1 and paths outside your worktree are denied."
+		if agent.DefaultGit(in.Git) && slices.Contains(git, "archive") {
+			operating += " Use git archive -o only for a .tar or .zip in scratch or in a worktree you can edit. Other --output options need approval."
+		} else {
+			operating += " The --output option needs approval."
+		}
 	case git != nil:
 		operating += "\n- Do not use git: it is denied."
 	}
@@ -225,6 +238,7 @@ func (s *session) prompt(ctx context.Context, def *workflow.Step, harness string
 		_, note := s.agents[harness].Scratch(in)
 		operating += note
 	}
+	operating += "\n- A request to read a folder that does not exist is refused without asking the user. Check the path first."
 	section("How to work", operating)
 	if isJudge {
 		text, err := s.judgeText(ctx, def)

@@ -857,7 +857,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if before != nil {
 			in.Session = before.SessionID
 		}
-		if before != nil && before.Reason == accessNeeded {
+		if before != nil && (before.Reason == accessNeeded || before.Reason == folderMissing) {
 			var changes string
 			if !discardsChanges(def) {
 				changes, err = s.changesSoFar(record, def, true)
@@ -949,14 +949,14 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		s.close()
 	}
 
-	refused := s.execute(ctx, def, c, in, prompt, dir, a)
+	refused, missing := s.execute(ctx, def, c, in, prompt, dir, a)
 	var newSessionWarning string
 	if author != nil && before != nil && a.SessionID != "" && a.SessionID != before.SessionID {
 		newSessionWarning = author.choose(def.ID, c, nil, true).warning
 		a.Warning = newSessionWarning
 	}
 	if def.Type == workflow.Agent {
-		s.judge(def, a, refused, dir)
+		s.judge(def, a, refused, missing, dir)
 	}
 	if writer := s.conflictWriter(def); writer != nil {
 		s.settleConsolidationFolder(record, writer, a)
@@ -1025,7 +1025,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 
 // execute runs the program of an attempt and fills in its outcome. It returns
 // the actions the agent was refused that the user cannot approve.
-func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) (refused []string) {
+func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) (refused, missingFolders []string) {
 	a.Status = failed
 	limit := timeLimit(def)
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
@@ -1036,13 +1036,13 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	stdoutLog, err := createLog(filepath.Join(dir, "stdout.log"))
 	if err != nil {
 		a.Reason, a.Message = "start_failed", err.Error()
-		return nil
+		return nil, nil
 	}
 	defer stdoutLog.Close()
 	stderrLog, err := createLog(filepath.Join(dir, "stderr.log"))
 	if err != nil {
 		a.Reason, a.Message = "start_failed", err.Error()
-		return nil
+		return nil, nil
 	}
 	defer stderrLog.Close()
 
@@ -1091,7 +1091,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 			default:
 				a.Reason, a.Message = "agent_failed", err.Error()
 			}
-			return nil
+			return nil, nil
 		}
 		cmd = exec.Command(binary, adapter.Args(in)...)
 		parser = adapter.NewParser()
@@ -1146,7 +1146,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		// A CLI stopped before it finished was probably using more.
 		s.used(context.WithoutCancel(ctx), a, res, cause != nil && !res.Finished)
 	}
-	actions, places, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
+	actions, places, missing, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch {
@@ -1170,6 +1170,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "agent_failed", res.Failure
 	case stopped:
 		a.Reason, a.Access = accessNeeded, places
+	case len(missing) > 0 && !res.Finished && runErr == nil:
+		a.Reason, a.Message = folderMissing, missingFoldersMessage(missing)
 	case runErr != nil:
 		a.Reason, a.Message = "agent_failed", strings.TrimSpace(runErr.Error()+"\n"+stderr.String())
 	case !res.Finished:
@@ -1181,7 +1183,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.QuotaUsedUp = res.QuotaUsedUp
 		s.resolveQuotaReset(ctx, c, a, ended)
 	}
-	return actions
+	return actions, missing
 }
 
 // probeVersion runs beside the agent and gives it at most one extra second.

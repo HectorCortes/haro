@@ -15,8 +15,8 @@ import (
 
 // Git lets agents consult the history unless the project says otherwise.
 func (Adapter) Git(in agent.Invocation) []string {
-	if in.Git == nil {
-		return agent.GitRead
+	if agent.DefaultGit(in.Git) {
+		return agent.GitConsult
 	}
 	return in.Git
 }
@@ -34,7 +34,7 @@ func gitRules(in agent.Invocation) (allow, deny []string, ask bool) {
 		return []string{"Bash(git *)"}, nil, false
 	}
 	for _, c := range git {
-		if !slices.Contains(agent.GitRead, c) {
+		if !slices.Contains(agent.GitRead, c) && !agent.DefaultGit(in.Git) {
 			allow = append(allow, "Bash(git "+c+" *)")
 		}
 	}

@@ -1,0 +1,206 @@
+package claude
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/HectorCortes/haro/internal/agent"
+)
+
+func TestScratchGitLocations(t *testing.T) {
+	t.Parallel()
+	h := newHook(t)
+	repo := filepath.Join(h.scratch, "repo")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	git(h.worktree, "init", ".")
+	git(h.worktree, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "original")
+	git(h.scratch, "init", repo)
+	git(h.scratch, "init", "--bare", "bare")
+	git(repo, "remote", "add", "user", h.worktree)
+	git(h.scratch, "init", "worktree-outside")
+	git(filepath.Join(h.scratch, "worktree-outside"), "config", "core.worktree", h.worktree)
+	git(h.worktree, "worktree", "add", "--detach", filepath.Join(h.scratch, "linked"))
+	git(h.scratch, "clone", "--reference", h.worktree, h.worktree, "alternate")
+	git(filepath.Join(h.scratch, "bare"), "config", "url."+h.worktree+".insteadOf", filepath.Join(h.scratch, "rewrite"))
+	before := git(h.worktree, "show-ref")
+	copied := filepath.Join(h.scratch, "copy")
+	if err := os.Mkdir(copied, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copied, ".git"), []byte("gitdir: "+filepath.ToSlash(filepath.Join(h.worktree, ".git"))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"git -C $S init", "allow"},
+		{"git -C $S/repo commit", "allow"},
+		{"git -C $S/bare gc", "allow"},
+		{"git -C $S/alternate commit", "allow"},
+		{"git -C $S/worktree-outside commit", "deny"},
+		{"git -C $S/linked commit", "deny"},
+		{"git -C $S/repo --git-dir=.git --work-tree=. commit", "allow"},
+		{"GIT_CONFIG_GLOBAL=/dev/null git -C $S/repo commit", "allow"},
+		{"GIT_INDEX_FILE=$W/index git -C $S/repo add a", "deny"},
+		{"cd $S/missing; git commit", "deny"},
+		{"cd $S/missing; sh -c 'git commit'", "deny"},
+		{"false && cd $S/repo; git commit", "deny"},
+		{"true || cd $S/repo && git commit", "deny"},
+		{"cd $S/missing && git commit", "allow"},
+		{"cd $S/repo && git config --global user.name x", "deny"},
+		{"echo --global user.name x | xargs git -C $S/repo config", "deny"},
+		{"cd $S/repo && git config --file=$W/config user.name x", "deny"},
+		{"cd $S/repo && git config --local user.name x", "allow"},
+		{"cd $S/repo && git config core.worktree $W", "deny"},
+		{"cd $S/repo && git init --separate-git-dir=$W/git", "deny"},
+		{"cd $S/repo && git maintenance start", "deny"},
+		{"cd $S/bare && git send-pack $W", "deny"},
+		{"cd $S/bare && git push -o logging $W HEAD:main", "deny"},
+		{"cd $S/bare && git push $S/rewrite HEAD:main", "allow"},
+		{"cd $S/repo && git send-pack user", "deny"},
+		{"cd $S/copy && git commit", "deny"},
+		{"cp -r $S/copy $S/new && cd $S/new && git commit", "deny"},
+	} {
+		line := strings.NewReplacer("$S", filepath.ToSlash(h.scratch), "$W", filepath.ToSlash(h.worktree)).Replace(tc.line)
+		data, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": line}})
+		in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
+		out := string(Adapter{}.Hook(hookArg(in), data))
+		if !strings.Contains(out, `"permissionDecision":"`+tc.want+`"`) {
+			t.Errorf("%s: want %s, got %s", tc.line, tc.want, out)
+		}
+	}
+	git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "scratch")
+	if after := git(h.worktree, "show-ref"); after != before {
+		t.Fatalf("the user's refs changed: %s", after)
+	}
+	nestedScratch := filepath.Join(h.worktree, "nested-scratch")
+	if err := os.Mkdir(nestedScratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := agent.Invocation{Worktree: h.worktree, Scratch: nestedScratch, AnyCommand: true}
+	line := "mkdir -p " + filepath.ToSlash(nestedScratch) + "/new && git -C " + filepath.ToSlash(nestedScratch) + "/new commit"
+	data, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": line}})
+	out := string(Adapter{}.Hook(hookArg(in), data))
+	if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "outside scratch") {
+		t.Fatalf("Git would discover the parent repository: %s", out)
+	}
+}
+
+func TestReadGitAdditionalForms(t *testing.T) {
+	t.Parallel()
+	h := newHook(t)
+	for _, tc := range []struct{ line, want string }{
+		{"git rev-parse --show-toplevel", "allow"},
+		{"git branch --show-current", "allow"},
+		{"git archive --format=zip -o $S/a.zip HEAD", "allow"},
+		{"git branch -v name", "deny"},
+		{"git cat-file --filters HEAD:a", "deny"},
+		{"git rev-list --output=$W/a HEAD", "deny"},
+		{"git archive --remote=origin HEAD", "deny"},
+		{"git archive -o $W/.git/a.tar HEAD", "deny"},
+	} {
+		if got := h.decide(nil, "", tc.line); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestReadGitArchiveWithoutAnyCommand(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	h := newHook(t)
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	original := filepath.Join(h.base, "original")
+	linked := filepath.Join(h.base, "linked")
+	git(h.base, "init", original)
+	if err := os.WriteFile(filepath.Join(original, "sample"), []byte("sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(original, "add", "sample")
+	git(original, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "original")
+	git(original, "worktree", "add", "--detach", linked)
+	in := agent.Invocation{Worktree: linked, Checkout: original, Scratch: h.scratch}
+	decision := func(command string) string {
+		t.Helper()
+		data, _ := json.Marshal(map[string]any{"cwd": linked, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+		out := string(Adapter{}.Hook(hookArg(in), data))
+		if strings.Contains(out, `"permissionDecision":"allow"`) {
+			return "allow"
+		}
+		return "ask"
+	}
+	at := filepath.ToSlash(filepath.Join(h.scratch, "source.tar"))
+	checks := []struct {
+		command string
+		args    []string
+	}{
+		{"git rev-parse --verify HEAD", []string{"rev-parse", "--verify", "HEAD"}},
+		{"git merge-base --is-ancestor HEAD HEAD", []string{"merge-base", "--is-ancestor", "HEAD", "HEAD"}},
+		{"git ls-tree --full-tree -r HEAD", []string{"ls-tree", "--full-tree", "-r", "HEAD"}},
+		{"git show-ref --head", []string{"show-ref", "--head"}},
+		{"git rev-list --count HEAD", []string{"rev-list", "--count", "HEAD"}},
+		{"git cat-file -t HEAD", []string{"cat-file", "-t", "HEAD"}},
+		{"git describe --always HEAD", []string{"describe", "--always", "HEAD"}},
+		{"git for-each-ref --format=%(refname)", []string{"for-each-ref", "--format=%(refname)"}},
+		{"git for-each-ref --merged", []string{"for-each-ref", "--merged"}},
+		{"git branch --show-current", []string{"branch", "--show-current"}},
+		{"git tag --list", []string{"tag", "--list"}},
+		{"git grep -n -e sample", []string{"grep", "-n", "-e", "sample"}},
+		{"git grep -esample", []string{"grep", "-esample"}},
+		{"git archive --format=tar -o " + at + " HEAD", []string{"archive", "--format=tar", "-o", at, "HEAD"}},
+		{"git archive -o" + at + " HEAD", []string{"archive", "-o" + at, "HEAD"}},
+	}
+	before := git(original, "show-ref")
+	for _, check := range checks {
+		command := strings.ReplaceAll(check.command, "%(refname)", "'%(refname)'")
+		if got := decision(command); got != "allow" {
+			t.Errorf("%s: want allow, got %s", command, got)
+			continue
+		}
+		git(linked, check.args...)
+	}
+	if got := git(original, "show-ref"); got != before {
+		t.Fatalf("read commands changed the refs: %s", got)
+	}
+	for _, line := range []string{
+		"git grep --textconv -e x", "git rev-list --out=y HEAD", "git describe --dirty",
+		"git branch -vv new", "git tag --sort=v:refname new", "git cat-file --filters HEAD:a",
+		"git for-each-ref --format='%(signature:grade)'", "git archive --remote=origin --exec=foo HEAD",
+		"git archive --worktree-attributes HEAD", "git archive -o " + filepath.ToSlash(filepath.Join(original, "outside.tar")) + " HEAD",
+	} {
+		if got := decision(line); got != "ask" {
+			t.Errorf("%s: want ask, got %s", line, got)
+		}
+	}
+	git(original, "config", "filter.sample.smudge", "touch "+filepath.ToSlash(filepath.Join(h.scratch, "marker")))
+	if got := decision("git archive -o " + at + " HEAD"); got != "ask" {
+		t.Errorf("archive with configured filter: want ask, got %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(h.scratch, "marker")); !os.IsNotExist(err) {
+		t.Fatalf("checking archive executed the filter or could not inspect its marker: %v", err)
+	}
+	in.Git = []string{"archive"}
+	if got := decision("git archive --remote=origin HEAD"); got != "allow" {
+		t.Errorf("explicit archive list: want allow, got %s", got)
+	}
+}

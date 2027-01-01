@@ -51,7 +51,7 @@ func (s *session) conflictWriter(def *workflow.Step) *store.Step {
 }
 
 func (s *session) waitingConsolidation(st *store.Step, def *workflow.Step) bool {
-	return def.Consolidator && st.Status == pending && st.Reason != reopenedConsolidation && st.Reason != accessDecided && s.conflictWriter(def) == nil
+	return def.Consolidator && st.Status == pending && st.Reason != reopenedConsolidation && st.Reason != accessDecided && st.Reason != folderMissing && s.conflictWriter(def) == nil
 }
 
 func activeConsolidation(st *store.Step) bool {
@@ -569,7 +569,7 @@ func (s *session) checkConsolidationBudget(ctx context.Context, def *workflow.St
 }
 
 func usesConsolidationAttempt(a *store.Attempt, alternative bool) bool {
-	if a.Status == cancelled || a.Reason == accessNeeded {
+	if a.Status == cancelled || a.Reason == accessNeeded || a.Reason == folderMissing {
 		return false
 	}
 	switch a.Reason {

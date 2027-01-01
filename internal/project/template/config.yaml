@@ -10,7 +10,7 @@ harnesses:
     # Haro limits Edit and Write to the worktree of each execution and the
     # scratch folder of each step. It cannot limit what a command does.
     allow: [Read, Glob, Grep, Edit, Write]
-    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # Git commands the agent may use: read (the CLI's supported read-only Git forms),
     # a list such as [log, diff], none, or all. With all, an agent can push with
     # your credentials and change the branches and settings of your repository.
     git: read
@@ -31,7 +31,7 @@ harnesses:
     # folders of the step. It always passes --mode accept-edits. Haro does not
     # read ~/.gemini; the CLI's own settings may still apply.
     allow: [read_file, write_file]
-    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # Git commands the agent may use: read (the CLI's supported read-only Git forms),
     # a list such as [log, diff], none, or all. With all, an agent can push with
     # your credentials and change the branches and settings of your repository.
     git: read
@@ -46,7 +46,7 @@ harnesses:
     # Haro needs Codex 0.180.0 or later. It cannot limit what an allowed command
     # does, which can also run outside Codex's sandbox when the agent asks.
     allow: [apply_patch]
-    # Git commands the agent may use: read (log, diff, show, status, blame and ls-files),
+    # Git commands the agent may use: read (the CLI's supported read-only Git forms),
     # a list such as [log, diff], none, or all. With all, an agent can push with
     # your credentials and change the branches and settings of your repository.
     git: read

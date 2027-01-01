@@ -46,11 +46,13 @@ type Policy struct {
 	// Reads lets commands that only read run inside the folders of the step, for a
 	// CLI without tools to read files.
 	Reads bool `json:",omitempty"`
+	// Consult checks the options of the additional default git read commands.
+	Consult bool `json:",omitempty"`
 }
 
 // New returns the policy of an invocation, with the git commands it allows.
 func New(in agent.Invocation, git []string, edit, ask bool) Policy {
-	p := Policy{Worktree: in.Worktree, Checkout: in.Checkout, Scratch: in.Scratch, Git: git, Access: in.Access, Edit: edit, Ask: ask, Any: in.AnyCommand, Forbid: in.Forbid}
+	p := Policy{Worktree: in.Worktree, Checkout: in.Checkout, Scratch: in.Scratch, Git: git, Access: in.Access, Edit: edit, Ask: ask, Any: in.AnyCommand, Forbid: in.Forbid, Consult: agent.DefaultGit(in.Git)}
 	for _, c := range in.Commands {
 		p.Approved = append(p.Approved, digest(c.Command))
 		shell.Each(in.Worktree, c.Command, false, func(c shell.Simple) {
@@ -214,6 +216,7 @@ func gitCall(words []string, cwd string) (name string, args []string, dir string
 		case w == "--no-pager":
 		case w == "-C" && i+1 < len(words):
 			i++
+			ok = ok && !shell.Unknown(dir, words[i]) && literalGitArg(words[i])
 			dir = shell.Resolve(dir, words[i])
 		case slices.Contains([]string{"-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}, w):
 			i++ // its value
@@ -230,6 +233,9 @@ func gitCall(words []string, cwd string) (name string, args []string, dir string
 func (p Policy) allowed(name string, args []string, dir string) bool {
 	if !slices.Contains(p.Git, name) {
 		return false
+	}
+	if p.Consult && !slices.Contains(agent.GitRead, name) {
+		return p.gitRead(name, args, dir)
 	}
 	if !slices.Contains(agent.GitRead, name) {
 		return true

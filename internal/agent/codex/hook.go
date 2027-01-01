@@ -144,8 +144,15 @@ func (p hookPolicy) command(cwd, command string) (reason string, access []agent.
 	case decision == "allow":
 		return "", nil
 	case len(outside) > 0:
+		var missing []string
 		for _, file := range outside {
 			access = append(access, agent.Access{Path: file, Mode: agent.Read})
+			if len(file) > 0 && os.IsPathSeparator(file[len(file)-1]) {
+				missing = append(missing, filepath.Clean(file))
+			}
+		}
+		if len(missing) > 0 {
+			return "the user was not asked to approve reading missing folders. Check " + strings.Join(missing, ", ") + ".", access
 		}
 		return "reading " + strings.Join(outside, ", ") + " needs the user's approval", access
 	}
@@ -199,6 +206,10 @@ func (p hookPolicy) writable(at, given string) (reason, mode string) {
 			return "", ""
 		}
 		return "the project does not allow editing files: add " + patchTool + " to harnesses.codex.allow", ""
+	}
+	dir := filepath.Dir(at)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return "changing " + at + " needs the user's approval because the folder " + dir + " does not exist yet and would be created", agent.Write
 	}
 	return "changing " + at + " needs the user's approval", agent.Write
 }

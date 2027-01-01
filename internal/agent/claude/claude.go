@@ -101,6 +101,8 @@ func (a Adapter) Scratch(in agent.Invocation) (usable bool, note string) {
 	note += "."
 	if !in.AnyCommand {
 		note += " In a shell, the same limits apply there as in your worktree."
+	} else if !slices.Equal(a.Git(in), []string{agent.GitAll}) {
+		note += agent.ScratchGitNote
 	}
 	if _, _, ask := gitRules(in); ask && in.Haro != "" && !in.AnyCommand {
 		where := "in your scratch folder"
@@ -342,6 +344,9 @@ func (p *parser) Line(line []byte) {
 				mode = agent.Read
 			case "Edit", "Write", "MultiEdit", "NotebookEdit":
 				mode = agent.Write
+			}
+			if d.Tool == "Glob" {
+				file = strings.TrimSuffix(filepath.ToSlash(file), "/") + "/"
 			}
 			p.res.Denied[denial] = agent.Access{Path: file, Mode: mode}
 		}

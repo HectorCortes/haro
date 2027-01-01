@@ -254,6 +254,8 @@ func TestCodexGitModes(t *testing.T) {
 	p := newCodex(t, "")
 	for name, c := range map[string]struct{ config, command, status string }{
 		"read log":    {"read", "git log", "awaiting_close"},
+		"read rev":    {"read", "git rev-parse --show-toplevel", "awaiting_close"},
+		"read branch": {"read", "git branch --show-current", "awaiting_close"},
 		"read status": {"read", "git status --short", "awaiting_close"},
 		"read push":   {"read", "git push origin main", "awaiting_approval"},
 		"read C":      {"read", "git -C . log", "awaiting_close"},
@@ -277,6 +279,37 @@ func TestCodexGitModes(t *testing.T) {
 		}
 		p.ok("cancel", id)
 	}
+}
+
+func TestCodexScratchGitAndMissingDirectory(t *testing.T) {
+	t.Parallel()
+	p := newCodex(t, "version: 1\ncommands: {allow: all}\n")
+	id, _, branch := p.start()
+	head := p.git("rev-parse", branch)
+	p.step("awaiting_close", id, "implement")
+	scratch := p.scratch("implement")
+	p.agent("implement", does(
+		"run git -C "+scratch+" init",
+		"run git -C "+scratch+" -c user.name=Test -c user.email=test@example.org commit --allow-empty -m scratch",
+		"patch "+scratch+"/new/sample",
+	))
+	p.step("awaiting_close", id, "implement")
+	contains(t, "Git ran inside scratch", p.git("-C", scratch, "log", "-1", "--format=%s"), "scratch")
+	want(t, "the execution branch stayed put", p.git("rev-parse", branch), head)
+	want(t, "a new scratch folder needs no approval", p.read(scratch+"/new/sample"), "x\n")
+	contains(t, "prompt", p.prompt("implement"), "repository inside scratch")
+
+	p = newCodex(t, "")
+	id, _, _ = p.start()
+	dir := p.folder("ext") + "/missing"
+	p.agent("implement", does("run cd "+dir+" && ls")+needsAccess)
+	v := p.step("failed", id, "implement")
+	want(t, "reason", get(v, "reason"), "folder_missing")
+	p.agent("implement", does("patch "+dir+"/file")+needsAccess)
+	v = p.step("awaiting_approval", id, "implement")
+	want(t, "write request", get(v, "attempts.0.access_requested.0.path"), dir)
+	contains(t, "write message", get(v, "attempts.0.message"), "would be created")
+	contains(t, "resumed prompt", p.prompt("implement"), "You asked to read", dir)
 }
 
 // Without the hooks trusted nothing runs, and the next agent is tried.

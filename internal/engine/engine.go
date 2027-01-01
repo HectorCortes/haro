@@ -1195,7 +1195,7 @@ func (e *Engine) Skip(ctx context.Context, id, step, reason string) (*StatusView
 	if s.flow.Compare != nil && (isCompareCandidate(def) || isCompareCheck(def)) && judgesActive(s.flow, s.steps) {
 		return nil, fail("invalid_state", "cannot skip %s while a judge step is running, awaiting close or completed; skip the judge steps first", step)
 	}
-	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded) || st.Reason == accessDecided
+	reported := st.Status == failed && (st.Reason == reportedFailure || st.Reason == accessNeeded || st.Reason == folderMissing) || st.Reason == accessDecided
 	if !isPart(def) && discardsChanges(def) {
 		if s.flow.Compare != nil {
 			if st.Status == running || st.Status == skipped {

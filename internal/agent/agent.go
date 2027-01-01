@@ -16,8 +16,25 @@ import (
 // GitAll stands for every git command.
 const GitAll = "all"
 
+// GitReadMode selects the adapter's default read commands.
+const GitReadMode = "read"
+
 // GitRead are the git commands to consult the history and the changes.
 var GitRead = []string{"log", "diff", "show", "status", "blame", "ls-files"}
+
+// GitConsult adds commands whose options the hook checks individually.
+var GitConsult = slices.Concat(GitRead, []string{
+	"rev-parse", "merge-base", "ls-tree", "show-ref", "rev-list", "cat-file",
+	"describe", "for-each-ref", "branch", "tag", "grep", "archive",
+})
+
+// DefaultGit reports whether the project selected the default read policy.
+func DefaultGit(git []string) bool {
+	return git == nil || slices.Equal(git, []string{GitReadMode})
+}
+
+// ScratchGitNote describes the exception applied by the Claude and Codex hooks.
+const ScratchGitNote = " You can use git without asking for a repository inside scratch. Use full paths and join cd to git with &&. Commands forbidden by the project or affecting a repository or settings outside scratch still need approval."
 
 // Ways to use a folder.
 const (
