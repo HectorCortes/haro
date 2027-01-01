@@ -795,6 +795,7 @@ func (s *session) finish(ctx context.Context) (*StatusView, error) {
 	v, err := s.view(ctx)
 	if err == nil {
 		v.Warnings = append(v.Warnings, warnings...)
+		err = s.addFinishTime(ctx, v)
 	}
 	return v, err
 }
