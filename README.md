@@ -44,7 +44,7 @@ To review committed work on your current branch, run `haro run <workflow> --sinc
 
 With `--since`, agents and comparison candidates see a `changes.diff` starting at the common ancestor chosen at execution start. Status and report show the ref and that commit in `since`. The report's changes and commits and the `outside_commits` list still start with the execution. Uncommitted changes in your checkout stay out of the diff.
 
-Opening a project's state upgrades it to version 10. Haro v0.6.0 cannot open the upgraded state. Existing executions can continue with the new version.
+Opening a project's state upgrades it to version 11. Haro v0.7.0 and earlier cannot open the upgraded state. Existing executions can continue with the new version.
 
 ### Doctor
 

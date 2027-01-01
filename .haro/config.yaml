@@ -5,6 +5,8 @@ version: 1
 # approve it when a step needs it.
 harnesses:
   claude:
+    # Steps run without your personal plugins, hooks and MCP servers.
+    personal_setup: false
     # Rules in Claude Code's --allowedTools format. Add the commands your
     # project needs, for example "Bash(npm test)" or "Bash(go test *)".
     # Haro limits Edit and Write to the worktree of each execution and the
