@@ -58,7 +58,7 @@ func activeConsolidation(st *store.Step) bool {
 	return st != nil && (st.Status == running || st.Status == awaitingClose)
 }
 
-func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step) (*workflow.Step, *consolidationSession, error) {
+func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step, events []store.Event) (*workflow.Step, *consolidationSession, error) {
 	if !def.Consolidator {
 		return def, nil, nil
 	}
@@ -67,9 +67,12 @@ func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Ste
 	conflict := writer != nil
 	var repair consolidationRepair
 	if !conflict {
-		events, err := s.st.Events(ctx, s.exec.ID)
-		if err != nil {
-			return nil, nil, err
+		if events == nil {
+			var err error
+			events, err = s.st.Events(ctx, s.exec.ID)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		repair = repairRequested(events, def.ID)
 		writer, _, _ = s.step(repair.Writer)
@@ -313,6 +316,8 @@ type consolidationBudget struct {
 	Allowed int `json:"attempts_allowed"`
 }
 
+func (b consolidationBudget) canRetry() bool { return b.Used < b.Allowed }
+
 // ConsolidationView reports the current policy and the files to review.
 type ConsolidationView struct {
 	Step string `json:"step"`
@@ -528,7 +533,7 @@ func (s *session) canOmitConflict(writer *store.Step, def *workflow.Step) bool {
 
 func (s *session) repairConflictChoices(step string, budget consolidationBudget) []string {
 	retry := fmt.Sprintf("haro step run %s %s --detach", s.exec.ID, step)
-	if budget.Used >= budget.Allowed {
+	if !budget.canRetry() {
 		retry = fmt.Sprintf("haro step allow %s %s", s.exec.ID, step)
 	}
 	return []string{retry, fmt.Sprintf("haro step complete %s %s --accept-changes", s.exec.ID, step)}

@@ -666,6 +666,7 @@ type StatusView struct {
 	Steps                 []StepView      `json:"steps"`
 	Ready                 []string        `json:"ready"`
 	Next                  []string        `json:"next"`
+	StillWithoutQuota     []QuotaWarning  `json:"still_without_quota,omitempty"`
 	NextNote              string          `json:"-"`
 	Warnings              []string        `json:"warnings,omitempty"`
 	NotInBranch           []string        `json:"not_in_branch,omitempty"`
@@ -915,6 +916,16 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		v.Ready = append(v.Ready, r.st.ID)
 	}
 	id := s.exec.ID
+	var quotaSteps []*workflow.Step
+	recordRunOffer := func(def *workflow.Step) {
+		if def.Consolidator || len(def.Agents) > 0 {
+			quotaSteps = append(quotaSteps, def)
+		}
+	}
+	offerRun := func(def *workflow.Step, flags string) {
+		v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s%s", id, def.ID, flags))
+		recordRunOffer(def)
+	}
 	switch v.Status {
 	case cancelled:
 		v.Next = append(v.Next, "haro resume "+id)
@@ -933,6 +944,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 						if def.Consolidator && markedConflicts[st.ID] && s.partCloseBlocker(def) == nil {
 							budget := consolidations[st.ID].consolidationBudget
 							v.Next = append(v.Next, s.repairConflictChoices(st.ID, budget)...)
+							if budget.canRetry() {
+								recordRunOffer(def)
+							}
 							continue
 						}
 						if k != nil {
@@ -1004,14 +1018,14 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					free--
 				}
 				if s.flow.Compare == nil {
-					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
+					offerRun(r.def, " --feedback <text>"+detach)
 				} else {
-					v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
+					offerRun(r.def, "")
 				}
 			case r.st.Reason == reportedFailure && s.flow.Compare == nil:
 				if r.def.Consolidator {
 					if free > 0 {
-						v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
+						offerRun(r.def, " --feedback <text>"+detach)
 						free--
 					}
 					continue
@@ -1023,7 +1037,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					}
 					free--
 				}
-				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>%s", id, r.st.ID, detach))
+				offerRun(r.def, " --feedback <text>"+detach)
 			case hasOwnLock(r.def):
 				if free == 0 && usesParallelSlot(r.def) {
 					continue
@@ -1033,7 +1047,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				}) {
 					continue
 				}
-				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --detach%s", id, r.st.ID, acceptEdits[r.st.ID]))
+				offerRun(r.def, " --detach"+acceptEdits[r.st.ID])
 				starts = append(starts, r.def)
 				if r.st.Reason != reportedFailure { // that one needs a decision first
 					readOnlyStarts = append(readOnlyStarts, r.st.ID)
@@ -1045,7 +1059,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 					v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, r.st.ID))
 				}
 			default:
-				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s", id, r.st.ID))
+				offerRun(r.def, "")
 			}
 		}
 		if len(readOnlyStarts) > 1 {
@@ -1060,7 +1074,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 				if len(def.Parts) > 0 && s.transitionBlocker(ctx, st, def, startStep, nil) != nil {
 					continue
 				}
-				v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s --feedback <text>", id, name))
+				offerRun(def, " --feedback <text>")
 			} else {
 				v.Next = append(v.Next, fmt.Sprintf("haro step skip %s %s --reason <text>", id, name))
 			}
@@ -1076,7 +1090,8 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			}
 		}
 	}
-	return v, nil
+	v.StillWithoutQuota, err = s.quotaWarnings(ctx, quotaSteps, events)
+	return v, err
 }
 
 // Status returns the state of an execution.

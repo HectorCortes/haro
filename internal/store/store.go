@@ -123,9 +123,12 @@ type Attempt struct {
 	Feedback   string   `json:"feedback,omitempty"`
 	// Warning explains a worktree limitation or why consolidation needed a
 	// new session. It is kept in the attempt events.
-	Warning    string   `json:"warning,omitempty"`
-	CLIVersion string   `json:"cli_version,omitempty"` // kept in the event that ends the attempt
-	Denials    []string `json:"denied_permissions,omitempty"`
+	Warning     string             `json:"warning,omitempty"`
+	CLIVersion  string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
+	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
+	GaveWay     bool               `json:"-"` // the next attempt belongs to this run
+	AgentExited bool               `json:"-"` // the CLI exited on its own without exhausting a quota
+	Denials     []string           `json:"denied_permissions,omitempty"`
 	// Access lists what the agent needs the user to approve.
 	Access    []agent.Access `json:"access_requested,omitempty"`
 	CostUSD   float64        `json:"cost_usd,omitempty"`
@@ -335,7 +338,9 @@ func (t *Tx) CreateAttempt(execution string, a *Attempt) {
 
 // FinishAttempt stores the outcome of an attempt.
 func (t *Tx) FinishAttempt(execution string, a *Attempt) {
-	a.EndedAt = now()
+	if a.EndedAt == "" {
+		a.EndedAt = now()
+	}
 	if a.Denials == nil {
 		a.Denials = []string{}
 	}
@@ -542,11 +547,32 @@ func (s *Store) Artifacts(ctx context.Context, execution, step string, attempt i
 
 // Events returns the audit log of an execution, oldest first.
 func (s *Store) Events(ctx context.Context, execution string) ([]Event, error) {
+	return s.events(ctx, `SELECT step_id,type,detail,at FROM events WHERE execution_id=? ORDER BY id`, execution)
+}
+
+// AttemptEvents reads only attempt events, optionally for a single step.
+func (s *Store) AttemptEvents(ctx context.Context, execution, step string) ([]Event, error) {
+	return s.events(ctx, `SELECT step_id,type,detail,at FROM events
+		WHERE execution_id=? AND type GLOB 'attempt_*' AND (?='' OR step_id=?) ORDER BY id`, execution, step, step)
+}
+
+func (s *Store) events(ctx context.Context, sql string, args ...any) ([]Event, error) {
 	return query(ctx, s, func(scan func(...any) error) (Event, error) {
 		var e Event
 		var detail string
 		err := scan(&e.Step, &e.Type, &detail, &e.At)
 		e.Detail = json.RawMessage(detail)
 		return e, err
-	}, `SELECT step_id,type,detail,at FROM events WHERE execution_id=? ORDER BY id`, execution)
+	}, sql, args...)
+}
+
+// AttemptTimeline reads the fields needed to tell whether earlier failures
+// still apply, without loading outputs, results, or usage records.
+func (s *Store) AttemptTimeline(ctx context.Context, execution string) ([]Attempt, error) {
+	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
+		var a Attempt
+		err := scan(&a.Step, &a.Number, &a.Harness, &a.Model, &a.Status, &a.Reason, &a.StartedAt, &a.EndedAt)
+		return a, err
+	}, `SELECT step_id,number,harness,model,status,reason,started_at,ended_at
+		FROM attempts WHERE execution_id=? ORDER BY step_id,number`, execution)
 }

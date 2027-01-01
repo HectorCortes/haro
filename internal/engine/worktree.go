@@ -38,15 +38,22 @@ func worktreesHome() (string, error) {
 	return filepath.Join(home, "haro", "worktrees"), nil
 }
 
-// projectHome returns the folder for the worktrees of this project.
-func (e *Engine) projectHome() (string, error) {
+func (e *Engine) projectHomePath() (string, error) {
 	home, err := worktreesHome()
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(e.root))
 	name := strings.Trim(unusual.ReplaceAllString(filepath.Base(e.root), "-"), "-.")
-	dir := filepath.Join(home, strings.TrimPrefix(name+"-"+hex.EncodeToString(sum[:4]), "-"))
+	return filepath.Join(home, strings.TrimPrefix(name+"-"+hex.EncodeToString(sum[:4]), "-")), nil
+}
+
+// projectHome prepares the folder for the worktrees of this project.
+func (e *Engine) projectHome() (string, error) {
+	dir, err := e.projectHomePath()
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

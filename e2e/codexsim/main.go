@@ -21,6 +21,7 @@
 // they do. CODEX_LINGER waits after the turn. CODEX_USAGE is "input cached write output" of the run; CODEX_FAIL,
 // CODEX_TEXT, CODEX_SLEEP and CODEX_NO_USAGE do what they say. The file
 // $FAKE/codex-app-server chooses what app-server does wrong.
+// $FAKE/codex-quota.json overrides the account rate limits result.
 package main
 
 import (
@@ -299,6 +300,10 @@ func (s *sim) appServer() {
 				continue
 			case "quota-signed-out":
 				emit(obj{"id": request.ID, "error": obj{"message": "codex account authentication required to read rate limits: private@example.invalid"}})
+				continue
+			}
+			if data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE"), "codex-quota.json")); err == nil {
+				emit(obj{"id": request.ID, "result": json.RawMessage(data)})
 				continue
 			}
 			primary := obj{"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 4071081600}

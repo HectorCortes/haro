@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,11 +147,115 @@ func TestQuotaOpenCodeGo(t *testing.T) {
 	}
 }
 
+func TestQuotaOpenCodeKeyFile(t *testing.T) {
+	t.Parallel()
+	p := newFlow(t)
+	home := filepath.Dir(p.dir)
+	path := filepath.Join(home, ".config", "haro", "opencode-go.key")
+	writeKey := func(path, value string, mode os.FileMode) {
+		t.Helper()
+		p.write(path, value)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseEnv := p.env
+	p.env = nil
+	for _, kv := range baseEnv {
+		if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "HOME=") {
+			p.env = append(p.env, kv)
+		}
+	}
+	quotaProxy(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testQuotaKey {
+			t.Error("unexpected authorization")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"usage":{"rolling":{"percent":42}}}`)
+	}))
+	check := func(reason, message string) {
+		t.Helper()
+		v := p.ok("quota")
+		want(t, "key reason", get(v, "clis.3.reason"), reason)
+		if message != "" {
+			contains(t, "key message", get(v, "clis.3.message"), message)
+		}
+		if reason == "" {
+			want(t, "usage", get(v, "clis.3.windows.0.used_percent"), "42")
+		}
+		lacks(t, "answer", dump(v), testQuotaKey)
+	}
+	check("no_key", path)
+	writeKey(path, " \t\n", 0o600)
+	check("no_key", "is empty")
+	writeKey(path, strings.Repeat("x", 4097), 0o600)
+	check("key_unusable", "does not hold one key")
+	writeKey(path, "x\ny", 0o600)
+	check("key_unusable", "does not hold one key")
+	writeKey(path, testQuotaKey+"\r\n", 0o644)
+	check("key_unusable", "chmod 600")
+	baseEnv = p.env
+	p.env = append(p.env, "HARO_KEY_OPENCODE_GO=  "+testQuotaKey+" ")
+	check("", "")
+	p.env = baseEnv
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("", "")
+	writeKey(path, "different-invented-key", 0o600)
+	p.env = append(baseEnv, "HARO_KEY_OPENCODE_GO="+testQuotaKey)
+	check("", "")
+	writeKey(path, testQuotaKey, 0o600)
+	p.env = append(baseEnv, "XDG_CONFIG_HOME=relative")
+	check("", "")
+	config := filepath.Join(home, "xdg")
+	p.env = append(baseEnv, "XDG_CONFIG_HOME="+config)
+	xdgKey := filepath.Join(config, "haro", "opencode-go.key")
+	check("no_key", xdgKey)
+	if err := os.MkdirAll(filepath.Dir(xdgKey), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".missing", xdgKey); err != nil {
+		t.Fatal(err)
+	}
+	check("no_key", xdgKey)
+	writeKey(path+".missing", testQuotaKey, 0o644)
+	check("key_unusable", "chmod 600 '"+xdgKey+"'")
+	if err := os.Chmod(xdgKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("", "")
+	p.env = append(baseEnv, "XDG_CONFIG_HOME="+filepath.Dir(p.dir)+"/my repo")
+	writeKey(filepath.Join(p.dir, "haro"), "file in place of a folder", 0o600)
+	check("key_unusable", "cannot read")
+	if err := os.Remove(xdgKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(xdgKey, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.env = append(baseEnv, "XDG_CONFIG_HOME="+config)
+	check("key_unusable", "is not a file")
+	p.env = append(baseEnv, "HOME=")
+	check("no_key", "cannot find your home folder")
+}
+
 func TestQuotaKeyStaysInHaro(t *testing.T) {
 	t.Parallel()
+	for _, file := range []bool{false, true} {
+		t.Run(fmt.Sprintf("file=%t", file), func(t *testing.T) {
+			t.Parallel()
+			testQuotaKeyStaysInHaro(t, file)
+		})
+	}
+}
+
+func testQuotaKeyStaysInHaro(t *testing.T, file bool) {
+	t.Helper()
 	p := newProject(t, `version: 1
 steps:
-  - {id: implement, type: agent, agents: [{harness: opencode, model: p/m}], instructions: steps/implement.md}
+  - {id: implement, type: agent, agents: [{harness: opencode, model: opencode-go/model}], instructions: steps/implement.md}
   - {id: check, type: command, depends_on: [implement], run: 'test -z "${HARO_KEY_OPENCODE_GO+x}" && echo command-ok'}
 `)
 	p.write(".haro/config.yaml", `version: 1
@@ -168,11 +273,27 @@ test -z "${HARO_KEY_OPENCODE_GO+x}" && touch "$FAKE/commit-hook-ran"
   FAIL=unexpected-key-environment
 fi
 echo content > feature.txt`)
-	p.env = append(p.env, "HARO_KEY_OPENCODE_GO="+testQuotaKey, "OPENCODE_API_KEY=existing-key")
+	quotaProxy(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testQuotaKey {
+			t.Error("unexpected authorization")
+		}
+		_, _ = io.WriteString(w, `{"usage":{"rolling":{"percent":42}}}`)
+	}))
+	p.env = append(p.env, "OPENCODE_API_KEY=existing-key")
+	if file {
+		path := filepath.Join(filepath.Dir(p.dir), ".config", "haro", "opencode-go.key")
+		p.write(path, testQuotaKey)
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		p.env = append(p.env, "HARO_KEY_OPENCODE_GO="+testQuotaKey)
+	}
 	id, wt, _ := p.start()
 	lacks(t, "detached output", dump(p.ok("step", "run", id, "implement", "--detach")), testQuotaKey)
 	v := p.ok("step", "wait", id, "implement")
 	want(t, "agent's key environment", get(v, "status"), "awaiting_close")
+	want(t, "quota obtained", get(v, "usage.quota.0.windows.0.used_percent"), "42")
 	lacks(t, "wait output", dump(v), testQuotaKey)
 	if !isThere(wt + "/prepared") {
 		t.Fatal("setup did not run")

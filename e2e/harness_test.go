@@ -193,7 +193,7 @@ func newProjectConfigured(t *testing.T, workflow, initBin string, prepare func(*
 		}
 	}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "OPENCODE_") && !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+		if !strings.HasPrefix(kv, "HARO_") && !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "OPENCODE_") && !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
 			p.env = append(p.env, kv)
 		}
 	}

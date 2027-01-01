@@ -256,6 +256,9 @@ steps:
 	want(t, "harness", get(v, "attempts.0.harness"), "opencode")
 	want(t, "attempts", get(v, "attempts.1.harness"), "")
 	lacks(t, "no alternative", p.calls(), "claude-implement@a")
+	next := p.ok("steps", "next", cmp)
+	want(t, "warning uses the selected comparison model", get(next, "still_without_quota.0.model"), "p/m2")
+	want(t, "only its comparison step is affected", get(next, "still_without_quota.0.steps"), "[implement@a]")
 }
 
 func TestCompareNoHistory(t *testing.T) {

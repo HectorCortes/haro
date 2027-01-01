@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 )
 
 const quotaURL = "https://opencode.ai/inference/go/v1/usage"
-const quotaKey = "HARO_KEY_OPENCODE_GO"
 
 func (Adapter) AskQuota(ctx context.Context, q agent.QuotaQuery) (agent.Quota, error) {
 	if q.Models != nil && !slices.ContainsFunc(q.Models, func(model string) bool {
@@ -22,9 +20,9 @@ func (Adapter) AskQuota(ctx context.Context, q agent.QuotaQuery) (agent.Quota, e
 	}) {
 		return agent.Quota{}, agent.NewQuotaError("other_provider", "Haro can only read quota for the OpenCode Go provider.")
 	}
-	key := os.Getenv(quotaKey)
-	if key == "" {
-		return agent.Quota{}, agent.NewQuotaError("no_key", "Set "+quotaKey+" in the environment that starts Haro or its driving agent. That agent can read it.")
+	key, err := goKey()
+	if err != nil {
+		return agent.Quota{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, quotaURL, nil)
 	if err != nil {

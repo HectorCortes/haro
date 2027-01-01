@@ -576,6 +576,12 @@ func (p *parser) Result() agent.Result {
 	if cause := p.causes[p.ref]; p.res.Failure != "" && cause != "" {
 		p.res.Failure = explain(cause)
 	}
+	p.res.QuotaUsedUp = nil
+	if p.blocked != "" {
+		p.res.QuotaUsedUp = agent.TerminalQuota(p.blocked)
+	} else if !p.res.Finished {
+		p.res.QuotaUsedUp = agent.TerminalQuota(p.res.Failure)
+	}
 	seen := map[string]bool{}
 	for name := range p.used {
 		if !builtinTools[name] {

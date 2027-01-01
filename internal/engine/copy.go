@@ -33,10 +33,24 @@ func (s *session) rememberCopy(step string, changes []string, keep string) {
 }
 
 func (s *session) stepRepo(step string) (gitrepo.Repo, error) {
+	return s.stepRepoWithHome(step, s.projectHome)
+}
+
+func (s *session) existingStepRepo(step string) (gitrepo.Repo, error) {
+	return s.stepRepoWithHome(step, func() (string, error) {
+		dir, err := s.projectHomePath()
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(dir)
+	})
+}
+
+func (s *session) stepRepoWithHome(step string, projectHome func() (string, error)) (gitrepo.Repo, error) {
 	project := filepath.Dir(s.wt.Dir)
 	if within(s.wt.Dir, s.state()) {
 		var err error
-		if project, err = s.projectHome(); err != nil {
+		if project, err = projectHome(); err != nil {
 			return gitrepo.Repo{}, err
 		}
 	}

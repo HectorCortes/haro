@@ -901,6 +901,22 @@ func (e *Engine) Report(ctx context.Context, id string) (*ReportView, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i := range r.Events {
+		event := &r.Events[i]
+		if !strings.HasPrefix(event.Type, "attempt_") {
+			continue
+		}
+		var detail map[string]json.RawMessage
+		if json.Unmarshal(event.Detail, &detail) != nil || detail["agent_exited"] == nil && detail["gave_way"] == nil {
+			continue
+		}
+		delete(detail, "agent_exited")
+		delete(detail, "gave_way")
+		event.Detail, err = json.Marshal(detail)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i := range r.Steps {
 		step := &r.Steps[i]
 		if step.writingPart && step.Consolidation == nil {

@@ -109,10 +109,11 @@ func (in Invocation) Granted() []Access { return slices.Concat(in.Access, in.Com
 // Result is what a CLI reported.
 type Result struct {
 	// Finished is true only when the CLI said it reached the end of its work.
-	Finished  bool
-	Text      string
-	SessionID string
-	Failure   string
+	Finished    bool
+	Text        string
+	SessionID   string
+	Failure     string
+	QuotaUsedUp *QuotaUsedUp
 	// Denials lists the actions the CLI refused for lack of permission.
 	Denials []string
 	// Denied has the command, file or folder of the denials that name one. Its

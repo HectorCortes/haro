@@ -380,6 +380,7 @@ func (p *parser) Result() agent.Result {
 		res.Failure = ""
 		if statusBad || strings.TrimSpace(r.Error) != "" {
 			res.Failure = strings.TrimSpace(cmp.Or(r.Error, r.Status))
+			res.QuotaUsedUp = agent.TerminalQuota(r.Error)
 			if res.Failure == "" {
 				res.Failure = p.lastToolError
 			}

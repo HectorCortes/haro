@@ -230,6 +230,10 @@ func (p *parser) Result() agent.Result {
 	case !p.ended:
 		res.Failure = p.message
 	}
+	failure := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(res.Failure, "’", "'")))
+	if strings.HasPrefix(failure, "you've hit your usage limit") && !agent.QuotaBillingError(failure) {
+		res.QuotaUsedUp = &agent.QuotaUsedUp{}
+	}
 	if p.usage != nil {
 		tokens, partial := p.usage.tokens()
 		if tokens != nil {
