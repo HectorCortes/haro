@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -383,13 +384,17 @@ steps:
   - {id: build, type: command, run: "echo built > built.txt"}
 `)
 	p.write(".gitattributes", "built.txt filter=slow\n")
-	p.git("config", "filter.slow.clean", "sleep 1; cat")
+	// The commit waits in the filter until the test lets it go on.
+	entered, release := filepath.Join(t.TempDir(), "entered"), filepath.Join(t.TempDir(), "release")
+	p.git("config", "filter.slow.clean", fmt.Sprintf("echo > '%s'; n=0; while [ ! -e '%s' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; cat", filepath.ToSlash(entered), filepath.ToSlash(release)))
 	p.commit("slow")
-	id, wt, branch := p.start()
+	id, _, branch := p.start()
 	p.ok("step", "run", id, "build", "--detach")
-	waitFor(t, "the command to end", func() bool { return isThere(wt + "/built.txt") })
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, "the commit to start", func() bool { return isThere(entered) })
 	want(t, "status", get(p.ok("status", id), "steps.0.status"), "running")
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w := p.ok("step", "wait", id, "build", "--timeout", "20")
 	want(t, "waited", get(w, "finished")+" "+get(w, "status"), "true completed")
 	want(t, "committed", p.git("show", branch+":built.txt"), "built")
