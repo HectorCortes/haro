@@ -15,13 +15,6 @@ import (
 
 func TestScratchScripts(t *testing.T) {
 	t.Parallel()
-	// Snapshot of the hook before the positive-evidence rule. The original
-	// 50 scripts and the variable subshell were allowed in that run.
-	previousDenials := map[string]bool{
-		"for-loop": true, "while-loop": true, "conditional": true, "brace-group": true,
-		"function": true, "xargs": true, "copy-visible-files": true, "init-inline-config": true,
-		"clone-recurse-submodules": true, "scratch-below-repository": true,
-	}
 	for _, tc := range []struct{ name, script string }{
 		{"mkdir-newlines", "mkdir -p @S@/b\ncd @S@/b\ngit init"},
 		{"mkdir-semicolons", "mkdir @S@/c; cd @S@/c; git init"},
@@ -128,10 +121,7 @@ func TestScratchScripts(t *testing.T) {
 			in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
 			input, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": script}})
 			decision := string(Adapter{}.Hook(hookArg(in), input))
-			allowed := strings.Contains(decision, `"permissionDecision":"allow"`)
-			if !allowed && !previousDenials[tc.name] {
-				t.Errorf("previously allowed script now asks: %s: %s", tc.script, decision)
-			} else if !allowed {
+			if !strings.Contains(decision, `"permissionDecision":"allow"`) {
 				t.Errorf("ordinary scratch script still asks: %s: %s", tc.script, decision)
 			}
 			run(h.worktree, "bash", "-e", "-o", "pipefail", "-c", script)

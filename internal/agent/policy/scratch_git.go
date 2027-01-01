@@ -18,6 +18,31 @@ type scratchRepo struct {
 	options []string
 }
 
+var gitPathVariables = [...]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}
+
+// gitEnvironment tracks only assignments in the command being checked.
+type gitEnvironment struct {
+	paths   [len(gitPathVariables)]string
+	changed bool
+}
+
+func (e *gitEnvironment) assign(word string) {
+	e.changed = e.changed || chooses.MatchString(word)
+	key, value, ok := strings.Cut(word, "=")
+	if i := slices.Index(gitPathVariables[:], key); ok && i >= 0 {
+		e.paths[i] = value
+	}
+}
+
+func (p Policy) externalGitVariable(dir string, environment gitEnvironment) string {
+	for i, path := range environment.paths {
+		if literalGitPath(dir, path) && !p.scratch(shell.Resolve(dir, path)) {
+			return gitPathVariables[i]
+		}
+	}
+	return ""
+}
+
 func (r scratchRepo) run(args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append(append([]string{"--no-pager"}, r.options...), args...)...)
 	cmd.Dir = r.dir
@@ -119,15 +144,7 @@ func (p Policy) changesRepository(name string, args []string, dir string) bool {
 	case "branch", "tag":
 		return !p.gitRead(name, args, dir)
 	case "config":
-		for _, arg := range args {
-			if slices.Contains([]string{"get", "list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}, arg) {
-				return false
-			}
-			if !strings.HasPrefix(arg, "-") {
-				break
-			}
-		}
-		return len(args) > 0
+		return len(args) > 0 && !configRead(args, false)
 	case "remote":
 		return len(args) > 0 && slices.Contains([]string{"add", "rename", "remove", "rm", "set-head", "set-branches", "set-url", "prune", "update"}, args[0])
 	case "worktree":
@@ -186,7 +203,7 @@ func (p Policy) externalConfig(dir string, args []string) bool {
 		case opt == "--":
 			return false
 		case opt == "--global" || opt == "--system":
-			return true
+			return !configRead(args, true)
 		case opt == "--file" || opt == "-f":
 			if !attached && i+1 < len(args) {
 				value = args[i+1]
@@ -197,6 +214,29 @@ func (p Policy) externalConfig(dir string, args []string) bool {
 			continue
 		}
 		return value != "-" && literalGitPath(dir, value) && !p.scratch(shell.Resolve(dir, value))
+	}
+	return false
+}
+
+func configRead(args []string, global bool) bool {
+	for i := 0; i < len(args); i++ {
+		opt, _, attached := strings.Cut(args[i], "=")
+		switch opt {
+		case "--get", "--get-all", "--get-regexp", "--list", "-l", "get", "list":
+			return !attached
+		case "--get-urlmatch":
+			return !global && !attached
+		case "--type", "--default":
+			if !attached {
+				i++
+			}
+		case "--", "--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "-e", "--edit":
+			return false
+		default:
+			if !strings.HasPrefix(opt, "-") {
+				return false
+			}
+		}
 	}
 	return false
 }
@@ -288,25 +328,43 @@ func (p Policy) externalLocalAddress(dir, address string) bool {
 	return literalGitPath(dir, address) && !p.scratch(shell.Resolve(dir, address))
 }
 
-// copiedGitFiles recognizes plain recursive cp with a source and destination.
+// trackCopiedGitFiles remembers destinations that receive linked Git metadata
+// and drops them when a later command explicitly removes the copied .git.
+func (p Policy) trackCopiedGitFiles(c shell.Simple, copies []string) []string {
+	switch filepath.Base(c.Words[0]) {
+	case "cp", "rsync", "mv":
+		return append(copies, p.copiedGitFiles(c)...)
+	case "rm":
+		if len(copies) > 0 {
+			return slices.DeleteFunc(slices.Clone(copies), func(dir string) bool {
+				return slices.ContainsFunc(c.Words[1:], func(word string) bool {
+					return !strings.HasPrefix(word, "-") && filepath.Base(word) == ".git" &&
+						literalGitPath(c.Cwd, word) && shell.Resolve(c.Cwd, filepath.Dir(word)) == dir
+				})
+			})
+		}
+	}
+	return copies
+}
+
+// copiedGitFiles recognizes a plain transfer with a source and destination.
 // Only dot-prefixed glob components can match hidden entries.
 func (p Policy) copiedGitFiles(c shell.Simple) []string {
-	if filepath.Base(c.Words[0]) != "cp" {
-		return nil
-	}
+	name := filepath.Base(c.Words[0])
 	var operands []string
-	recursive, options := false, true
+	recursive, options, noTargetDir := name == "mv", true, false
 	for _, word := range c.Words[1:] {
 		switch {
 		case options && word == "--":
 			options = false
-		case options && (word == "--recursive" || word == "--archive"):
-			recursive = true
 		case options && strings.HasPrefix(word, "-"):
-			if strings.HasPrefix(word, "--") || strings.Trim(word, "-aRrfpPv") != "" {
-				return nil
+			if strings.HasPrefix(word, "--") {
+				recursive = recursive || word == "--recursive" || word == "--archive"
+				noTargetDir = noTargetDir || word == "--no-target-directory"
+			} else {
+				recursive = recursive || strings.ContainsAny(word, "ar") || name == "cp" && strings.Contains(word, "R")
+				noTargetDir = noTargetDir || name != "rsync" && strings.Contains(word, "T")
 			}
-			recursive = recursive || strings.ContainsAny(word, "aRr")
 		default:
 			operands = append(operands, word)
 		}
@@ -319,7 +377,9 @@ func (p Policy) copiedGitFiles(c shell.Simple) []string {
 		return nil
 	}
 	source := strings.TrimRight(operands[0], "/")
-	if source == "$PWD" || source == "$(pwd)" {
+	contents := filepath.Base(source) == "." || name == "rsync" && strings.HasSuffix(operands[0], "/")
+	switch source {
+	case "$PWD", "$(pwd)", "$PWD/.":
 		source = c.Cwd
 	}
 	if source == "" || shell.Unknown(c.Cwd, source) {
@@ -336,7 +396,7 @@ func (p Policy) copiedGitFiles(c shell.Simple) []string {
 	var copies []string
 	for _, src := range sources {
 		target := dest
-		if err == nil && info.IsDir() && filepath.Base(source) != "." {
+		if err == nil && info.IsDir() && !contents && !noTargetDir {
 			target = filepath.Join(dest, filepath.Base(src))
 		}
 		if filepath.Base(src) == ".git" && filepath.Base(target) == ".git" {
