@@ -916,10 +916,10 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		v.Ready = append(v.Ready, r.st.ID)
 	}
 	id := s.exec.ID
-	var quotaSteps []quotaStep
+	var quotaSteps []*workflow.Step
 	recordRunOffer := func(def *workflow.Step) {
-		if len(def.Agents) > 0 {
-			quotaSteps = append(quotaSteps, quotaStep{def.ID, def.Agents})
+		if def.Consolidator || len(def.Agents) > 0 {
+			quotaSteps = append(quotaSteps, def)
 		}
 	}
 	offerRun := func(def *workflow.Step, flags string) {
@@ -1090,7 +1090,7 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 			}
 		}
 	}
-	v.StillWithoutQuota, err = s.quotaWarnings(ctx, quotaSteps)
+	v.StillWithoutQuota, err = s.quotaWarnings(ctx, quotaSteps, events)
 	return v, err
 }
 

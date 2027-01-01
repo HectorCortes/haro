@@ -170,15 +170,15 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 	return warnings
 }
 
-func (s *session) quotaWarnings(ctx context.Context, steps []quotaStep) ([]QuotaWarning, error) {
-	if len(steps) == 0 {
+func (s *session) quotaWarnings(ctx context.Context, offered []*workflow.Step, events []store.Event) ([]QuotaWarning, error) {
+	if len(offered) == 0 {
 		return nil, nil
 	}
-	events, err := s.st.AttemptEvents(ctx, s.exec.ID, "")
+	attemptEvents, err := s.st.AttemptEvents(ctx, s.exec.ID, "")
 	if err != nil {
 		return nil, err
 	}
-	details := readAttemptDetails(events)
+	details := readAttemptDetails(attemptEvents)
 	hasQuota := false
 	for _, d := range details {
 		if d.QuotaUsedUp != nil {
@@ -194,6 +194,21 @@ func (s *session) quotaWarnings(ctx context.Context, steps []quotaStep) ([]Quota
 		return nil, err
 	}
 	applyAttemptDetails(attempts, details)
+	var steps []quotaStep
+	for _, def := range offered {
+		agents := def.Agents
+		if def.Consolidator {
+			resolved, _, err := s.consolidationDefinition(ctx, def, events)
+			if err != nil {
+				continue
+			}
+			agents, _, err = s.candidates(resolved, RunOptions{})
+			if err != nil {
+				continue
+			}
+		}
+		steps = append(steps, quotaStep{def.ID, agents})
+	}
 	return stillWithoutQuota(attempts, steps, time.Now()), nil
 }
 

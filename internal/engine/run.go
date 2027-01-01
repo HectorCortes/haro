@@ -231,9 +231,16 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 		}
 		return nil, fail("too_many_running", "%d %s are already running (limit %d): %s", len(running), kind, s.cfg.MaxParallel, strings.Join(running, ", ")).with("steps", running).with("limit", s.cfg.MaxParallel)
 	}
-	def, author, err := s.consolidationDefinition(ctx, def)
+	def, author, err := s.consolidationDefinition(ctx, def, nil)
 	if err != nil {
 		return nil, err
+	}
+	if author != nil && !author.repair && author.attempt != nil {
+		repo, err := s.stepRepo(author.writer)
+		if err != nil {
+			return nil, err
+		}
+		author.sameFolder = s.sameAttemptFolder(author.attempt, repo.Dir)
 	}
 	if writer := s.conflictWriter(def); writer != nil {
 		if err := s.checkConsolidationStart(ctx, writer, o.AcceptChanges); err != nil {
@@ -987,7 +994,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if a.GaveWay {
 			detail["gave_way"] = true
 		}
-		if a.AgentExited && a.QuotaUsedUp == nil {
+		if a.AgentExited {
 			detail["agent_exited"] = true
 		}
 		tx.Event(id, st.ID, "attempt_"+a.Status, detail)
@@ -1112,7 +1119,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
 	cause := context.Cause(ctx)
-	a.AgentExited = parser != nil && cause == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited()
+	a.AgentExited = parser != nil && cause == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && res.QuotaUsedUp == nil
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
 		s.used(context.WithoutCancel(ctx), a, res, cause != nil && !res.Finished)

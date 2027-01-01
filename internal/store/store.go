@@ -127,7 +127,7 @@ type Attempt struct {
 	CLIVersion  string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
 	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
 	GaveWay     bool               `json:"-"` // the next attempt belongs to this run
-	AgentExited bool               `json:"-"` // the CLI ran and exited on its own
+	AgentExited bool               `json:"-"` // the CLI exited on its own without exhausting a quota
 	Denials     []string           `json:"denied_permissions,omitempty"`
 	// Access lists what the agent needs the user to approve.
 	Access    []agent.Access `json:"access_requested,omitempty"`

@@ -93,13 +93,6 @@ func (s *session) authorSession(ctx context.Context, writer string, number int, 
 		_, err := exec.LookPath(s.binary(c.attempt.Harness))
 		c.installed = err == nil
 	}
-	if conflict && c.attempt != nil {
-		repo, err := s.stepRepo(writer)
-		if err != nil {
-			return nil, err
-		}
-		c.sameFolder = s.sameAttemptFolder(c.attempt, repo.Dir)
-	}
 	return c, nil
 }
 

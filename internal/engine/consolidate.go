@@ -58,7 +58,7 @@ func activeConsolidation(st *store.Step) bool {
 	return st != nil && (st.Status == running || st.Status == awaitingClose)
 }
 
-func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step) (*workflow.Step, *consolidationSession, error) {
+func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Step, events []store.Event) (*workflow.Step, *consolidationSession, error) {
 	if !def.Consolidator {
 		return def, nil, nil
 	}
@@ -67,9 +67,12 @@ func (s *session) consolidationDefinition(ctx context.Context, def *workflow.Ste
 	conflict := writer != nil
 	var repair consolidationRepair
 	if !conflict {
-		events, err := s.st.Events(ctx, s.exec.ID)
-		if err != nil {
-			return nil, nil, err
+		if events == nil {
+			var err error
+			events, err = s.st.Events(ctx, s.exec.ID)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		repair = repairRequested(events, def.ID)
 		writer, _, _ = s.step(repair.Writer)

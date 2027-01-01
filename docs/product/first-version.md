@@ -81,7 +81,7 @@ Haro saves the ref and the chosen ancestor as `since` in status and report, and 
 ## Fixed rules
 
 - Haro does not judge the work or choose the path.
-- Quota is informational. It never chooses an agent or blocks a step. Codex usage-limit errors qualify for a notice. Codex API billing errors follow ordinary failure handling.
+- Quota is informational. It never chooses an agent or blocks a step. Recognized usage-limit errors qualify for a notice. Billing errors from any CLI follow ordinary failure handling. The notice beside `next` uses the consolidation run's candidate order, and remains in place when a later attempt runs out of quota while reporting a permission denial.
 - Haro commits accepted changes to the execution's branch and can fast-forward it to join a parallel part. The user controls merging it into another branch and pushing it.
 - Read-only steps and parallel writing parts have separate worktrees, artifacts and evidence. They share ports, databases and containers.
 - Parallel parts can start before their turn, after any earlier items they listed in `after` finish. Haro joins them in list order, and commands run on the joined code. On conflict, Haro leaves Git's marks in the writer's folder and saves its changes as a patch. The item's consolidation step starts in that folder with the writer's agents by default, or with the group's configured `consolidate` agents and instructions. It waits for its turn and uses a parallel slot. A clean join skips the step. Accepting a consolidation advances the branch with one commit for the writer, and the report identifies the consolidator.

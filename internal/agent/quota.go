@@ -23,14 +23,20 @@ type QuotaResetter interface {
 
 var quotaWords = regexp.MustCompile(`\b(?:usage limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|insufficient quota)\b`)
 var unrelatedLimit = regexp.MustCompile(`\b(?:disk quota|per[ -](?:minute|second))\b`)
+var billing = regexp.MustCompile(`(?i)\bbilling\b`)
 var resetsIn = regexp.MustCompile(`(?i)\bresets in\b`)
 var durationText = regexp.MustCompile(`(?i)^[ \t]+(?:([0-9]+)d)?[ \t]*(?:([0-9]+)h)?[ \t]*(?:([0-9]+)m)?[ \t]*(?:([0-9]+)s)?(?:[.)][.,;!?)]*(?:[ \t\r\n]|$)|$)`)
+
+// QuotaBillingError identifies messages that direct the user to billing.
+func QuotaBillingError(message string) bool {
+	return billing.MatchString(message)
+}
 
 // TerminalQuota recognizes account quota errors in terminal OpenCode and
 // Antigravity messages. A duration includes one unit for CLI rounding.
 func TerminalQuota(message string) *QuotaUsedUp {
 	lower := strings.ToLower(message)
-	if !quotaWords.MatchString(lower) || unrelatedLimit.MatchString(lower) {
+	if !quotaWords.MatchString(lower) || unrelatedLimit.MatchString(lower) || QuotaBillingError(message) {
 		return nil
 	}
 	q := &QuotaUsedUp{}

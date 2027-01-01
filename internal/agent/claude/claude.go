@@ -349,7 +349,7 @@ func (p *parser) Line(line []byte) {
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 		p.res.Failure = strings.TrimSpace(ev.Result + " " + strings.Join(ev.Errors, "; "))
 		p.res.QuotaUsedUp = nil
-		if quotaFailure.MatchString(p.res.Failure) {
+		if quotaFailure.MatchString(p.res.Failure) && !agent.QuotaBillingError(p.res.Failure) {
 			p.res.QuotaUsedUp = &agent.QuotaUsedUp{}
 		}
 		if p.res.Failure == "" {

@@ -34,6 +34,10 @@ func TestQuotaFailureFallsBack(t *testing.T) {
 		{"length", "opencode", "opencode stopped early: length", 0, false, false},
 		{"429", "codex", "429 Too Many Requests", 0, false, false},
 		{"API billing", "codex", "Quota exceeded. Check your plan and billing details.", 0, false, false},
+		{"OpenCode API billing", "opencode", "You exceeded your current quota, please check your plan and billing details.", 0, false, false},
+		{"Antigravity API billing", "antigravity", "You exceeded your current quota, please check your plan and billing details.", 0, false, false},
+		{"Claude API billing", "claude", "You’ve hit your usage limit. Please check your plan and billing details.", 0, false, false},
+		{"Codex usage limit with billing", "codex", "You’ve hit your usage limit. Please check your plan and billing details.", 0, false, false},
 		{"sign-in", "codex", "Your access token could not be refreshed. Please log out and sign in again.", 0, false, false},
 		{"agent text", "opencode", "", 0, false, false},
 		{"tool error", "opencode", "", 0, false, false},
@@ -144,6 +148,72 @@ func TestQuotaWarningClearsWhenItemsAreInvalid(t *testing.T) {
 	next := p.ok("steps", "next", id)
 	contains(t, "step can still be retried", get(next, "next"), "haro step run "+id+" specify")
 	want(t, "the finished CLI clears the warning", get(next, "still_without_quota.0.harness"), "")
+}
+
+func TestQuotaWarningSurvivesPermissionDenied(t *testing.T) {
+	t.Parallel()
+	p := newItems(t)
+	id, _, _ := p.start()
+	p.agent("specify", `FAIL="You’ve hit your weekly limit"`)
+	p.step("failed", id, "specify")
+	denied := func(message string) string {
+		return `echo '{"type":"result","subtype":"success","is_error":true,"result":"` + message + `","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"x\u200b"}}]}'
+exit 1`
+	}
+	p.agent("specify", denied("You’ve hit your weekly limit"))
+	v := p.step("failed", id, "specify")
+	want(t, "reason stays permission_denied", get(v, "reason"), "permission_denied")
+	want(t, "the retry still meets the quota", get(p.ok("status", id), "still_without_quota.0.steps.0"), "specify")
+
+	p.agent("specify", denied("boom"))
+	v = p.step("failed", id, "specify")
+	want(t, "the ordinary denial has the same reason", get(v, "reason"), "permission_denied")
+	want(t, "the ordinary denial clears the warning", get(p.ok("status", id), "still_without_quota.0.harness"), "")
+}
+
+func TestQuotaWarningForConsolidatorCandidates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, policy, writer, first string }{
+		{"default", "", "opencode", "claude"},
+		{"author", authorPolicy, "opencode", "opencode"},
+		{"explicit", "\n    consolidate: {agents: [{harness: opencode}, {harness: claude}]}", "claude", "opencode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const step = "consolidate@t2"
+			flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true"+tc.policy, 1)
+			p := newProject(t, flow)
+			p.list(items("t1", "t2"))
+			p.writer("t2", "echo second > app.txt")
+			id, _, _ := p.start()
+			p.closed(id, "specify")
+			writer := p.step("awaiting_close", id, "implement@t2", "--harness", tc.writer)
+			message := freeQuotaMessage
+			if tc.first == "claude" {
+				message = "You’ve hit your weekly limit"
+			}
+			p.agent("implement@t1", "FAIL='"+message+"'")
+			v := p.step("failed", id, "implement@t1", "--harness", tc.first)
+			want(t, "writer hit quota", get(v, "quota_used_up.agents.0.harness"), tc.first)
+			p.writer("t1", "echo first > app.txt")
+			p.step("awaiting_close", id, "implement@t1", "--harness", "antigravity")
+			p.ok("step", "complete", id, "implement@t1")
+			p.step("completed", id, "test@t1")
+			p.fails("join_conflict", "step", "complete", id, "implement@t2")
+			for _, v := range []obj{p.ok("status", id), p.ok("steps", "next", id)} {
+				contains(t, "consolidator is offered", get(v, "next"), "haro step run "+id+" "+step)
+				want(t, "offered run would start with the limited agent", get(v, "still_without_quota.0.harness"), tc.first)
+				want(t, "warning names the consolidator", get(v, "still_without_quota.0.steps.0"), step)
+			}
+			p.agent(step, "echo joined > app.txt")
+			run := p.step("awaiting_close", id, step)
+			want(t, "run starts with the agent shown in the warning", get(run, "attempts.0.harness"), tc.first)
+			if tc.name == "author" {
+				want(t, "no session reuse warning", get(run, "attempts.0.warning"), "")
+				want(t, "run reuses the author's session", get(run, "attempts.0.session_id"), get(writer, "attempts.0.session_id"))
+			}
+		})
+	}
 }
 
 func TestQuotaWarningForConsolidationRepair(t *testing.T) {
