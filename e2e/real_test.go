@@ -114,6 +114,7 @@ func realProject(t *testing.T, workflow string, env ...string) *proj {
 		}
 	}
 	p.env = append(append(p.env, "FAKE="+p.fake, "XDG_STATE_HOME="+filepath.Join(filepath.Dir(p.dir), "data")), env...)
+	p.env = append(p.env, "HARO_KEY_OPENCODE_GO=real-check-invented-key")
 	p.git("config", "user.name", "T")
 	p.git("config", "user.email", "t@example.invalid")
 	p.git("config", "commit.gpgsign", "false")

@@ -307,6 +307,9 @@ func (a *App) commands(all []string) []command {
 				return nil, err
 			}
 			answer := map[string]any{"execution_id": v.ID, "status": v.Status, "ready": v.Ready, "next": v.Next}
+			if len(v.StillWithoutQuota) > 0 {
+				answer["still_without_quota"] = v.StillWithoutQuota
+			}
 			if v.NextNote != "" {
 				answer["note"] = v.NextNote
 			}

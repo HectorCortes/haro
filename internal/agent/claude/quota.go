@@ -10,6 +10,28 @@ import (
 	"github.com/HectorCortes/haro/internal/agent"
 )
 
+type rateLimitInfo struct {
+	Status   string `json:"status"`
+	Type     string `json:"rateLimitType"`
+	ResetsAt int64  `json:"resetsAt"`
+	Windows  map[string]struct {
+		Utilization *float64 `json:"utilization"`
+		ResetsAt    int64    `json:"resetsAt"`
+	} `json:"unifiedWindows"`
+}
+
+func (info rateLimitInfo) rejectedReset() time.Time {
+	if info.Status != "rejected" {
+		return time.Time{}
+	}
+	if window, ok := info.Windows[info.Type]; ok && info.Type != "" {
+		if reset := agent.QuotaReset(window.ResetsAt); !reset.IsZero() {
+			return reset
+		}
+	}
+	return agent.QuotaReset(info.ResetsAt)
+}
+
 // ReportedQuota reads complete stream-json events. Rate limit events have
 // no timestamp, so use the last reported time or the start of the attempt.
 func (Adapter) ReportedQuota(output io.Reader, started time.Time) (latest agent.Quota, found bool) {
@@ -27,14 +49,9 @@ func (Adapter) ReportedQuota(output io.Reader, started time.Time) (latest agent.
 	at := started
 	for lines.Scan() {
 		var event struct {
-			Type      string    `json:"type"`
-			Timestamp time.Time `json:"timestamp"`
-			Info      struct {
-				Windows map[string]struct {
-					Utilization *float64 `json:"utilization"`
-					ResetsAt    int64    `json:"resetsAt"`
-				} `json:"unifiedWindows"`
-			} `json:"rate_limit_info"`
+			Type      string        `json:"type"`
+			Timestamp time.Time     `json:"timestamp"`
+			Info      rateLimitInfo `json:"rate_limit_info"`
 		}
 		if json.Unmarshal(lines.Bytes(), &event) != nil {
 			continue

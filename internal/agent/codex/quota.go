@@ -6,12 +6,39 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
 )
+
+var retryHour = regexp.MustCompile(`(?i)\btry again at ([0-9]{1,2}:[0-9]{2})[ \t]+([ap]m)\b`)
+
+func (Adapter) ResetFrom(_ string, failure string) func([]agent.QuotaWindow) time.Time {
+	matches := retryHour.FindAllStringSubmatch(failure, 2)
+	if len(matches) != 1 {
+		return nil
+	}
+	m := matches[0]
+	hour, err := time.Parse("3:04 PM", m[1]+" "+strings.ToUpper(m[2]))
+	if err != nil {
+		return nil
+	}
+	return func(windows []agent.QuotaWindow) time.Time {
+		reset := agent.ExhaustedReset(windows, time.Now())
+		if !reset.IsZero() {
+			local := reset.Local()
+			diff := (local.Hour()*60 + local.Minute() - hour.Hour()*60 - hour.Minute() + 1440) % 1440
+			if diff <= 1 || diff >= 1439 {
+				return reset
+			}
+		}
+		return time.Time{}
+	}
+}
 
 func (Adapter) AskQuota(_ context.Context, q agent.QuotaQuery) (agent.Quota, error) {
 	data, err := q.Run([]string{"app-server"}, quotaConversation)

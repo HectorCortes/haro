@@ -250,9 +250,12 @@ type parser struct {
 	children   map[string]bool
 	// answers has what each answer used, by its identifier, until a result
 	// says the total.
-	answers map[string]agent.Usage
-	ended   bool
+	answers       map[string]agent.Usage
+	ended         bool
+	lastRateLimit rateLimitInfo
 }
+
+var quotaFailure = regexp.MustCompile(`(?i)^you['’]ve (?:hit|reached) your (?:[^\r\n.]+ )?limit\b`)
 
 type call struct {
 	Tool  string         `json:"tool_name"`
@@ -272,12 +275,21 @@ func (p *parser) Line(line []byte) {
 		Message   json.RawMessage `json:"message"`
 		Parent    string          `json:"parent_tool_use_id"`
 		Denials   []call          `json:"permission_denials"`
+		RateLimit json.RawMessage `json:"rate_limit_info"`
 	}
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
 	if ev.SessionID != "" {
 		p.res.SessionID = ev.SessionID
+	}
+	if ev.Type == "rate_limit_event" {
+		p.lastRateLimit = rateLimitInfo{}
+		var info rateLimitInfo
+		if json.Unmarshal(ev.RateLimit, &info) == nil {
+			p.lastRateLimit = info
+		}
+		return
 	}
 	if ev.Type == "assistant" && ev.Parent == "" { // subagents choose their own model
 		p.answered(ev.Message)
@@ -336,11 +348,16 @@ func (p *parser) Line(line []byte) {
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 		p.res.Failure = strings.TrimSpace(ev.Result + " " + strings.Join(ev.Errors, "; "))
+		p.res.QuotaUsedUp = nil
+		if quotaFailure.MatchString(p.res.Failure) {
+			p.res.QuotaUsedUp = &agent.QuotaUsedUp{}
+		}
 		if p.res.Failure == "" {
 			p.res.Failure = "claude reported " + ev.Subtype
 		}
 		return
 	}
+	p.res.QuotaUsedUp = nil
 	p.res.Finished = true
 }
 
@@ -499,6 +516,9 @@ func (p *parser) answer(message json.RawMessage) {
 
 func (p *parser) Result() agent.Result {
 	res := p.res
+	if res.QuotaUsedUp != nil {
+		res.QuotaUsedUp = &agent.QuotaUsedUp{ResetsAt: p.lastRateLimit.rejectedReset()}
+	}
 	if !p.ended && len(p.answers) > 0 {
 		// It was killed: this is less than what it used.
 		models := map[string]agent.Tokens{}

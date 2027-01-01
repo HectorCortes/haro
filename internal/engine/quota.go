@@ -20,6 +20,8 @@ import (
 	"github.com/HectorCortes/haro/internal/process"
 )
 
+const quickQuotaTimeout = 2 * time.Second
+
 // Quota checks all supported adapters in parallel.
 func (e *Engine) Quota(ctx context.Context) []agent.Quota {
 	queries := make(map[string][]string, len(e.agents))
@@ -54,7 +56,7 @@ func (e *Engine) addQuota(ctx context.Context, u *UsageSummary) {
 func (e *Engine) quotas(ctx context.Context, queries map[string][]string, quick bool) []agent.Quota {
 	timeout := 10 * time.Second
 	if quick {
-		timeout = 2 * time.Second
+		timeout = quickQuotaTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

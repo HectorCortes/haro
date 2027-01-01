@@ -97,15 +97,23 @@ type StepResult struct {
 	Warning              string           `json:"warning,omitempty"`
 	NotInBranch          []string         `json:"not_in_branch,omitempty"`
 	// Items says what changed in the items of the lists that the step makes.
-	Items ItemChanges   `json:"items,omitzero"`
-	State *StatusView   `json:"execution"`
-	Usage *UsageSummary `json:"usage,omitempty"`
+	Items       ItemChanges      `json:"items,omitzero"`
+	State       *StatusView      `json:"execution"`
+	Usage       *UsageSummary    `json:"usage,omitempty"`
+	QuotaUsedUp *QuotaUsedUpView `json:"quota_used_up,omitempty"`
 }
 
 // RunStep runs one attempt of a step, or several when an agent fails and the
 // step declares alternatives.
 func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*StepResult, error) {
 	res, err := e.runStep(ctx, id, step, o)
+	if err == nil {
+		attempts := make([]store.Attempt, 0, len(res.Attempts))
+		for _, a := range res.Attempts {
+			attempts = append(attempts, a.Attempt)
+		}
+		res.QuotaUsedUp = quotaUsedUp(attempts, res.Status, res.Reason)
+	}
 	if err == nil && res.Reason != interrupted {
 		e.addQuota(ctx, res.Usage)
 	}
@@ -951,6 +959,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			alternative = false
 		}
 	}
+	a.GaveWay = alternative
 	switch {
 	case a.Status == succeeded:
 		st.Status = awaitingClose
@@ -971,6 +980,15 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 		if a.CLIVersion != "" {
 			detail["cli_version"] = a.CLIVersion
+		}
+		if a.QuotaUsedUp != nil {
+			detail["quota_used_up"] = a.QuotaUsedUp
+		}
+		if a.GaveWay {
+			detail["gave_way"] = true
+		}
+		if a.Reason == "agent_failed" && a.QuotaUsedUp == nil && a.AgentStarted {
+			detail["agent_started"] = true
 		}
 		tx.Event(id, st.ID, "attempt_"+a.Status, detail)
 	})
@@ -1081,6 +1099,8 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	cmd.Dir, cmd.Env = workDir, append(env, "PWD="+workDir)
 	_, ask := s.agents[c.Harness].(agent.Stopper)
 	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number), ask)
+	ended := time.Now()
+	a.AgentStarted = parser != nil && cmd.Process != nil
 
 	var res agent.Result
 	if parser != nil {
@@ -1127,6 +1147,10 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Reason, a.Message = "agent_failed", strings.TrimSpace("the agent ended without reporting a result\n"+stderr.String())
 	default:
 		a.Status, a.Access = succeeded, places
+	}
+	if a.Reason == "agent_failed" && res.QuotaUsedUp != nil && (blocked != "" || res.Failure != "") {
+		a.QuotaUsedUp = res.QuotaUsedUp
+		s.resolveQuotaReset(ctx, c, a, ended)
 	}
 	return actions
 }
@@ -1271,34 +1295,13 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 	if err != nil {
 		return nil, err
 	}
-	// Attempt warnings and versions are carried in events for older Haro builds.
-	warnings, versions := map[int]string{}, map[int]string{}
-	if events, err := e.st.Events(ctx, id); err == nil {
-		for _, ev := range events {
-			if ev.Step != step || !strings.HasPrefix(ev.Type, "attempt_") {
-				continue
-			}
-			var d struct {
-				Attempt    int    `json:"attempt"`
-				Warning    string `json:"warning"`
-				CLIVersion string `json:"cli_version"`
-			}
-			if json.Unmarshal(ev.Detail, &d) == nil {
-				if d.Warning != "" {
-					warnings[d.Attempt] = d.Warning
-				}
-				if d.CLIVersion != "" {
-					versions[d.Attempt] = d.CLIVersion
-				}
-			}
-		}
+	events, err := e.st.AttemptEvents(ctx, id, step)
+	if err != nil {
+		return nil, err
 	}
+	applyAttemptDetails(attempts, readAttemptDetails(events))
 	list := []AttemptView{}
 	for _, a := range attempts {
-		if a.Warning == "" {
-			a.Warning = warnings[a.Number]
-		}
-		a.CLIVersion = versions[a.Number]
 		list = append(list, newAttemptView(a, s.evidenceDir(step, a.Number)))
 	}
 	return list, nil
@@ -1306,13 +1309,14 @@ func (e *Engine) StepOutput(ctx context.Context, id, step string) ([]AttemptView
 
 // WaitView is the state of a step after waiting for it.
 type WaitView struct {
-	Step     string        `json:"step"`
-	Status   string        `json:"status"`
-	Finished bool          `json:"finished"`
-	Attempt  *AttemptView  `json:"last_attempt,omitempty"`
-	State    *StatusView   `json:"execution"`
-	Usage    *UsageSummary `json:"usage,omitempty"`
-	Warning  string        `json:"warning,omitempty"`
+	Step        string           `json:"step"`
+	Status      string           `json:"status"`
+	Finished    bool             `json:"finished"`
+	Attempt     *AttemptView     `json:"last_attempt,omitempty"`
+	State       *StatusView      `json:"execution"`
+	Usage       *UsageSummary    `json:"usage,omitempty"`
+	Warning     string           `json:"warning,omitempty"`
+	QuotaUsedUp *QuotaUsedUpView `json:"quota_used_up,omitempty"`
 }
 
 // WaitStep waits until one of the steps stops running, or until the timeout.
@@ -1346,9 +1350,15 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 			finished := chosen.Status != running
 			v := &WaitView{Step: chosen.ID, Status: chosen.Status, Finished: finished, State: state}
 			attempts, err := e.StepOutput(ctx, id, chosen.ID)
-			if len(attempts) > 0 {
-				v.Attempt = &attempts[len(attempts)-1]
+			var recorded []store.Attempt
+			for i := range attempts {
+				if attempts[i].Number > chosen.Attempts {
+					break
+				}
+				v.Attempt = &attempts[i]
+				recorded = append(recorded, attempts[i].Attempt)
 			}
+			v.QuotaUsedUp = quotaUsedUp(recorded, v.Status, chosen.Reason)
 			if err == nil {
 				v.Warning, err = e.waitDiscardWarnings(ctx, state, steps)
 			}
