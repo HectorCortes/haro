@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/lock"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -104,8 +105,7 @@ func partNestedError(repo gitrepo.Repo, paths []string) *Error {
 
 func partPathExcluded(name string, exclude []string) bool {
 	return slices.ContainsFunc(exclude, func(excluded string) bool {
-		path := strings.TrimSuffix(filepath.ToSlash(excluded), "/")
-		return name == path || strings.HasPrefix(name, path+"/")
+		return within(name, excluded)
 	})
 }
 
@@ -372,7 +372,7 @@ func (s *session) saveUnjoinedPartPatch(ctx context.Context, st *store.Step, rep
 		return "", "its changes could not be saved as a patch: " + err.Error()
 	}
 	if patch != "" {
-		file, err = writeAttemptPatch(s.evidenceDir(st.ID, st.Attempt), "changes", patch)
+		file, err = s.writeAttemptPatch(ctx, s.evidenceDir(st.ID, st.Attempt), "changes", patch)
 		if err != nil {
 			return "", "its changes could not be saved as a patch: " + err.Error()
 		}
@@ -603,11 +603,11 @@ func (s *session) saveHookPatch(ctx context.Context, step string, repo gitrepo.R
 		return err
 	}
 	if patch != "" {
-		file, saveErr := writeAttemptPatch(s.evidenceDir(step, join.Attempt), "hook-changes", patch)
+		file, saveErr := s.writeAttemptPatch(ctx, s.evidenceDir(step, join.Attempt), "hook-changes", patch)
 		if saveErr != nil {
 			// The journal directory remains available if only attempt
 			// evidence cannot be written. Keep the folder in that case.
-			file, err = writeAttemptPatch(filepath.Dir(s.joinPath(step)), fmt.Sprintf("%s-attempt-%d-hook-changes", step, join.Attempt), patch)
+			file, err = s.writeAttemptPatch(ctx, filepath.Dir(s.joinPath(step)), fmt.Sprintf("%s-attempt-%d-hook-changes", step, join.Attempt), patch)
 			if err != nil {
 				return errors.Join(saveErr, err)
 			}
@@ -623,7 +623,30 @@ func (s *session) saveHookPatch(ctx context.Context, step string, repo gitrepo.R
 	return s.writeJoin(ctx, step, *join)
 }
 
-func writeAttemptPatch(dir, name, patch string) (string, error) {
+func (s *session) writeAttemptPatch(ctx context.Context, dir, name, patch string) (string, error) {
+	return writeAttemptPatchWithLink(ctx, s.state("patches.lock"), dir, name, patch, os.Link)
+}
+
+func writeAttemptPatchWithLink(ctx context.Context, lockPath, dir, name, patch string, link func(string, string) error) (string, error) {
+	publish := func(tmp, file string) error {
+		// Both publishers use the lock so a successful link cannot land
+		// between the fallback's existence check and rename.
+		held, err := lock.Wait(ctx, lockPath)
+		if err != nil {
+			return err
+		}
+		defer held.Release()
+		if err := link(tmp, file); err == nil || errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		if _, err := os.Lstat(file); !errors.Is(err, fs.ErrNotExist) {
+			if err == nil {
+				return fs.ErrExist
+			}
+			return err
+		}
+		return os.Rename(tmp, file)
+	}
 	for n := 1; ; {
 		file := filepath.Join(dir, name+".patch")
 		if n > 1 {
@@ -632,7 +655,7 @@ func writeAttemptPatch(dir, name, patch string) (string, error) {
 		info, err := os.Lstat(file)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Publish the complete patch without replacing an existing file.
-			err := writeAtomic(file, patch, os.Link)
+			err := writeAtomic(file, patch, publish)
 			if errors.Is(err, fs.ErrExist) {
 				continue
 			}

@@ -183,9 +183,70 @@ func (s *session) conflictAnswer(ctx context.Context, st *store.Step, dir string
 	}
 	patch := record.agentPatch(s.evidenceDir(st.ID, record.Attempt))
 	action += " The agent's version is saved in " + patch + "."
-	return fail(joinConflict, "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. %s",
+	answer := fail(joinConflict, "the work of %s cannot be joined with the branch: both changed %s. Nothing was joined. %s",
 		st.ID, brief(record.Files), action).with("files", record.Files).with("worktree", dir).
 		with("without_marks", record.Unmarked).with("agent_changes", patch)
+	if hint, entries := s.conflictIgnoreHint(ctx, st.ID, gitrepo.Repo{Dir: dir}, record); len(entries) > 0 {
+		answer.Message += " " + hint
+		return answer.with("ignore_entries", entries)
+	}
+	return answer
+}
+
+func (s *session) conflictIgnoreHint(ctx context.Context, step string, repo gitrepo.Repo, record *partConflictRecord) (string, []string) {
+	start, ok := s.copyCommit(step)
+	if !ok {
+		return "", nil
+	}
+	var entries, proposed, created, ignored []string
+	for _, file := range record.Files {
+		if version, err := repo.PartPathVersion(ctx, start, file); err != nil || version != "" {
+			continue
+		}
+		if slices.ContainsFunc([]string{record.Tip, record.Original}, func(tree string) bool {
+			version, err := repo.PartPathVersion(ctx, tree, file)
+			return err != nil || version == "" || strings.HasPrefix(version, "040000 ")
+		}) {
+			continue
+		}
+		entry := file
+		if top, _, nested := strings.Cut(file, "/"); nested && strings.HasPrefix(top, ".") {
+			version, err := repo.PartPathVersion(ctx, start, top)
+			if err != nil {
+				continue
+			}
+			if version == "" {
+				entry = top
+			}
+		}
+		if !slices.Contains(entries, entry) {
+			entries = append(entries, entry)
+		}
+		if partPathExcluded(file, s.cfg.Worktree.Ignore) {
+			ignored = append(ignored, file)
+			continue
+		}
+		created = append(created, file)
+		quoted := fmt.Sprintf("%q", entry)
+		if !slices.Contains(proposed, quoted) {
+			proposed = append(proposed, quoted)
+		}
+	}
+	var hints []string
+	if len(created) > 0 {
+		subject := "these files"
+		if len(created) == 1 {
+			subject = "it"
+		}
+		hints = append(hints, fmt.Sprintf("Both sides created %s, which did not exist in %.7s, where %s started. If a tool writes %s wherever an agent starts, the user can add %s to worktree.ignore in .haro/config.yaml. That does not end this conflict: solve it. Only if a tool wrote %s, you can instead remove %s from the branch and close %s again.",
+			brief(created), start, step, subject, brief(proposed), subject, subject, step))
+	}
+	if len(ignored) == 1 {
+		hints = append(hints, fmt.Sprintf("%s is in worktree.ignore, but the branch already has it: solve the conflict, or remove the file from the branch and close %s again.", ignored[0], step))
+	} else if len(ignored) > 1 {
+		hints = append(hints, fmt.Sprintf("These files are in worktree.ignore, but the branch already has them: %s. Solve the conflict, or remove the files from the branch and close %s again.", brief(ignored), step))
+	}
+	return strings.Join(hints, " "), entries
 }
 
 func (s *session) recordPartConflict(ctx context.Context, st *store.Step, repo gitrepo.Repo, join partJoin, files []string, applyErr error) error {
@@ -314,10 +375,10 @@ func (s *session) saveConflictPatch(ctx context.Context, step string, repo gitre
 		if consolidated {
 			name = "earlier-consolidated"
 		}
-		_, err = writeAttemptPatch(evidence, name, patch)
+		_, err = s.writeAttemptPatch(ctx, evidence, name, patch)
 		return err
 	}
-	file, err := writeAttemptPatch(evidence, "changes", patch)
+	file, err := s.writeAttemptPatch(ctx, evidence, "changes", patch)
 	if err == nil {
 		record.AgentPatch = filepath.Base(file)
 	}
@@ -487,6 +548,6 @@ func (s *session) savePartHandEdits(ctx context.Context, repo gitrepo.Repo, evid
 	if err != nil {
 		return nil, err
 	}
-	manual, err := writeAttemptPatch(evidence, "by-hand", patch)
+	manual, err := s.writeAttemptPatch(ctx, evidence, "by-hand", patch)
 	return []string{agent, manual}, err
 }
