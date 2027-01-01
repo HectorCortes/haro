@@ -12,12 +12,6 @@ Small changes agreed for a coming version. Remove an entry in the change that ma
 - `git: read` also allows commands that only read, such as `git archive <tag>` and `git rev-parse`, if they cannot write outside the agent's folders.
 - A request for access to a folder that does not exist is refused without asking the user.
 
-## Workflows of this repository
-
-- The `test` step of `feature` and `complete` runs golangci-lint, if it is installed.
-- `verify.md` does not repeat the whole suite that the `test` step ran.
-- The four reviews of `complete` move to an included workflow.
-
 ## Details
 
 - Entries of `worktree.ignore` such as `./tools` are normalized for the parts of a list.
