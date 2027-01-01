@@ -313,6 +313,8 @@ type consolidationBudget struct {
 	Allowed int `json:"attempts_allowed"`
 }
 
+func (b consolidationBudget) canRetry() bool { return b.Used < b.Allowed }
+
 // ConsolidationView reports the current policy and the files to review.
 type ConsolidationView struct {
 	Step string `json:"step"`
@@ -528,7 +530,7 @@ func (s *session) canOmitConflict(writer *store.Step, def *workflow.Step) bool {
 
 func (s *session) repairConflictChoices(step string, budget consolidationBudget) []string {
 	retry := fmt.Sprintf("haro step run %s %s --detach", s.exec.ID, step)
-	if budget.Used >= budget.Allowed {
+	if !budget.canRetry() {
 		retry = fmt.Sprintf("haro step allow %s %s", s.exec.ID, step)
 	}
 	return []string{retry, fmt.Sprintf("haro step complete %s %s --accept-changes", s.exec.ID, step)}

@@ -917,11 +917,14 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 	}
 	id := s.exec.ID
 	var quotaSteps []quotaStep
-	offerRun := func(def *workflow.Step, flags string) {
-		v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s%s", id, def.ID, flags))
+	recordRunOffer := func(def *workflow.Step) {
 		if len(def.Agents) > 0 {
 			quotaSteps = append(quotaSteps, quotaStep{def.ID, def.Agents})
 		}
+	}
+	offerRun := func(def *workflow.Step, flags string) {
+		v.Next = append(v.Next, fmt.Sprintf("haro step run %s %s%s", id, def.ID, flags))
+		recordRunOffer(def)
 	}
 	switch v.Status {
 	case cancelled:
@@ -941,6 +944,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 						if def.Consolidator && markedConflicts[st.ID] && s.partCloseBlocker(def) == nil {
 							budget := consolidations[st.ID].consolidationBudget
 							v.Next = append(v.Next, s.repairConflictChoices(st.ID, budget)...)
+							if budget.canRetry() {
+								recordRunOffer(def)
+							}
 							continue
 						}
 						if k != nil {

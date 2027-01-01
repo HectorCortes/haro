@@ -987,8 +987,8 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if a.GaveWay {
 			detail["gave_way"] = true
 		}
-		if a.Reason == "agent_failed" && a.QuotaUsedUp == nil && a.AgentStarted {
-			detail["agent_started"] = true
+		if a.AgentExited && a.QuotaUsedUp == nil {
+			detail["agent_exited"] = true
 		}
 		tx.Event(id, st.ID, "attempt_"+a.Status, detail)
 	})
@@ -1100,7 +1100,6 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	_, ask := s.agents[c.Harness].(agent.Stopper)
 	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number), ask)
 	ended := time.Now()
-	a.AgentStarted = parser != nil && cmd.Process != nil
 
 	var res agent.Result
 	if parser != nil {
@@ -1113,6 +1112,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
 	cause := context.Cause(ctx)
+	a.AgentExited = parser != nil && cause == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited()
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
 		s.used(context.WithoutCancel(ctx), a, res, cause != nil && !res.Finished)

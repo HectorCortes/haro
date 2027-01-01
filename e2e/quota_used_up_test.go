@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ func TestQuotaFailureFallsBack(t *testing.T) {
 		{"per minute", "opencode", "Usage limit reached per minute", 0, false, false},
 		{"length", "opencode", "opencode stopped early: length", 0, false, false},
 		{"429", "codex", "429 Too Many Requests", 0, false, false},
+		{"API billing", "codex", "Quota exceeded. Check your plan and billing details.", 0, false, false},
 		{"sign-in", "codex", "Your access token could not be refreshed. Please log out and sign in again.", 0, false, false},
 		{"agent text", "opencode", "", 0, false, false},
 		{"tool error", "opencode", "", 0, false, false},
@@ -128,6 +130,51 @@ fi`, failure, moveOn))
 	}
 }
 
+func TestQuotaWarningClearsWhenItemsAreInvalid(t *testing.T) {
+	t.Parallel()
+	p := newItems(t)
+	id, _, _ := p.start()
+	p.agent("specify", `FAIL="You’ve hit your weekly limit"`)
+	p.step("failed", id, "specify")
+	want(t, "quota warning", get(p.ok("steps", "next", id), "still_without_quota.0.steps.0"), "specify")
+
+	p.list("not json")
+	v := p.step("failed", id, "specify")
+	want(t, "Haro rejected the list", get(v, "reason"), "invalid_items")
+	next := p.ok("steps", "next", id)
+	contains(t, "step can still be retried", get(next, "next"), "haro step run "+id+" specify")
+	want(t, "the finished CLI clears the warning", get(next, "still_without_quota.0.harness"), "")
+}
+
+func TestQuotaWarningForConsolidationRepair(t *testing.T) {
+	t.Parallel()
+	const step = "consolidate@t2"
+	p, id, main := parallelConflictProject(t, "\n    consolidate: {agents: [{harness: opencode}, {harness: claude}]}")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent(step, "echo joined > app.txt")
+	p.closed(id, step)
+	p.ok("step", "reopen", id, step, "--feedback", "repair the joined work")
+	p.agent(step, `if [ ! -f "$FAKE/quota-once" ]; then
+  touch "$FAKE/quota-once"
+  FAIL='Free usage limit reached.'
+else
+  echo repair > app.txt
+fi`)
+	v := p.step("awaiting_close", id, step)
+	want(t, "first consolidator ran out", get(v, "quota_used_up.agents.0.harness"), "opencode")
+	p.outsideCommit(main, "app.txt", "outside")
+	conflict := p.fails("join_conflict", "step", "complete", id, step)
+	next := p.ok("steps", "next", id)
+	contains(t, "budget exhausted", get(next, "next"), "haro step allow "+id+" "+step)
+	want(t, "no run offered", get(next, "still_without_quota.0.harness"), "")
+	p.ok("step", "allow", id, step)
+	next = p.ok("steps", "next", id)
+	contains(t, "repair run offered", get(next, "next"), "haro step run "+id+" "+step+" --detach")
+	want(t, "repair would meet the same limit", get(next, "still_without_quota.0.steps.0"), step)
+	p.write(filepath.Join(get(conflict, "error.details.worktree"), "app.txt"), "repaired by hand\n")
+	p.ok("step", "complete", id, step, "--accept-changes")
+}
+
 func TestQuotaFailureResetEvidence(t *testing.T) {
 	t.Parallel()
 	tomorrow := time.Now().UTC().Add(24 * time.Hour)
@@ -139,7 +186,7 @@ func TestQuotaFailureResetEvidence(t *testing.T) {
 	}{
 		{"matching resets", codexQuotaMessage, "", "rejected", at, time.Time{}, true, true},
 		{"different hour", codexQuotaMessage, "", "rejected", at.Add(time.Hour), time.Time{}, true, false},
-		{"no hour", "Quota exceeded", "", "allowed", at, time.Time{}, true, false},
+		{"no hour", "You've hit your usage limit. Try again later.", "", "allowed", at, time.Time{}, true, false},
 		{"silent", codexQuotaMessage, "quota-silent", "", at, time.Time{}, true, false},
 		{"different limits", codexQuotaMessage, "", "rejected", at, at.Add(time.Hour), true, false},
 		{"same reset", codexQuotaMessage, "", "", at, at, true, true},
@@ -177,7 +224,7 @@ steps:
 			}
 			p.agent("implement", fmt.Sprintf(`if [ ! -f "$FAKE/failed-once" ]; then
   touch "$FAKE/failed-once"
-  FAIL='%s'
+  FAIL=%q
 else
   %s
   FAIL='%s'

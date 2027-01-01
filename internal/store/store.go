@@ -123,12 +123,12 @@ type Attempt struct {
 	Feedback   string   `json:"feedback,omitempty"`
 	// Warning explains a worktree limitation or why consolidation needed a
 	// new session. It is kept in the attempt events.
-	Warning      string             `json:"warning,omitempty"`
-	CLIVersion   string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
-	QuotaUsedUp  *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
-	GaveWay      bool               `json:"-"` // the next attempt belongs to this run
-	AgentStarted bool               `json:"-"` // the CLI actually ran, after preparation
-	Denials      []string           `json:"denied_permissions,omitempty"`
+	Warning     string             `json:"warning,omitempty"`
+	CLIVersion  string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
+	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
+	GaveWay     bool               `json:"-"` // the next attempt belongs to this run
+	AgentExited bool               `json:"-"` // the CLI ran and exited on its own
+	Denials     []string           `json:"denied_permissions,omitempty"`
 	// Access lists what the agent needs the user to approve.
 	Access    []agent.Access `json:"access_requested,omitempty"`
 	CostUSD   float64        `json:"cost_usd,omitempty"`

@@ -138,7 +138,7 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 			if at.After(h.ended) {
 				h.failure, h.ended = a, at
 			}
-		} else if quotaClearedBy(a) {
+		} else if a.AgentExited && a.EndedAt != "" {
 			at, _ := time.Parse(time.RFC3339Nano, a.StartedAt)
 			if at.After(h.laterStart) {
 				h.laterStart = at
@@ -168,26 +168,6 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 		}
 	}
 	return warnings
-}
-
-func quotaClearedBy(a store.Attempt) bool {
-	if a.EndedAt == "" || a.Harness == "" {
-		return false
-	}
-	if a.Status == succeeded {
-		return true
-	}
-	if a.Status != failed {
-		return false
-	}
-	switch a.Reason {
-	case "agent_failed":
-		return a.AgentStarted
-	case accessNeeded, permissionDenied, reportedFailure, "invalid_result", "invalid_verdict":
-		return true // these outcomes come from a CLI run or the result it left
-	default:
-		return false
-	}
 }
 
 func (s *session) quotaWarnings(ctx context.Context, steps []quotaStep) ([]QuotaWarning, error) {
@@ -223,12 +203,12 @@ type attemptKey struct {
 }
 
 type attemptDetail struct {
-	Attempt      int                `json:"attempt"`
-	Warning      string             `json:"warning"`
-	CLIVersion   string             `json:"cli_version"`
-	QuotaUsedUp  *agent.QuotaUsedUp `json:"quota_used_up"`
-	GaveWay      bool               `json:"gave_way"`
-	AgentStarted bool               `json:"agent_started"`
+	Attempt     int                `json:"attempt"`
+	Warning     string             `json:"warning"`
+	CLIVersion  string             `json:"cli_version"`
+	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up"`
+	GaveWay     bool               `json:"gave_way"`
+	AgentExited bool               `json:"agent_exited"`
 }
 
 func readAttemptDetails(events []store.Event) map[attemptKey]attemptDetail {
@@ -246,7 +226,7 @@ func readAttemptDetails(events []store.Event) map[attemptKey]attemptDetail {
 		if ev.Type == "attempt_interrupted" {
 			// A runner can die between attempts. That closes the run while
 			// preserving the evidence of the CLI that already finished.
-			d.QuotaUsedUp, d.CLIVersion, d.AgentStarted = previous.QuotaUsedUp, previous.CLIVersion, previous.AgentStarted
+			d.QuotaUsedUp, d.CLIVersion, d.AgentExited = previous.QuotaUsedUp, previous.CLIVersion, previous.AgentExited
 		}
 		details[key] = d
 	}
@@ -258,7 +238,7 @@ func applyAttemptDetails(attempts []store.Attempt, details map[attemptKey]attemp
 		a := &attempts[i]
 		d := details[attemptKey{a.Step, a.Number}]
 		if a.Status != running {
-			a.CLIVersion, a.QuotaUsedUp, a.GaveWay, a.AgentStarted = d.CLIVersion, d.QuotaUsedUp, d.GaveWay, d.AgentStarted
+			a.CLIVersion, a.QuotaUsedUp, a.GaveWay, a.AgentExited = d.CLIVersion, d.QuotaUsedUp, d.GaveWay, d.AgentExited
 		}
 		if a.Warning == "" {
 			a.Warning = d.Warning

@@ -50,11 +50,19 @@ func TestQuotaAttemptInterruptedBetweenAgents(t *testing.T) {
 	events := []store.Event{
 		{Step: "implement", Type: "attempt_failed", Detail: []byte(`{"attempt":1,"gave_way":true,"quota_used_up":{}}`)},
 		{Step: "implement", Type: "attempt_interrupted", Detail: []byte(`{"attempt":1}`)},
+		{Step: "verify", Type: "attempt_failed", Detail: []byte(`{"attempt":1,"gave_way":true,"agent_exited":true}`)},
+		{Step: "verify", Type: "attempt_interrupted", Detail: []byte(`{"attempt":1}`)},
 	}
-	attempts := []store.Attempt{{Step: "implement", Number: 1, Status: failed, Harness: "codex"}}
+	attempts := []store.Attempt{
+		{Step: "implement", Number: 1, Status: failed, Harness: "codex"},
+		{Step: "verify", Number: 1, Status: failed, Harness: "codex"},
+	}
 	applyAttemptDetails(attempts, readAttemptDetails(events))
 	if attempts[0].QuotaUsedUp == nil || attempts[0].GaveWay {
 		t.Fatalf("unexpected interrupted attempt: %+v", attempts[0])
+	}
+	if !attempts[1].AgentExited || attempts[1].GaveWay {
+		t.Fatalf("runner interruption lost the completed CLI exit: %+v", attempts[1])
 	}
 }
 
@@ -68,24 +76,42 @@ func TestStillWithoutQuotaView(t *testing.T) {
 		reset                time.Time
 		first                string
 		want                 int
+		cliExited            bool
 	}{
-		{"unknown reset", "", "", 0, time.Time{}, "codex", 1},
-		{"expired", "", "", 0, now, "codex", 0},
-		{"success", succeeded, "", -time.Second, time.Time{}, "codex", 0},
-		{"another failure", failed, "agent_failed", -time.Second, time.Time{}, "codex", 0},
-		{"cancelled", cancelled, cancelled, -time.Second, time.Time{}, "codex", 1},
-		{"interrupted", interrupted, interrupted, -time.Second, time.Time{}, "codex", 1},
-		{"preparation failure", failed, "setup_failed", -time.Second, time.Time{}, "codex", 1},
-		{"timeout", failed, "timeout", -time.Second, time.Time{}, "codex", 1},
-		{"parallel earlier start", succeeded, "", -time.Hour, time.Time{}, "codex", 1},
-		{"first agent is fine", "", "", 0, time.Time{}, "claude", 0},
+		{"unknown reset", "", "", 0, time.Time{}, "codex", 1, false},
+		{"expired", "", "", 0, now, "codex", 0, false},
+		{"success", succeeded, "", -time.Second, time.Time{}, "codex", 0, true},
+		{"another failure", failed, "agent_failed", -time.Second, time.Time{}, "codex", 0, true},
+		{"agent stopped before exit", failed, "agent_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"permission needed", failed, accessNeeded, -time.Second, time.Time{}, "codex", 0, true},
+		{"permission denied", failed, permissionDenied, -time.Second, time.Time{}, "codex", 0, true},
+		{"reported failure", failed, reportedFailure, -time.Second, time.Time{}, "codex", 0, true},
+		{"invalid result", failed, "invalid_result", -time.Second, time.Time{}, "codex", 0, true},
+		{"invalid verdict", failed, "invalid_verdict", -time.Second, time.Time{}, "codex", 0, true},
+		{"invalid items", failed, "invalid_items", -time.Second, time.Time{}, "codex", 0, true},
+		{"unresolved conflicts", failed, "unresolved_conflicts", -time.Second, time.Time{}, "codex", 0, true},
+		{"snapshot failed", failed, "snapshot_failed", -time.Second, time.Time{}, "codex", 0, true},
+		{"future failure reason", failed, "another_reason", -time.Second, time.Time{}, "codex", 0, true},
+		{"cancelled", cancelled, cancelled, -time.Second, time.Time{}, "codex", 1, false},
+		{"interrupted", interrupted, interrupted, -time.Second, time.Time{}, "codex", 1, false},
+		{"preparation failure", failed, "setup_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"scratch failure", failed, "scratch_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"start failure", failed, "start_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"worktree failure", failed, "worktree_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"missing input", failed, "missing_artifact", -time.Second, time.Time{}, "codex", 1, false},
+		{"changed input", failed, "artifact_changed", -time.Second, time.Time{}, "codex", 1, false},
+		{"invalid artifact folder", failed, "invalid_artifacts", -time.Second, time.Time{}, "codex", 1, false},
+		{"command failure", failed, "command_failed", -time.Second, time.Time{}, "codex", 1, false},
+		{"timeout", failed, "timeout", -time.Second, time.Time{}, "codex", 1, false},
+		{"parallel earlier start", succeeded, "", -time.Hour, time.Time{}, "codex", 1, true},
+		{"first agent is fine", "", "", 0, time.Time{}, "claude", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := exhausted
 			a.QuotaUsedUp = &agent.QuotaUsedUp{ResetsAt: tc.reset}
 			attempts := []store.Attempt{a}
 			if tc.status != "" {
-				attempts = append(attempts, store.Attempt{Harness: "codex", Model: "m", Status: tc.status, Reason: tc.reason, AgentStarted: true, StartedAt: stamp(tc.start), EndedAt: stamp(0)})
+				attempts = append(attempts, store.Attempt{Harness: "codex", Model: "m", Status: tc.status, Reason: tc.reason, AgentExited: tc.cliExited, StartedAt: stamp(tc.start), EndedAt: stamp(0)})
 			}
 			got := stillWithoutQuota(attempts, []quotaStep{{"next", []workflow.Candidate{{Harness: tc.first, Model: "m"}, {Harness: "codex", Model: "m"}}}}, now)
 			if len(got) != tc.want {
