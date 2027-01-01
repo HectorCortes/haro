@@ -16,7 +16,7 @@ Haro takes a task through a workflow, such as design, implementation and verific
 
 You need git and at least one of the supported agent CLIs, already signed in.
 
-Install with the Go toolchain (Go 1.25+):
+Install with the Go toolchain (Go 1.26+):
 
 ```sh
 go install github.com/HectorCortes/haro@latest
