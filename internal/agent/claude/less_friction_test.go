@@ -30,6 +30,7 @@ func TestScratchGitLocations(t *testing.T) {
 	git(h.scratch, "init", repo)
 	git(h.scratch, "init", "--bare", "bare")
 	git(repo, "remote", "add", "user", h.worktree)
+	git(repo, "remote", "add", "origin", "https://example.org/repo")
 	git(h.scratch, "init", "worktree-outside")
 	git(filepath.Join(h.scratch, "worktree-outside"), "config", "core.worktree", h.worktree)
 	git(h.worktree, "worktree", "add", "--detach", filepath.Join(h.scratch, "linked"))
@@ -51,18 +52,20 @@ func TestScratchGitLocations(t *testing.T) {
 		{"git -C $S/worktree-outside commit", "deny"},
 		{"git -C $S/linked commit", "deny"},
 		{"git -C $S/repo --git-dir=.git --work-tree=. commit", "allow"},
+		{"git --git-dir=$S/repo/.git --work-tree=$S/repo commit", "allow"},
+		{"git -C $S/repo --git-dir=$W/.git --work-tree=$W commit", "deny"},
 		{"GIT_CONFIG_GLOBAL=/dev/null git -C $S/repo commit", "allow"},
-		{"GIT_INDEX_FILE=$W/index git -C $S/repo add a", "deny"},
-		{"cd $S/missing; git commit", "deny"},
-		{"cd $S/missing; sh -c 'git commit'", "deny"},
-		{"false && cd $S/repo; git commit", "deny"},
-		{"false &&\ncd $S/repo\ngit commit", "deny"},
-		{"false && mkdir $S/new; cd $S/new; git commit", "deny"},
-		{"mkdir $S/missing/child; cd $S/missing/child; git commit", "deny"},
-		{"git -C $S/missing init $S/new; cd $S/new; git commit", "deny"},
-		{"cd $S/repo & git commit", "deny"},
-		{"cd $S/repo | git commit", "deny"},
-		{"true || cd $S/repo && git commit", "deny"},
+		{"GIT_INDEX_FILE=$W/index git -C $S/repo add a", "allow"},
+		{"cd $S/missing; git commit", "allow"},
+		{"cd $S/missing; sh -c 'git commit'", "allow"},
+		{"false && cd $S/repo; git commit", "allow"},
+		{"false &&\ncd $S/repo\ngit commit", "allow"},
+		{"false && mkdir $S/new; cd $S/new; git commit", "allow"},
+		{"mkdir $S/missing/child; cd $S/missing/child; git commit", "allow"},
+		{"git -C $S/missing init $S/new; cd $S/new; git commit", "allow"},
+		{"cd $S/repo & git commit", "allow"},
+		{"cd $S/repo | git commit", "allow"},
+		{"true || cd $S/repo && git commit", "allow"},
 		{"cd $S/missing && git commit", "allow"},
 		{"cd $S/missing &&\ngit commit", "allow"},
 		{"mkdir -p $S/b\ncd $S/b\ngit init", "allow"},
@@ -70,22 +73,38 @@ func TestScratchGitLocations(t *testing.T) {
 		{"mkdir -p $S/e && cd $S/e && git init\ngit add .", "allow"},
 		{"git init $S/d; cd $S/d; git status; git commit -m x", "allow"},
 		{"git clone $W $S/c; cd $S/c; git commit", "allow"},
-		{"cp -r $S/cop* $S/new && cd $S/new && git commit", "deny"},
+		{"cp -r $S/cop* $S/new && cd $S/new && git commit", "allow"},
 		{"cp $W/testdata/*.go $S; git -C $S init", "allow"},
 		{"cp \"$UNKNOWN\" $S; git -C $S init", "allow"},
 		{"cd $S/repo && git config --global user.name x", "deny"},
-		{"echo --global user.name x | xargs git -C $S/repo config", "deny"},
+		{"echo --global user.name x | xargs git -C $S/repo config", "allow"},
 		{"cd $S/repo && git config --file=$W/config user.name x", "deny"},
 		{"cd $S/repo && git config --local user.name x", "allow"},
-		{"cd $S/repo && git config core.worktree $W", "deny"},
-		{"cd $S/repo && git init --separate-git-dir=$W/git", "deny"},
-		{"cd $S/repo && git maintenance start", "deny"},
-		{"cd $S/bare && git send-pack $W", "deny"},
+		{"cd $S/repo && git config core.worktree $W", "allow"},
+		{"cd $S/repo && git init --separate-git-dir=$W/git", "allow"},
+		{"cd $S/repo && git maintenance start", "allow"},
+		{"cd $S/bare && git send-pack $W", "allow"},
 		{"cd $S/bare && git push -o logging $W HEAD:main", "deny"},
 		{"cd $S/bare && git push $S/rewrite HEAD:main", "allow"},
-		{"cd $S/repo && git send-pack user", "deny"},
+		{"cd $S/repo && git send-pack user", "allow"},
 		{"cd $S/copy && git commit", "deny"},
 		{"cp -r $S/copy $S/new && cd $S/new && git commit", "deny"},
+		{"cp -r $S/copy/ $S/new && git -C $S/new commit", "deny"},
+		{`cd $S/copy; cp -r . $S/new; git -C $S/new commit`, "deny"},
+		{`cd $S/copy; cp -r "$PWD" $S/new; git -C $S/new commit`, "deny"},
+		{`cd $S/copy; cp -r "$(pwd)" $S/new; git -C $S/new commit`, "deny"},
+		{"cp -r $S/copy $S/new; git -C $S/repo commit", "allow"},
+		{"cp -r $S/copy/.g* $S/repo; git -C $S/repo commit", "deny"},
+		{"cd $S/repo && git archive --remote=origin HEAD", "allow"},
+		{"cd $S/repo && git cat-file --filters HEAD:a", "allow"},
+		{"cd $S/repo && git rev-list --output=$W/file HEAD", "allow"},
+		{"cd $S/repo && git clone $S/alternate $W/another", "allow"},
+		{"cd $S/repo && git push unknown HEAD", "allow"},
+		{"cd $S/repo && git push https://example.org/repo HEAD", "allow"},
+		{"cd $S/repo && git push user HEAD", "deny"},
+		{"cd $S/repo && git push origin HEAD", "allow"},
+		{"cd $S/linked && git config --local --get user.name", "allow"},
+		{"cd $S/linked && git status", "allow"},
 	} {
 		line := strings.NewReplacer("$S", filepath.ToSlash(h.scratch), "$W", filepath.ToSlash(h.worktree)).Replace(tc.line)
 		data, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": line}})
@@ -104,11 +123,44 @@ func TestScratchGitLocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := agent.Invocation{Worktree: h.worktree, Scratch: nestedScratch, AnyCommand: true}
-	line := "mkdir -p " + filepath.ToSlash(nestedScratch) + "/new && git -C " + filepath.ToSlash(nestedScratch) + "/new commit"
+	line := "git -C " + filepath.ToSlash(nestedScratch) + " commit"
 	data, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": line}})
 	out := string(Adapter{}.Hook(hookArg(in), data))
 	if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "outside scratch") {
 		t.Fatalf("Git would discover the parent repository: %s", out)
+	}
+}
+
+func TestScratchGitDenialAdvice(t *testing.T) {
+	t.Parallel()
+	h := newHook(t)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = h.worktree
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "start")
+	git("worktree", "add", "--detach", filepath.Join(h.scratch, "linked"))
+	git("init", filepath.Join(h.scratch, "repo"))
+	git("-C", filepath.Join(h.scratch, "repo"), "remote", "add", "user", h.worktree)
+	for _, tc := range []struct{ line, check, advice string }{
+		{"git -C $S/linked commit", "common directory or worktree is outside scratch", "Use git -C with a standalone repository"},
+		{"cp -r $S/linked $S/copy && git -C $S/copy commit", "an earlier copy brings a .git file or link", "Clone the source into a fresh folder"},
+		{"git -C $S/repo config --system user.name x", "configuration is outside scratch", "Use git config --local"},
+		{"git -C $S/repo push user HEAD", "push destination is a local repository outside scratch", "Push to a local repository inside scratch"},
+		{"git -C $W commit", "does not allow git commit", "use git -C with a path inside scratch"},
+	} {
+		line := strings.NewReplacer("$S", filepath.ToSlash(h.scratch), "$W", filepath.ToSlash(h.worktree)).Replace(tc.line)
+		in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
+		data, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": line}})
+		out := string(Adapter{}.Hook(hookArg(in), data))
+		if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, tc.check) || !strings.Contains(out, tc.advice) {
+			t.Errorf("%s: expected denial with %q and %q, got %s", tc.line, tc.check, tc.advice, out)
+		}
 	}
 }
 
@@ -122,7 +174,7 @@ func TestScratchGitInheritedConfig(t *testing.T) {
 	in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
 	for command, want := range map[string]string{
 		"git -C " + h.scratch + " init":                                  "allow",
-		"GIT_CONFIG_GLOBAL=" + config + " git -C " + h.scratch + " init": "deny",
+		"GIT_CONFIG_GLOBAL=" + config + " git -C " + h.scratch + " init": "allow",
 	} {
 		input, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
 		if out := string(Adapter{}.Hook(hookArg(in), input)); !strings.Contains(out, `"permissionDecision":"`+want+`"`) {
@@ -195,6 +247,8 @@ func TestReadGitArchiveWithoutAnyCommand(t *testing.T) {
 		{"git rev-list --count HEAD", []string{"rev-list", "--count", "HEAD"}},
 		{"git cat-file -t HEAD", []string{"cat-file", "-t", "HEAD"}},
 		{"git describe --always HEAD", []string{"describe", "--always", "HEAD"}},
+		{"git describe --always --abbrev", []string{"describe", "--always", "--abbrev"}},
+		{"git describe --always --abbrev=12 HEAD", []string{"describe", "--always", "--abbrev=12", "HEAD"}},
 		{"git for-each-ref --format=%(refname)", []string{"for-each-ref", "--format=%(refname)"}},
 		{"git for-each-ref --merged", []string{"for-each-ref", "--merged"}},
 		{"git branch --show-current", []string{"branch", "--show-current"}},

@@ -34,7 +34,7 @@ func DefaultGit(git []string) bool {
 }
 
 // ScratchGitNote describes the exception applied by the Claude and Codex hooks.
-const ScratchGitNote = " You can use git without asking for a repository inside scratch. You can create and enter a scratch folder in the same script. Use full paths or assign them to shell variables. If the folder is uncertain, join cd to git with && or use git -C. Commands forbidden by the project or affecting a repository or settings outside scratch still need approval."
+const ScratchGitNote = " You can use Git in a repository inside scratch, including scripts that use variables or create and enter a repository. Haro asks when it can identify a change outside scratch, global or system Git configuration, or a copied .git file or link at the destination. The project's existing Git and forbidden command rules still apply."
 
 // Ways to use a folder.
 const (
@@ -60,6 +60,8 @@ type Access struct {
 	// Also has the other paths of a denial that names several. The CLI may
 	// already let the agent use some of them.
 	Also []string `yaml:"-" json:"-"`
+	// SearchPath is the explicit base of a search, which can also name a file.
+	SearchPath string `yaml:"-" json:"-"`
 	// MissingFolder is used to describe a new folder in the approval question.
 	MissingFolder bool `yaml:"-" json:"-"`
 }

@@ -338,14 +338,17 @@ func (p *parser) Line(line []byte) {
 		if command, _ := d.Input["command"].(string); d.Tool == "Bash" && command != "" {
 			p.res.Denied[denial] = agent.Access{Command: command, Mode: agent.Run}
 		} else if file := target(d.Tool, d.Input); file != "" {
-			mode := ""
+			access := agent.Access{Path: file}
 			switch d.Tool {
 			case "Read", "Glob", "Grep":
-				mode = agent.Read
+				access.Mode = agent.Read
 			case "Edit", "Write", "MultiEdit", "NotebookEdit":
-				mode = agent.Write
+				access.Mode = agent.Write
 			}
-			p.res.Denied[denial] = agent.Access{Path: file, Mode: mode}
+			if d.Tool == "Glob" || d.Tool == "Grep" {
+				access.SearchPath, _ = d.Input["path"].(string)
+			}
+			p.res.Denied[denial] = access
 		}
 	}
 	if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {

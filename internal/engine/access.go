@@ -190,6 +190,15 @@ func (s *session) denied(harness string, res agent.Result, access []agent.Access
 			continue
 		}
 		file, ok := res.Denied[d]
+		if file.SearchPath != "" {
+			base := file.SearchPath
+			if !filepath.IsAbs(base) {
+				base = filepath.Join(s.active().Dir, base)
+			}
+			if _, err := os.Stat(base); os.IsNotExist(err) {
+				file.Path = filepath.Clean(base) + string(filepath.Separator)
+			}
+		}
 		for _, f := range s.missing(file, access, scratch) {
 			list = append(list, denial{d, f, ok})
 		}

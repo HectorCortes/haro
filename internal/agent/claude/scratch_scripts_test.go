@@ -15,6 +15,13 @@ import (
 
 func TestScratchScripts(t *testing.T) {
 	t.Parallel()
+	// Snapshot of the hook before the positive-evidence rule. The original
+	// 50 scripts and the variable subshell were allowed in that run.
+	previousDenials := map[string]bool{
+		"for-loop": true, "while-loop": true, "conditional": true, "brace-group": true,
+		"function": true, "xargs": true, "copy-visible-files": true, "init-inline-config": true,
+		"clone-recurse-submodules": true, "scratch-below-repository": true,
+	}
 	for _, tc := range []struct{ name, script string }{
 		{"mkdir-newlines", "mkdir -p @S@/b\ncd @S@/b\ngit init"},
 		{"mkdir-semicolons", "mkdir @S@/c; cd @S@/c; git init"},
@@ -66,9 +73,26 @@ func TestScratchScripts(t *testing.T) {
 		{"log-tee", "git -C @S@/r log --oneline | tee @S@/log"},
 		{"archive", "git -C @S@/r archive --format=tar -o @S@/tree.tar HEAD"},
 		{"gc", "git -C @S@/r gc"},
+		{"for-loop", "for repo in @S@/r; do git -C \"$repo\" branch trial; done"},
+		{"while-loop", "cd @S@; while test ! -d loop; do mkdir loop; git -C loop init; done"},
+		{"conditional", "if cd @S@/r; then git branch trial; fi"},
+		{"brace-group", "{ cd @S@/r; git branch trial; }"},
+		{"subshell-variable", "(R=@S@/r; cd \"$R\"; git branch trial)"},
+		{"function", "sample() { cd \"$1\"; git branch trial; }; sample @S@/r"},
+		{"xargs", "printf '%s\\n' @S@/r | xargs -I % git -C % branch trial"},
+		{"copy-visible-files", "cd @S@/r; mkdir ../new; cp -r ./* ../new; cd ../new; git init; git add ."},
+		{"init-inline-config", "git -c init.defaultBranch=trial init @S@/new; git -C @S@/new add ."},
+		{"clone-recurse-submodules", "git clone --recurse-submodules @W@ @S@/new; git -C @S@/new branch trial"},
+		{"scratch-below-repository", "cd @S@; git init new; cd new; git commit --allow-empty -m scratch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHook(t)
+			if tc.name == "scratch-below-repository" {
+				h.scratch = filepath.Join(h.worktree, "nested")
+				if err := os.Mkdir(h.scratch, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			repo := filepath.Join(h.scratch, "r")
 			sample := filepath.Join(h.worktree, "testdata", "sample.go")
 			env := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
@@ -87,6 +111,7 @@ func TestScratchScripts(t *testing.T) {
 			run(h.worktree, "git", "init", "-b", "main")
 			run(h.worktree, "git", "commit", "--allow-empty", "-m", "original")
 			before := run(h.worktree, "git", "show-ref")
+			config := run(h.worktree, "git", "config", "--local", "--list")
 			run(h.worktree, "git", "clone", h.worktree, repo)
 			if err := os.Mkdir(filepath.Dir(sample), 0o755); err != nil {
 				t.Fatal(err)
@@ -103,12 +128,18 @@ func TestScratchScripts(t *testing.T) {
 			in := agent.Invocation{Worktree: h.worktree, Scratch: h.scratch, AnyCommand: true}
 			input, _ := json.Marshal(map[string]any{"cwd": h.worktree, "tool_name": "Bash", "tool_input": map[string]string{"command": script}})
 			decision := string(Adapter{}.Hook(hookArg(in), input))
-			if !strings.Contains(decision, `"permissionDecision":"allow"`) {
-				t.Errorf("hook denied %s: %s", tc.script, decision)
+			allowed := strings.Contains(decision, `"permissionDecision":"allow"`)
+			if !allowed && !previousDenials[tc.name] {
+				t.Errorf("previously allowed script now asks: %s: %s", tc.script, decision)
+			} else if !allowed {
+				t.Errorf("ordinary scratch script still asks: %s: %s", tc.script, decision)
 			}
 			run(h.worktree, "bash", "-e", "-o", "pipefail", "-c", script)
 			if after := run(h.worktree, "git", "show-ref"); after != before {
 				t.Fatalf("the user's refs changed: %s", after)
+			}
+			if after := run(h.worktree, "git", "config", "--local", "--list"); after != config {
+				t.Fatalf("the user's Git config changed: %s", after)
 			}
 		})
 	}

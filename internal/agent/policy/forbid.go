@@ -16,24 +16,19 @@ import (
 // run anything: this is a reminder for the agent, not a barrier. With changed,
 // something before the line may alter what an approved command does.
 func (p Policy) forbidden(cwd, command string, changed bool) (why string) {
-	return p.forbiddenLine(cwd, command, changed, nil, false)
+	return p.forbiddenLine(cwd, command, changed, false, nil)
 }
 
-func (p Policy) forbiddenLine(cwd, command string, changed bool, inherited []string, copied bool) (why string) {
-	variables := slices.Clone(inherited)
-	visit := func(c shell.Simple) {
+func (p Policy) forbiddenLine(cwd, command string, changed, repository bool, copies []string) (why string) {
+	shell.Each(cwd, command, changed, func(c shell.Simple) {
 		if why != "" || p.approvedPart(c) {
 			return
 		}
-		script := c.Script
-		env := slices.Clone(variables)
+		other := repository
 		for len(c.Words) > 0 {
 			word := c.Words[0]
 			if slices.Contains(shell.ShellWords, word) {
 				c.Words = c.Words[1:]
-				if script != nil {
-					script.Words = script.Words[1:]
-				}
 				if p.approvedPart(c) {
 					return
 				}
@@ -42,42 +37,30 @@ func (p Policy) forbiddenLine(cwd, command string, changed bool, inherited []str
 			if !shell.Assignment.MatchString(word) {
 				break
 			}
-			env = append(env, word)
+			other = other || chooses.MatchString(word)
 			c.Words, c.Plain = c.Words[1:], false
-			if script != nil {
-				script.Words = script.Words[1:]
-			}
 		}
 		if len(c.Words) == 0 || shell.SetsVariables(c.Words) {
-			variables = append(env, c.Words...)
+			repository = other || slices.ContainsFunc(c.Words, chooses.MatchString)
 			return
 		}
-		var changesGitCall bool
-		for why = p.forbiddenCall(c, env, copied, changesGitCall); why == ""; why = p.forbiddenCall(c, env, copied, changesGitCall) {
-			if script != nil {
-				copied = copied || copiesGitFile(*script)
+		wrapped := false
+		for why = p.forbiddenCall(c, other, wrapped, copies); why == ""; why = p.forbiddenCall(c, other, wrapped, copies) {
+			if p.Any && p.Scratch != "" {
+				copies = append(copies, p.copiedGitFiles(c)...)
 			}
 			rest, assignments, same := unwrap(c.Words)
 			if len(rest) == 0 {
 				return
 			}
-			wrapper := filepath.Base(c.Words[0])
-			changesGitCall = changesGitCall || wrapper == "xargs" || wrapper == "sudo"
-			if script != nil {
-				script.Words = script.Words[len(c.Words)-len(rest):]
-			}
+			wrapped = wrapped || filepath.Base(c.Words[0]) == "xargs"
 			c.Words, c.Plain = rest, c.Plain && same
-			env = append(env, assignments...)
+			other = other || slices.ContainsFunc(assignments, chooses.MatchString)
 			if p.approvedPart(c) {
 				return
 			}
 		}
-	}
-	if p.Any && p.Scratch != "" {
-		shell.EachScratch(cwd, command, changed, p.Scratch, visit)
-	} else {
-		shell.Each(cwd, command, changed, visit)
-	}
+	})
 	return why
 }
 
@@ -88,27 +71,18 @@ func (p Policy) approvedPart(c shell.Simple) bool {
 	return p.Any && c.Plain && slices.Contains(p.ApprovedParts, part(c))
 }
 
-func (p Policy) forbiddenCall(c shell.Simple, env []string, copied, changesGitCall bool) string {
+func (p Policy) forbiddenCall(c shell.Simple, repository, wrapped bool, copies []string) string {
 	words, name := c.Words, filepath.Base(c.Words[0])
 	texts := []string{strings.Join(words, " "), strings.Join(append([]string{name}, words[1:]...), " ")}
-	var gitCommand string
-	var gitArgs []string
-	cwd := c.Cwd
-	if c.MaybeCwd {
-		cwd = ""
-	}
-	if c.Script != nil {
-		cwd = c.Script.Cwd
-		if c.Script.MaybeCwd {
-			cwd = ""
-		}
-	}
+	var gitCommand, dir string
+	var gitArgs, globals []string
+	var plain bool
 	switch {
 	case name == "eval":
-		return p.forbiddenLine(cwd, strings.Join(words[1:], " "), !c.Plain, env, copied)
+		return p.forbiddenLine(c.Cwd, strings.Join(words[1:], " "), !c.Plain, repository, copies)
 	case slices.Contains(shells, name):
 		if i := slices.IndexFunc(words, shellCommand.MatchString); i > 0 && i+1 < len(words) {
-			if why := p.forbiddenLine(cwd, words[i+1], !c.Plain, env, copied); why != "" {
+			if why := p.forbiddenLine(c.Cwd, words[i+1], !c.Plain, repository, copies); why != "" {
 				return why
 			}
 		}
@@ -123,34 +97,40 @@ func (p Policy) forbiddenCall(c shell.Simple, env []string, copied, changesGitCa
 		}
 		texts = append(texts, "gh "+strings.Join(rest, " "))
 	case name == "git":
-		sub, args, dir, plain := gitCall(words[1:], c.Cwd)
-		texts = append(texts, strings.Join(append([]string{"git", sub}, args...), " "))
-		limited := (p.Any || len(p.Git) == 0) && !slices.Equal(p.Git, []string{agent.GitAll})
-		listed := slices.Contains(p.Git, sub)
-		if p.Any && listed && p.Consult && !slices.Contains(agent.GitRead, sub) {
-			listed = plain && !c.MaybeCwd && !changesGitCall && p.gitRead(sub, args, dir)
-		}
-		if (limited || p.Any) && sub != "" && !listed && !slices.Equal(p.Git, []string{agent.GitAll}) {
-			gitCommand, gitArgs = sub, args
-		}
+		gitCommand, gitArgs, dir, plain = gitCall(words[1:], c.Cwd)
+		texts = append(texts, strings.Join(append([]string{"git", gitCommand}, gitArgs...), " "))
+		globals = words[1 : len(words)-len(gitArgs)]
 	}
 	for _, pattern := range p.Forbid {
 		if slices.ContainsFunc(texts, func(t string) bool { return matchCommand(pattern, t) }) {
 			return "The project forbids " + pattern + " without the user's approval."
 		}
 	}
-	if gitCommand != "" {
-		if p.Any && p.Scratch != "" {
-			if changesGitCall {
-				return "Git " + gitCommand + " needs the user's approval because the wrapper can change Git's arguments or environment. " + useScratchGit
-			}
-			if c.Script != nil {
-				c = *c.Script
-				gitArgs = c.Words[len(c.Words)-len(gitArgs):]
-			}
-			return p.scratchGit(c, gitCommand, gitArgs, env, copied)
+	if gitCommand == "" || slices.Equal(p.Git, []string{agent.GitAll}) {
+		return ""
+	}
+	listed := slices.Contains(p.Git, gitCommand)
+	if listed && !p.Consult {
+		return ""
+	}
+	if p.Any && listed && p.Consult && !slices.Contains(agent.GitRead, gitCommand) {
+		listed = plain && p.gitRead(gitCommand, gitArgs, dir)
+	}
+	if p.Any && p.Scratch != "" {
+		r, known := scratchGitLocation(c.Cwd, globals[:len(globals)-1])
+		if wrapped && (r.dir != c.Cwd || !known) {
+			r.dir = "" // xargs can supply the location.
 		}
-		return "The project does not allow git " + gitCommand + " without the user's approval."
+		if p.scratchLocation(r) || r.dir == "" || p.initializesScratch(r.dir, gitCommand, gitArgs) {
+			return p.scratchGit(r, gitCommand, gitArgs, copies, known && !repository && !wrapped)
+		}
+	}
+	if !listed && (p.Any || len(p.Git) == 0) {
+		reason := "The project does not allow git " + gitCommand + " without the user's approval."
+		if p.Any && p.Scratch != "" {
+			reason += " For sample repositories, use git -C with a path inside scratch."
+		}
+		return reason
 	}
 	return ""
 }

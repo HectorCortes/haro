@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"context"
 	"errors"
 	"net/url"
 	"os"
@@ -9,360 +8,349 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/agent/shell"
 )
 
-const useScratchGit = "Use git -C with the full path of a repository in your scratch folder."
-
 type scratchRepo struct {
-	dir          string
-	options, env []string
+	dir     string
+	options []string
 }
 
 func (r scratchRepo) run(args ...string) ([]byte, error) {
-	return runGit(r.dir, r.env, append(slices.Clone(r.options), args...)...)
-}
-
-func runGit(dir string, env []string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager"}, args...)...)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), append([]string{"LC_ALL=C"}, env...)...)
-	cmd.WaitDelay = 100 * time.Millisecond
+	cmd := exec.Command("git", append(append([]string{"--no-pager"}, r.options...), args...)...)
+	cmd.Dir = r.dir
 	return cmd.Output()
 }
 
-func gitExit(err error, code int) bool {
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == code
+func literalGitPath(dir, value string) bool {
+	return value != "" && !shell.Unknown(dir, value) && !strings.ContainsAny(value, "*?[{")
 }
 
-func safeGitEnv(word string) bool {
-	name, value, _ := strings.Cut(word, "=")
-	return name == "GIT_CONFIG_NOSYSTEM" ||
-		(name == "GIT_CONFIG_GLOBAL" || name == "GIT_CONFIG_SYSTEM") && value == "/dev/null"
-}
-
-// scratchGit checks the repository Git would use and the few commands that
-// commonly change a second repository or global settings.
-func (p Policy) scratchGit(c shell.Simple, name string, args, env []string, copied bool) string {
-	deny := func(check, alternative string) string {
-		return "Git " + name + " needs the user's approval because " + check + ". " + alternative
-	}
-	r := scratchRepo{dir: c.Cwd}
-	if c.MaybeCwd {
-		r.dir = ""
-	}
-	for _, setting := range env {
-		if !chooses.MatchString(setting) {
-			continue
-		}
-		if !safeGitEnv(setting) {
-			key, _, _ := strings.Cut(setting, "=")
-			return deny(key+" selects Git's repository or configuration", "Remove "+key+" and use literal -C, --git-dir or --work-tree paths inside scratch.")
-		}
-		r.env = append(r.env, setting)
-	}
-
-	globals := c.Words[1 : len(c.Words)-len(args)-1]
-	for i := 0; i < len(globals); i++ {
-		word := globals[i]
-		opt, value, attached := strings.Cut(word, "=")
+// scratchGitLocation uses only Git's literal global options. Its result can
+// locate a command even when there is too little information for a probe.
+func scratchGitLocation(cwd string, options []string) (r scratchRepo, known bool) {
+	r.dir, known = cwd, true
+	for i := 0; i < len(options); i++ {
+		opt, value, attached := strings.Cut(options[i], "=")
 		switch opt {
 		case "--no-pager", "--paginate":
 			continue
 		case "--bare":
 			r.options = append(r.options, opt)
 			continue
-		case "--config-env":
-			return deny("--config-env selects Git's configuration from a variable", useScratchGit)
-		case "-C", "--git-dir", "--work-tree", "-c":
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
 			if !attached {
 				i++
-				if i == len(globals) {
-					return deny("Git's location options are incomplete", useScratchGit)
+				if i == len(options) {
+					return r, false
 				}
-				value = globals[i]
+				value = options[i]
 			}
 		default:
-			return deny("Git's location options could not be checked", useScratchGit)
+			known = false
+			continue
 		}
 		switch opt {
 		case "-C":
-			if !literalGitPath(r.dir, value) {
-				return deny("the -C folder is not literal", useScratchGit)
-			}
-			if value != "" {
+			if literalGitPath(r.dir, value) {
 				r.dir = shell.Resolve(r.dir, value)
+				info, err := os.Stat(r.dir)
+				known = known && err == nil && info.IsDir()
+			} else if value != "" {
+				r.dir, known = "", false
 			}
 		case "-c":
-			// A dynamic author or alias does not select the repository.
-			key, _, _ := strings.Cut(strings.ToLower(value), "=")
-			if literalGitArg(value) {
-				r.options = append(r.options, opt, value)
-			} else if !literalGitArg(key) || strings.HasPrefix(key, "core.") || strings.HasPrefix(key, "include") {
-				return deny("a variable selects Git's configuration", useScratchGit)
-			}
+			known = known && literalGitArg(value)
+			r.options = append(r.options, opt, value)
+		case "--config-env":
+			known = false
 		default:
-			if !literalGitPath(r.dir, value) {
-				return deny("the Git location or configuration is not literal", useScratchGit)
-			}
+			known = known && literalGitArg(value)
 			r.options = append(r.options, opt+"="+value)
 		}
 	}
-	dest := shell.GitDestination(r.dir, append([]string{name}, args...))
-	explicitDestination := dest != "" && len(args) != 0 && len(r.options) == 0 && p.scratch(dest)
-	if c.MaybeCwd && r.dir == "" && !explicitDestination {
-		return deny("the preceding cd could fail or resolve to another folder", "Join a literal cd in scratch to git with &&, or use git -C with the full scratch path.")
+	return r, known && r.dir != ""
+}
+
+// A destination in scratch can be initialized from the worktree.
+func (p Policy) initializesScratch(dir, name string, args []string) bool {
+	if len(args) == 0 || name != "init" && (name != "clone" || len(args) < 2) {
+		return false
 	}
-	if !p.scratch(r.dir) && !explicitDestination {
-		return deny("its working directory is outside scratch or unknown", useScratchGit)
-	}
-	for i, option := range r.options {
+	dest := args[len(args)-1]
+	return literalGitPath(dir, dest) && p.scratch(shell.Resolve(dir, dest))
+}
+
+func (p Policy) scratchLocation(r scratchRepo) bool {
+	return p.scratch(r.dir) || slices.ContainsFunc(r.options, func(option string) bool {
 		key, path, _ := strings.Cut(option, "=")
-		if key == "--git-dir" || key == "--work-tree" {
-			path = shell.Resolve(r.dir, path)
-			if !p.scratch(path) {
-				return deny(key+" points outside scratch", useScratchGit)
+		return (key == "--git-dir" || key == "--work-tree") && literalGitPath(r.dir, path) && p.scratch(shell.Resolve(r.dir, path))
+	})
+}
+
+// scratchGit is a guide against accidents. Unresolved locations, arguments and
+// repository probes do not require approval.
+func (p Policy) scratchGit(r scratchRepo, name string, args, copies []string, probe bool) string {
+	deny := func(check, alternative string) string {
+		return "Git " + name + " needs the user's approval because " + check + ". " + alternative
+	}
+	if name == "config" && p.externalConfig(r.dir, args) {
+		return deny("the selected configuration is outside scratch", "Use git config --local or --file with a path inside scratch.")
+	}
+	if name == "push" && p.externalPush(r, args, probe) {
+		return deny("the push destination is a local repository outside scratch", "Push to a local repository inside scratch.")
+	}
+	if !p.changesRepository(name, args, r.dir) {
+		return ""
+	}
+	if r.dir != "" && slices.ContainsFunc(copies, func(path string) bool { return inside(r.dir, path) }) {
+		return deny("an earlier copy brings a .git file or link into this destination", "Clone the source into a fresh folder in scratch, then run Git there.")
+	}
+	if probe && p.externalRepository(r) {
+		return deny("Git's directory, common directory or worktree is outside scratch", "Use git -C with a standalone repository cloned or initialized inside scratch.")
+	}
+	return ""
+}
+
+func (p Policy) changesRepository(name string, args []string, dir string) bool {
+	switch name {
+	case "branch", "tag":
+		return !p.gitRead(name, args, dir)
+	case "config":
+		for _, arg := range args {
+			if slices.Contains([]string{"get", "list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}, arg) {
+				return false
 			}
-			r.options[i] = key + "=" + path
+			if !strings.HasPrefix(arg, "-") {
+				break
+			}
 		}
+		return len(args) > 0
+	case "remote":
+		return len(args) > 0 && slices.Contains([]string{"add", "rename", "remove", "rm", "set-head", "set-branches", "set-url", "prune", "update"}, args[0])
+	case "worktree":
+		return len(args) > 0 && slices.Contains([]string{"add", "lock", "move", "prune", "remove", "repair", "unlock"}, args[0])
+	case "stash":
+		return len(args) == 0 || !slices.Contains([]string{"list", "show"}, args[0])
+	case "reflog":
+		return len(args) > 0 && slices.Contains([]string{"delete", "drop", "expire", "write"}, args[0])
+	case "symbolic-ref":
+		operands := 0
+		for _, arg := range args {
+			if arg == "-d" || arg == "--delete" {
+				return true
+			}
+			if !strings.HasPrefix(arg, "-") {
+				operands++
+			}
+		}
+		return operands > 1
+	default:
+		return slices.Contains([]string{
+			"add", "am", "apply", "bisect", "checkout", "cherry-pick", "clean", "commit",
+			"fetch", "gc", "maintenance", "merge", "mv", "notes", "prune", "pull", "push",
+			"rebase", "receive-pack", "repack", "replace", "reset", "restore",
+			"revert", "rm", "send-pack", "sparse-checkout", "submodule", "switch",
+			"update-index", "update-ref", "write-tree",
+		}, name)
 	}
-	repository := r
-	if explicitDestination {
-		repository.dir = dest
+}
+
+func (p Policy) externalRepository(r scratchRepo) bool {
+	if info, err := os.Stat(r.dir); err != nil || !info.IsDir() {
+		return false
 	}
-	hasRepo, why := p.scratchRepository(repository)
-	if why != "" {
-		return deny(why, useScratchGit)
+	// Git prints the first three answers even in a bare repository, where
+	// --show-toplevel fails.
+	out, err := r.run("rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--show-toplevel")
+	paths := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	switch {
+	case err == nil && len(paths) == 4:
+		paths = []string{paths[0], paths[1], paths[3]}
+	case len(paths) == 3 && paths[2] == "true":
+		paths = paths[:2]
+	default:
+		return false
 	}
-	if !hasRepo && copied {
-		return deny("an earlier copy or move can bring in a .git file or link", "Create a fresh repository with git init or git clone in scratch.")
+	return slices.ContainsFunc(paths, func(path string) bool {
+		return filepath.IsAbs(path) && !p.scratch(agent.Real(path))
+	})
+}
+
+func (p Policy) externalConfig(dir string, args []string) bool {
+	for i, arg := range args {
+		opt, value, attached := strings.Cut(arg, "=")
+		switch {
+		case opt == "--":
+			return false
+		case opt == "--global" || opt == "--system":
+			return true
+		case opt == "--file" || opt == "-f":
+			if !attached && i+1 < len(args) {
+				value = args[i+1]
+			}
+		case strings.HasPrefix(opt, "-f") && len(opt) > 2:
+			value = arg[2:]
+		default:
+			continue
+		}
+		return value != "-" && literalGitPath(dir, value) && !p.scratch(shell.Resolve(dir, value))
 	}
-	if check := scratchGitChecks[name]; check != nil {
-		if why, alternative := check(p, r, args); why != "" {
-			return deny(why, alternative)
+	return false
+}
+
+func pushDestination(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		opt, value, attached := strings.Cut(arg, "=")
+		switch opt {
+		case "--", "--repo":
+			if !attached && i+1 < len(args) {
+				return args[i+1]
+			}
+			return value
+		case "-o", "--push-option", "--receive-pack", "--exec", "--recurse-submodules":
+			if !attached {
+				i++
+			}
+		default:
+			if !strings.HasPrefix(arg, "-") {
+				return arg
+			}
 		}
 	}
 	return ""
 }
 
-func (p Policy) scratchRepository(r scratchRepo) (bool, string) {
-	dir := r.dir
-	for {
-		_, err := os.Stat(r.dir)
-		if !os.IsNotExist(err) {
-			break
-		}
-		// A line may create its own working directory before Git runs. An
-		// existing parent can still supply the repository for that command.
-		parent := filepath.Dir(r.dir)
-		if parent == r.dir {
-			return false, "the Git working directory could not be checked"
-		}
-		r.dir = parent
+func (p Policy) externalPush(r scratchRepo, args []string, probe bool) bool {
+	remote := pushDestination(args)
+	if strings.HasPrefix(remote, "file://") || filepath.IsAbs(remote) || strings.HasPrefix(remote, "./") || strings.HasPrefix(remote, "../") {
+		return p.externalLocalAddress(r.dir, remote)
 	}
-	out, err := r.run("rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--show-toplevel")
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	var exit *exec.ExitError
-	if len(out) == 0 && errors.As(err, &exit) {
-		message := string(exit.Stderr)
-		if strings.HasPrefix(message, "fatal: not a git repository (or any of the parent directories)") ||
-			strings.HasPrefix(message, "fatal: not a git repository (or any parent up to mount point ") {
-			return false, ""
+	if probe && (remote == "" || literalGitPath(r.dir, remote)) {
+		if remote == "" {
+			remote = r.defaultPushRemote()
 		}
-	}
-	var paths []string
-	switch {
-	case err == nil && len(lines) == 4:
-		paths = []string{lines[0], lines[1], lines[3]}
-	case gitExit(err, 128) && len(lines) == 3 && lines[2] == "true":
-		paths = lines[:2] // A bare repository has no worktree.
-	default:
-		return false, "Git did not identify its repository within the check"
-	}
-	for _, path := range paths {
-		if !filepath.IsAbs(path) || !p.scratch(shell.Resolve(r.dir, path)) {
-			return false, "Git's directory, common directory or worktree is outside scratch"
-		}
-	}
-	return r.dir == dir, ""
-}
-
-var scratchGitChecks = map[string]func(Policy, scratchRepo, []string) (string, string){
-	"config": scratchConfig,
-	"init":   scratchInit,
-	"maintenance": func(Policy, scratchRepo, []string) (string, string) {
-		return "maintenance can change shared configuration", "For local housekeeping, use git gc in the scratch repository."
-	},
-	"push":         scratchSend,
-	"send-pack":    scratchSend,
-	"receive-pack": scratchSend,
-}
-
-// optionPrefix also recognizes the unambiguous abbreviations Git accepts.
-func optionPrefix(given, full string) bool {
-	return len(given) > 2 && strings.HasPrefix(full, given)
-}
-
-func literalGitPath(dir, value string) bool {
-	return !shell.Unknown(dir, value) && !strings.ContainsAny(value, "*?[{")
-}
-
-func scratchConfig(p Policy, r scratchRepo, args []string) (string, string) {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		opt, value, attached := strings.Cut(arg, "=")
-		switch {
-		case !literalGitArg(arg), optionPrefix(opt, "--global"), optionPrefix(opt, "--system"), strings.EqualFold(arg, "core.worktree"):
-			return "config can change the worktree location or settings outside scratch", "Use git config --local with a literal key other than core.worktree."
-		case optionPrefix(opt, "--file"), strings.HasPrefix(opt, "-f"):
-			if strings.HasPrefix(arg, "-f") && len(arg) > 2 {
-				value, attached = arg[2:], true
-			}
-			if !attached && i+1 < len(args) {
-				i++
-				value = args[i]
-			}
-			if value == "" || !literalGitPath(r.dir, value) || !p.scratch(shell.Resolve(r.dir, value)) {
-				return "the config file is outside scratch or unknown", "Use git config --local or --file with the full path to a file inside scratch."
-			}
-		}
-	}
-	return "", ""
-}
-
-func scratchInit(p Policy, r scratchRepo, args []string) (string, string) {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		opt, value, attached := strings.Cut(arg, "=")
-		switch {
-		case optionPrefix(opt, "--separate-git-dir"), optionPrefix(opt, "--template"),
-			optionPrefix(opt, "--initial-branch"), optionPrefix(opt, "--object-format"), optionPrefix(opt, "--ref-format"), opt == "-b":
-			if !attached && i+1 < len(args) {
-				i++
-				value = args[i]
-			}
-			if !optionPrefix(opt, "--separate-git-dir") {
-				continue
-			}
-			arg = value
-		case strings.HasPrefix(arg, "-"):
-			continue
-		}
-		if !literalGitPath(r.dir, arg) || !p.scratch(shell.Resolve(r.dir, arg)) {
-			return "the init destination is outside scratch or unknown", "Give git init a full destination and --separate-git-dir inside scratch."
-		}
-	}
-	return "", ""
-}
-
-func scratchSend(p Policy, r scratchRepo, args []string) (string, string) {
-	alternative := "Use a literal local destination inside scratch and keep local remotes inside scratch."
-	checkAddress := func(address string) (local, inside bool) {
-		if strings.HasPrefix(address, "file://") {
-			u, err := url.Parse(address)
-			if err != nil || u.Host != "" && u.Host != "localhost" {
-				return true, false
-			}
-			address = u.Path
-		} else if strings.Contains(address, ":") && filepath.VolumeName(address) == "" {
-			return false, false
-		}
-		return true, literalGitPath(r.dir, address) && p.scratch(shell.Resolve(r.dir, address))
-	}
-	out, err := r.run("remote", "-v")
-	if err != nil && !gitExit(err, 128) {
-		return "Git could not list its remotes", alternative
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		_, address, ok := strings.Cut(line, "\t")
-		if ok {
-			address = strings.TrimSuffix(strings.TrimSuffix(address, " (fetch)"), " (push)")
-			if local, inside := checkAddress(address); local && !inside {
-				return "a Git remote points outside scratch", alternative
-			}
-		}
-	}
-	destination := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		opt, value, attached := strings.Cut(arg, "=")
-		if !literalGitArg(arg) {
-			return "the Git destination is not literal", alternative
-		}
-		switch {
-		case optionPrefix(opt, "--repo"):
-			if !attached && i+1 < len(args) {
-				i++
-				value = args[i]
-			}
-			if _, inside := checkAddress(value); !inside {
-				return "the Git destination is outside scratch or unknown", alternative
-			}
-			continue
-		case optionPrefix(opt, "--receive-pack"), optionPrefix(opt, "--exec"):
-			return "a Git option selects another receive program", alternative
-		case optionPrefix(opt, "--recurse-submodules"):
-			if !attached && i+1 < len(args) {
-				i++
-				value = args[i]
-			}
-			if value != "no" && value != "check" {
-				return "the push can send changes from submodule repositories", "Use --recurse-submodules=no and a local destination inside scratch."
-			}
-			continue
-		case opt == "-o", optionPrefix(opt, "--push-option"):
-			if !attached {
-				i++
-			}
-			continue
-		case strings.HasPrefix(arg, "-"):
-			continue
-		}
-		if !destination {
-			if _, inside := checkAddress(arg); !inside {
-				return "the Git destination is outside scratch or unknown", alternative
-			}
-			destination = true
-		}
-	}
-	return "", ""
-}
-
-func copiesGitFile(c shell.Simple) bool {
-	command := filepath.Base(c.Words[0])
-	if !slices.Contains([]string{"cp", "rsync", "mv", "ln"}, command) {
-		return false
-	}
-	args := c.Words[1:]
-	hasTargetOption := slices.ContainsFunc(args, func(arg string) bool {
-		return arg == "-t" || strings.HasPrefix(arg, "--target-directory")
-	})
-	for i, arg := range args {
-		if i == len(args)-1 && !hasTargetOption || strings.HasPrefix(arg, "-") {
-			continue
-		}
-		if shell.Unknown(c.Cwd, arg) || c.MaybeCwd && !filepath.IsAbs(arg) {
-			continue
-		}
-		paths := []string{filepath.Join(shell.Resolve(c.Cwd, filepath.Dir(arg)), filepath.Base(arg))}
-		if strings.ContainsAny(arg, "*?[") {
-			paths, _ = filepath.Glob(paths[0])
-		}
-		for _, path := range paths {
-			if filepath.Base(path) == ".git" {
-				return true
-			}
-			if info, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-				source, _ := os.Lstat(path)
-				if !info.IsDir() || command == "mv" || command == "ln" || source != nil && source.Mode()&os.ModeSymlink != 0 {
-					return true
+		if out, err := r.run("remote", "-v"); err == nil {
+			found := false
+			for line := range strings.SplitSeq(string(out), "\n") {
+				name, address, _ := strings.Cut(line, "\t")
+				if address, push := strings.CutSuffix(address, " (push)"); push && name == remote {
+					found = true
+					if p.externalLocalAddress(r.dir, address) {
+						return true
+					}
 				}
 			}
+			if found {
+				return false
+			}
 		}
 	}
-	return false
+	if !p.externalLocalAddress(r.dir, remote) {
+		return false
+	}
+	_, err := os.Stat(shell.Resolve(r.dir, remote))
+	return err == nil || strings.ContainsAny(remote, "/\\")
+}
+
+func (r scratchRepo) defaultPushRemote() string {
+	branch, _ := r.run("symbolic-ref", "--short", "HEAD")
+	config := []string{"remote.pushDefault"}
+	if name := strings.TrimSpace(string(branch)); name != "" {
+		config = []string{"branch." + name + ".pushRemote", "remote.pushDefault", "branch." + name + ".remote"}
+	}
+	for _, key := range config {
+		if value, err := r.run("config", "--get", key); err == nil {
+			return strings.TrimSuffix(string(value), "\n")
+		}
+	}
+	if remotes, err := r.run("remote"); err == nil {
+		if name := strings.TrimSpace(string(remotes)); name != "" && !strings.Contains(name, "\n") {
+			return name
+		}
+	}
+	return "origin"
+}
+
+func (p Policy) externalLocalAddress(dir, address string) bool {
+	if strings.HasPrefix(address, "file://") {
+		u, err := url.Parse(address)
+		if err != nil || u.Host != "" && u.Host != "localhost" {
+			return false
+		}
+		address = u.Path
+	} else if strings.Contains(address, ":") && filepath.VolumeName(address) == "" {
+		return false // a network address
+	}
+	return literalGitPath(dir, address) && !p.scratch(shell.Resolve(dir, address))
+}
+
+// copiedGitFiles recognizes plain recursive cp with a source and destination.
+// Only dot-prefixed glob components can match hidden entries.
+func (p Policy) copiedGitFiles(c shell.Simple) []string {
+	if filepath.Base(c.Words[0]) != "cp" {
+		return nil
+	}
+	var operands []string
+	recursive, options := false, true
+	for _, word := range c.Words[1:] {
+		switch {
+		case options && word == "--":
+			options = false
+		case options && (word == "--recursive" || word == "--archive"):
+			recursive = true
+		case options && strings.HasPrefix(word, "-"):
+			if strings.HasPrefix(word, "--") || strings.Trim(word, "-aRrfpPv") != "" {
+				return nil
+			}
+			recursive = recursive || strings.ContainsAny(word, "aRr")
+		default:
+			operands = append(operands, word)
+		}
+	}
+	if len(operands) != 2 || !literalGitPath(c.Cwd, operands[1]) {
+		return nil
+	}
+	dest := shell.Resolve(c.Cwd, operands[1])
+	if !p.scratch(dest) {
+		return nil
+	}
+	source := strings.TrimRight(operands[0], "/")
+	if source == "$PWD" || source == "$(pwd)" {
+		source = c.Cwd
+	}
+	if source == "" || shell.Unknown(c.Cwd, source) {
+		return nil
+	}
+	sources := []string{filepath.Join(shell.Resolve(c.Cwd, filepath.Dir(source)), filepath.Base(source))}
+	if strings.ContainsAny(source, "*?[") {
+		if !strings.HasPrefix(filepath.Base(source), ".") {
+			return nil
+		}
+		sources, _ = filepath.Glob(sources[0])
+	}
+	info, err := os.Stat(dest)
+	var copies []string
+	for _, src := range sources {
+		target := dest
+		if err == nil && info.IsDir() && filepath.Base(source) != "." {
+			target = filepath.Join(dest, filepath.Base(src))
+		}
+		if filepath.Base(src) == ".git" && filepath.Base(target) == ".git" {
+			if git, err := os.Lstat(src); err == nil && !git.IsDir() {
+				copies = append(copies, filepath.Dir(target))
+			}
+		} else if info, err := os.Lstat(filepath.Join(src, ".git")); recursive && err == nil && !info.IsDir() {
+			copies = append(copies, target)
+		}
+	}
+	return copies
+}
+
+func gitExit(err error, code int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == code
 }

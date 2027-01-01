@@ -167,6 +167,24 @@ func TestMissingReadFolder(t *testing.T) {
 	want(t, "skipped", get(p.ok("step", "skip", id, "design", "--reason", "unneeded"), "steps.0.status"), "skipped")
 }
 
+func TestMissingClaudeSearchFolder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ tool, pattern, subdir, status, reason string }{
+		{"Glob", "note.txt", "/missing", "failed", "folder_missing"},
+		{"Glob", "*.txt", "/missing", "failed", "folder_missing"},
+		{"Grep", "note", "/missing", "failed", "folder_missing"},
+		{"Glob", "note.txt", "", "awaiting_approval", "access_needed"},
+		{"Grep", "note", "", "awaiting_approval", "access_needed"},
+	} {
+		p := newFlow(t)
+		path := p.folder("ext") + tc.subdir
+		id, _, _ := p.start()
+		p.agent("design", `D='[{"tool_name":"`+tc.tool+`","tool_input":{"path":"`+path+`","pattern":"`+tc.pattern+`"}}]'`+needsAccess)
+		v := p.step(tc.status, id, "design")
+		want(t, tc.tool+" reason", get(v, "reason"), tc.reason)
+	}
+}
+
 func TestMissingFolderAccessDecisions(t *testing.T) {
 	t.Parallel()
 	p := newAgy(t)

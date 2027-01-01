@@ -21,7 +21,7 @@ var gitReadOptions = map[string]readOptions{
 	"show-ref":     {flags: "--head --heads --branches --tags -d --dereference -s --verify -q --quiet", optional: "--hash"},
 	"rev-list":     {flags: "--count --all --branches --tags --remotes --no-merges --merges --first-parent --reverse --left-right --abbrev-commit --parents", values: "-n --max-count --since --until --author --grep", optional: "--branches --tags --remotes"},
 	"cat-file":     {flags: "-p -t -s -e"},
-	"describe":     {flags: "--tags --all --always --long --contains --exact-match --first-parent", values: "--abbrev --match --exclude"},
+	"describe":     {flags: "--tags --all --always --long --contains --exact-match --first-parent", values: "--match --exclude", optional: "--abbrev"},
 	"for-each-ref": {values: "--format --sort --count --points-at", optional: "--merged --no-merged --contains --no-contains"},
 	"branch":       {flags: "-l --list -a -r -v -vv --all --remotes --show-current", values: "--format --sort --points-at", optional: "--merged --no-merged --contains --no-contains"},
 	"tag":          {flags: "-l --list", values: "--format --sort --points-at", optional: "--merged --no-merged --contains --no-contains -n"},
@@ -105,7 +105,7 @@ func (p Policy) gitRead(name string, args []string, dir string) bool {
 		return false
 	}
 	if name == "archive" && !p.Any {
-		out, err := runGit(dir, nil, "config", "--get-regexp", `^filter\..*\.(smudge|process)$`)
+		out, err := (scratchRepo{dir: dir}).run("config", "--get-regexp", `^filter\..*\.(smudge|process)$`)
 		return (err == nil || gitExit(err, 1)) && len(out) == 0
 	}
 	return true
