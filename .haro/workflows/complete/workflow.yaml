@@ -34,7 +34,8 @@ steps:
         type: agent
         agents:
           - {harness: codex, model: gpt-6.2-sol, effort: medium}
-          - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
+          - {harness: opencode, model: opencode-go/hy4-flash, effort: high}
+          - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
           - {harness: claude, model: claude-sonnet-5-6, effort: medium}
         instructions: steps/implement.md
         requires: [spec.md]
@@ -73,7 +74,8 @@ steps:
     depends_on: [reviews]
     agents:
       - {harness: codex, model: gpt-6.2-sol, effort: medium}
-      - {harness: opencode, model: opencode-go/glm-5.3, effort: high}
+      - {harness: opencode, model: opencode-go/hy4-flash, effort: high}
+      - {harness: opencode, model: opencode-go/deepseek-v4.1-flash}
       - {harness: claude, model: claude-sonnet-5-6, effort: medium}
     instructions: steps/fix.md
     requires: [spec.md]
