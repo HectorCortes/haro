@@ -163,9 +163,11 @@ func TestAlternativesAndOverrides(t *testing.T) {
 	p.step("awaiting_close", id, "design", "--harness", "opencode", "--model", "x/y")
 	contains(t, "override", p.read(p.fake+"/calls/00-opencode-design.args"), "x/y")
 	p.ok("step", "complete", id, "design")
-	p.agent("implement", `NAME_FAIL=opencode; echo x > feature.txt`)
+	p.agent("implement", `[ "$1" = run ] && { echo boom >&2; exit 7; }
+echo x > feature.txt`)
 	v := p.step("awaiting_close", id, "implement")
-	want(t, "first", get(v, "attempts.0.status")+" "+get(v, "attempts.0.message"), "failed boom")
+	want(t, "first", get(v, "attempts.0.status")+" "+get(v, "attempts.0.reason"), "failed agent_failed")
+	want(t, "first message", get(v, "attempts.0.message"), "exit status 7\nboom")
 	want(t, "second", get(v, "attempts.1.status")+" "+get(v, "attempts.1.harness"), "succeeded claude")
 	contains(t, "second prompt", p.prompt("implement"), "Previous attempt", "boom")
 

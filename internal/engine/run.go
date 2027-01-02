@@ -1053,7 +1053,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var parser agent.Parser
 	var reader, diagnostics *lines
 	var finish func()
-	var lastDiagnostic string
+	var lastDiagnostic string // for silence stops, even if the stderr capture fills
 	var watch func(time.Time, func())
 	stopAfter := time.Duration(s.cfg.StopSilentAfterSeconds) * time.Second
 	silence := silenceWatch{path: filepath.Join(dir, silenceNoticeFile)}
@@ -1164,7 +1164,7 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		}}
 		finish = follow
 		cmd.Stdin = strings.NewReader(prompt)
-		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderrLog, diagnostics)
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog, diagnostics)
 	}
 	// Some CLIs trust PWD over the directory they run in; an inherited value
 	// would send their work to the user's checkout.
