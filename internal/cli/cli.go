@@ -83,6 +83,7 @@ type command struct {
 	flags func(*flag.FlagSet)
 	// reads marks commands an agent may use while it runs a step.
 	reads      bool
+	wait       *seconds
 	standalone func(context.Context, []string) (any, error)
 	run        func(context.Context, *engine.Engine, []string) (any, error)
 }
@@ -177,7 +178,14 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 		if c.standalone != nil {
 			return c.standalone(ctx, positional)
 		}
-		e, err := engine.Open(ctx, a.Dir, agents)
+		var e *engine.Engine
+		if c.wait == nil {
+			e, err = engine.Open(ctx, a.Dir, agents)
+		} else {
+			start := time.Now()
+			e, err = engine.OpenWaiting(ctx, a.Dir, agents, time.Duration(*c.wait))
+			*c.wait -= seconds(time.Since(start))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +377,7 @@ func (a *App) commands(all []string) []command {
 			}
 			return e.RunStep(ctx, p[0], p[1], opts)
 		}},
-		{name: "step wait", args: []string{"<execution>", "<step>..."}, reads: true, flags: func(fs *flag.FlagSet) {
+		{name: "step wait", args: []string{"<execution>", "<step>..."}, reads: true, wait: &timeout, flags: func(fs *flag.FlagSet) {
 			fs.Var(&timeout, "timeout", "")
 		}, run: func(ctx context.Context, e *engine.Engine, p []string) (any, error) {
 			return e.WaitStep(ctx, p[0], p[1:], time.Duration(timeout))

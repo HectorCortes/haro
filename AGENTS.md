@@ -37,6 +37,7 @@ For anything the first version does not define, the constitution and the contrac
 - Small changes agreed for later are in `odd/tasks/pending.md`. Remove an entry in the change that makes it.
 - Haro is developed with Haro: `.haro/workflows/feature` for small changes and `.haro/workflows/complete` for large ones.
 - A change of behavior updates `README.md`, `internal/project/guide.md` and, if it changes what the product does, `docs/product/first-version.md`.
+- Hook policies are passed to the Haro executable by running steps. Keep their encoding and security decisions compatible with policies emitted by released builds, including when a field is missing or unknown.
 - Each release needs `docs/releases/<tag>.md`; the release workflow publishes it as the notes.
 - Run the README's `RealCheck` before releases and after CLI updates. Raise an adapter's `Tested` only after all its cases pass at the newer version. When raising a minimum, delete the code needed only by older versions.
 - **Gate**: green CI (`go build ./...`, `go vet ./...`, `go test ./... -race`, golangci-lint, govulncheck). Locally, at least `go test ./...`.
