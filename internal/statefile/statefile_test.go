@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // On Windows, without waiting, readers and writers of one file refuse each
@@ -31,6 +32,8 @@ func TestReadWhileItIsReplaced(t *testing.T) {
 					t.Errorf("read %d bytes: %v", len(data), err)
 					return
 				}
+				// Readers without a pause would leave no moment to replace it.
+				time.Sleep(2 * time.Millisecond)
 			}
 		})
 	}
