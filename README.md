@@ -54,6 +54,20 @@ A CLI newer than the last version tested with Haro adds “not tested yet” to 
 
 Doctor checks sign-in through Codex CLI and Claude Code 2.1.317 or later where they can confirm it. Other CLIs report sign-in as unknown. Doctor changes no Haro state or project files, makes no agent requests and uses no quota.
 
+### Claude Code accounts
+
+With Claude Code 2.1.317 or later, you can register an additional sign-in on this machine. **Steps do not use other accounts yet.**
+
+1. Run `haro account add claude work`, replacing `work` with an alias of up to 30 lowercase letters, digits or hyphens. The alias `main` refers to your usual sign-in.
+2. Run the printed `sign_in` command in your terminal and complete the Claude Code sign-in there. On Windows, run it in PowerShell.
+3. Run `haro account add claude work` again to finish registration. Haro warns if the sign-in is the same as `main` or may share an organization quota. A shared sign-in method such as `ANTHROPIC_API_KEY` prevents registration.
+
+`haro account` lists account aliases and sign-in status. `haro doctor` includes a check for each additional account and reports problems as warnings. If a folder is missing, run `haro account add` again to recreate it. If a sign-in expires, run the printed sign-in command. Use `haro account add claude work --use automatic` or `--use ask` to save your preference for future use. A new account defaults to `ask`.
+
+Claude Code keeps each sign-in in its own folder under `~/.local/state/haro/accounts` on Unix, or under Haro's state folder when `XDG_STATE_HOME` is set to an absolute path. On Windows, the default is under LocalAppData. On Unix, account folders have mode `0700` and `accounts.json` has mode `0600`. Haro keeps aliases, folders, use preferences and registration status in that file. Claude Code handles credentials. Haro compares sign-in identities in memory and keeps email addresses and organization IDs out of its output and files.
+
+When your main `settings.json` exists, Haro links it so the same deny rules and hooks apply. Other personal instructions, skills, plugins, MCP servers and memory need their own setup in the additional folder. `haro account remove claude work` removes the alias from Haro, keeps the folder, and prints Claude Code's sign-out command.
+
 ### Workflows
 
 | Included workflow | When to use it |

@@ -40,6 +40,9 @@ const usage = `haro runs development workflows with agent CLIs.
 
   haro init
   haro doctor                                  check whether Haro can work in this project
+  haro account
+  haro account add <cli> <alias> [--use automatic|ask]
+  haro account remove <cli> <alias>
   haro guide                                   how an orchestrator drives haro
   haro workflows list
   haro workflows describe <workflow>
@@ -80,7 +83,7 @@ type command struct {
 	flags func(*flag.FlagSet)
 	// reads marks commands an agent may use while it runs a step.
 	reads      bool
-	standalone func(context.Context) (any, error)
+	standalone func(context.Context, []string) (any, error)
 	run        func(context.Context, *engine.Engine, []string) (any, error)
 }
 
@@ -172,7 +175,7 @@ func (a *App) dispatch(ctx context.Context, args []string) (any, error) {
 			return nil, err
 		}
 		if c.standalone != nil {
-			return c.standalone(ctx)
+			return c.standalone(ctx, positional)
 		}
 		e, err := engine.Open(ctx, a.Dir, agents)
 		if err != nil {
@@ -252,6 +255,7 @@ func addWorkflow(root, name string) (any, error) {
 func (a *App) commands(all []string) []command {
 	var task, taskFile, branch, base, feedback, feedbackFile, reason, message, folder, access, approved, statsWorkflow, startedFile string
 	var since string
+	var accountUse *string
 	var compareAgents, compareJudge stringList
 	var accept bool
 	var opts engine.RunOptions
@@ -263,8 +267,34 @@ func (a *App) commands(all []string) []command {
 		fs.StringVar(&feedbackFile, "feedback-file", "", "")
 	}
 	return []command{
-		{name: "doctor", standalone: func(ctx context.Context) (any, error) {
+		{name: "doctor", standalone: func(ctx context.Context, _ []string) (any, error) {
 			return engine.Doctor(ctx, a.Dir, agents)
+		}},
+		{name: "account add", args: []string{"<cli>", "<alias>"}, flags: func(fs *flag.FlagSet) {
+			fs.Func("use", "use the account automatically or ask", func(value string) error {
+				accountUse = &value
+				return nil
+			})
+		}, standalone: func(ctx context.Context, p []string) (any, error) {
+			accounts, err := engine.LocalAccounts(agents)
+			if err != nil {
+				return nil, err
+			}
+			return accounts.Add(ctx, p[0], p[1], accountUse)
+		}},
+		{name: "account remove", args: []string{"<cli>", "<alias>"}, standalone: func(ctx context.Context, p []string) (any, error) {
+			accounts, err := engine.LocalAccounts(agents)
+			if err != nil {
+				return nil, err
+			}
+			return accounts.Remove(ctx, p[0], p[1])
+		}},
+		{name: "account", standalone: func(ctx context.Context, _ []string) (any, error) {
+			accounts, err := engine.LocalAccounts(agents)
+			if err != nil {
+				return nil, err
+			}
+			return accounts.List(ctx)
 		}},
 		{name: "workflows list", reads: true, run: func(_ context.Context, e *engine.Engine, _ []string) (any, error) {
 			list, err := e.Workflows()

@@ -181,20 +181,24 @@ func (e *Engine) cliBinary(name string) string {
 }
 
 func (e *Engine) runCLI(ctx context.Context, name, dir string, env map[string]string, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
-	cmd := exec.Command(e.cliBinary(name), args...)
+	entries := gitrepo.CleanEnv()
+	for _, values := range []map[string]string{e.cfg.Harnesses[name].Env, env} {
+		for k, v := range values {
+			if !strings.HasPrefix(strings.ToUpper(k), "HARO_KEY_") {
+				entries = append(entries, k+"="+v)
+			}
+		}
+	}
+	return runCLI(ctx, e.cliBinary(name), dir, entries, args, conversation)
+}
+
+func runCLI(ctx context.Context, binary, dir string, env, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
+	cmd := exec.Command(binary, args...)
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
 	tag := "HARO_CLI_CHECK=" + rand.Text()
-	cmd.Dir = dir
-	cmd.Env = gitrepo.CleanEnv()
-	for _, entries := range []map[string]string{e.cfg.Harnesses[name].Env, env} {
-		for k, v := range entries {
-			if !strings.HasPrefix(strings.ToUpper(k), "HARO_KEY_") {
-				cmd.Env = append(cmd.Env, k+"="+v)
-			}
-		}
-	}
+	cmd.Dir, cmd.Env = dir, env
 	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, tag)
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)

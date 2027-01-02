@@ -75,6 +75,10 @@ func Doctor(ctx context.Context, dir string, agents map[string]agent.Adapter) (*
 		}
 		checks = append(checks, check)
 	}
+	checks = append(checks, doctorAccounts(ctx, agents)...)
+	if ctx.Err() != nil {
+		return nil, fail("interrupted", "the doctor check was interrupted")
+	}
 	report := &DoctorReport{Status: doctorOK, Summary: "Haro is ready to work."}
 	var problems []string
 	for _, state := range []string{doctorError, doctorWarning, doctorOK} {
