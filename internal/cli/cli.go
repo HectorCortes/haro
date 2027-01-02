@@ -51,7 +51,7 @@ const usage = `haro runs development workflows with agent CLIs.
   haro compare <execution> <step> --agent "<cli> [model] [effort]"... [--judge "<cli> [model] [effort]"]
   haro status [<execution>]
   haro steps next <execution>
-  haro step run <execution> <step> [--harness H] [--model M] [--effort E]
+  haro step run <execution> <step> [--harness H] [--model M] [--effort E] [--account ALIAS|main]
                 [--feedback T | --feedback-file F] [--accept-changes] [--detach]
   haro step wait <execution> <step>... [--timeout SECONDS|5m]
   haro step complete <execution> <step> [--message T] [--accept-changes]
@@ -351,6 +351,7 @@ func (a *App) commands(all []string) []command {
 			fs.StringVar(&opts.Harness, "harness", "", "")
 			fs.StringVar(&opts.Model, "model", "", "")
 			fs.StringVar(&opts.Effort, "effort", "", "")
+			fs.StringVar(&opts.Account, "account", "", "")
 			fs.BoolVar(&opts.AcceptChanges, "accept-changes", false, "")
 			fs.BoolVar(&detach, "detach", false, "")
 			fs.StringVar(&startedFile, "started-file", "", "") // only for detach
@@ -507,7 +508,7 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 	started := log.Name() + ".started"
 	_ = os.Remove(started)
 	defer func() { _ = os.Remove(started) }()
-	args := []string{"step", "run", id, step, "--started-file", started, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--feedback-file", "-",
+	args := []string{"step", "run", id, step, "--started-file", started, "--harness", o.Harness, "--model", o.Model, "--effort", o.Effort, "--account", o.Account, "--feedback-file", "-",
 		fmt.Sprintf("--accept-changes=%t", o.AcceptChanges)}
 	cmd := exec.Command(self, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = a.Dir, log, log

@@ -21,6 +21,7 @@ type consolidationSession struct {
 	number                                    int
 	attempt                                   *store.Attempt
 	repair, installed, sameFolder, overridden bool
+	accountOut                                bool
 }
 
 type consolidationInvocation struct {
@@ -30,7 +31,7 @@ type consolidationInvocation struct {
 }
 
 func attemptCandidate(a *store.Attempt) workflow.Candidate {
-	return workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort}
+	return workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort, Account: a.Account}
 }
 
 func (c *consolidationSession) candidates(declared []workflow.Candidate) []workflow.Candidate {
@@ -39,7 +40,7 @@ func (c *consolidationSession) candidates(declared []workflow.Candidate) []workf
 	}
 	author := attemptCandidate(c.attempt)
 	return append([]workflow.Candidate{author}, slices.DeleteFunc(slices.Clone(declared), func(other workflow.Candidate) bool {
-		return author == other
+		return sameAgent(author, other)
 	})...)
 }
 
@@ -61,6 +62,8 @@ func (c *consolidationSession) choose(step string, chosen workflow.Candidate, pa
 		reason = c.attempt.Harness + " is not installed"
 	case c.overridden || chosen != attemptCandidate(c.attempt):
 		reason = "another agent was chosen"
+	case c.accountOut:
+		reason = "the writer's account ran out of quota"
 	case !c.sameFolder:
 		reason = "the writer's folder was recreated"
 	default:

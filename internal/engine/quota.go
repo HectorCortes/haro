@@ -24,9 +24,17 @@ const quickQuotaTimeout = 2 * time.Second
 
 // Quota checks all supported adapters in parallel.
 func (e *Engine) Quota(ctx context.Context) []agent.Quota {
-	queries := make(map[string][]string, len(e.agents))
+	queries := make(map[accountKey][]string, len(e.agents))
 	for name := range e.agents {
-		queries[name] = nil
+		queries[accountKey{name, ""}] = nil
+	}
+	if local, err := e.localRunAccounts(); err == nil {
+		ctx, cancel := context.WithTimeout(ctx, quickQuotaTimeout)
+		rows, _ := local.snapshot(ctx)
+		cancel()
+		for _, row := range rows {
+			queries[accountKey{row.CLI, row.Alias}] = nil
+		}
 	}
 	return e.quotas(ctx, queries, false)
 }
@@ -39,7 +47,7 @@ func (e *Engine) addQuota(ctx context.Context, u *UsageSummary) {
 	if u.Step != nil {
 		steps = []StepUsage{*u.Step}
 	}
-	queries := make(map[string][]string)
+	queries := make(map[accountKey][]string)
 	for _, step := range steps {
 		for harness, models := range step.requestedModels {
 			queries[harness] = append(queries[harness], models...)
@@ -53,14 +61,19 @@ func (e *Engine) addQuota(ctx context.Context, u *UsageSummary) {
 	}
 }
 
-func (e *Engine) quotas(ctx context.Context, queries map[string][]string, quick bool) []agent.Quota {
+func (e *Engine) quotas(ctx context.Context, queries map[accountKey][]string, quick bool) []agent.Quota {
 	timeout := 10 * time.Second
 	if quick {
 		timeout = quickQuotaTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	names := slices.Sorted(maps.Keys(queries))
+	names := slices.SortedFunc(maps.Keys(queries), func(a, b accountKey) int {
+		if a.harness != b.harness {
+			return strings.Compare(a.harness, b.harness)
+		}
+		return strings.Compare(a.alias, b.alias)
+	})
 	quotas := make([]agent.Quota, len(names))
 	var pending sync.WaitGroup
 	for i, name := range names {
@@ -86,11 +99,12 @@ func (e *Engine) quotas(ctx context.Context, queries map[string][]string, quick 
 	return quotas
 }
 
-func (e *Engine) quota(ctx context.Context, name string, models []string, quick bool) (q agent.Quota) {
+func (e *Engine) quota(ctx context.Context, key accountKey, models []string, quick bool) (q agent.Quota) {
+	name := key.harness
 	adapter := e.agents[name]
-	defer func() { q.Harness = name }()
+	defer func() { q.Harness, q.Account = name, key.alias }()
 	if reporter, ok := adapter.(agent.QuotaReporter); ok {
-		return e.reportedQuota(ctx, name, reporter)
+		return e.reportedQuota(ctx, key, reporter)
 	}
 	asker, ok := adapter.(agent.QuotaAsker)
 	if !ok {
@@ -116,8 +130,8 @@ func (e *Engine) quota(ctx context.Context, name string, models []string, quick 
 	}
 }
 
-func (e *Engine) reportedQuota(ctx context.Context, name string, reporter agent.QuotaReporter) agent.Quota {
-	attempts, err := e.st.QuotaAttempts(ctx, name)
+func (e *Engine) reportedQuota(ctx context.Context, key accountKey, reporter agent.QuotaReporter) agent.Quota {
+	attempts, err := e.st.QuotaAttempts(ctx, key.harness, key.alias)
 	if err != nil && ctx.Err() == nil {
 		return agent.Quota{Reason: "failed", Message: "Haro could not read the recorded attempts."}
 	}
@@ -189,7 +203,7 @@ func (e *Engine) runCLI(ctx context.Context, name, dir string, env map[string]st
 			}
 		}
 	}
-	return runCLI(ctx, e.cliBinary(name), dir, entries, args, conversation)
+	return runCLI(ctx, e.cliBinary(name), dir, e.accountEnv(name, "", entries), args, conversation)
 }
 
 func runCLI(ctx context.Context, binary, dir string, env, args []string, conversation func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {

@@ -60,6 +60,7 @@ type Accounts struct {
 	dir    string
 	home   string
 	agents map[string]agent.Adapter
+	engine *Engine // steps use their configured binary and environment
 }
 
 // LocalAccounts locates the user's account registry without opening a project.
@@ -96,7 +97,11 @@ func (a Accounts) adapter(cli string) (agent.AccountCLI, error) {
 
 func (a Accounts) query(ctx context.Context, cli, folder string, adapter agent.AccountCLI) agent.CLIQuery {
 	return agent.CLIQuery{Run: func(overrides map[string]string, args []string, talk func(io.Reader, io.Writer) ([]byte, error)) ([]byte, error) {
-		env := gitrepo.CleanEnv()
+		env := a.environment(cli)
+		binary := a.agents[cli].Binary()
+		if a.engine != nil {
+			binary = a.engine.cliBinary(cli)
+		}
 		for name, value := range overrides {
 			env = append(env, name+"="+value)
 		}
@@ -105,8 +110,20 @@ func (a Accounts) query(ctx context.Context, cli, folder string, adapter agent.A
 		} else {
 			env = adapter.AccountEnv(env, folder)
 		}
-		return runCLI(ctx, a.agents[cli].Binary(), a.home, env, args, talk)
+		return runCLI(ctx, binary, a.home, env, args, talk)
 	}}
+}
+
+func (a Accounts) environment(cli string) []string {
+	env := gitrepo.CleanEnv()
+	if a.engine != nil {
+		for name, value := range a.engine.cfg.Harnesses[cli].Env {
+			if !strings.HasPrefix(strings.ToUpper(name), "HARO_KEY_") {
+				env = append(env, name+"="+value)
+			}
+		}
+	}
+	return env
 }
 
 func accountVersion(query agent.CLIQuery, adapter agent.AccountCLI) error {
@@ -248,6 +265,21 @@ func settingsConflict(row savedAccount) *Error {
 	return fail("account_unusable", "Cannot link the main settings.json for %q. Move %s away, then run haro account add again.", row.Alias, filepath.Join(row.Folder, "settings.json"))
 }
 
+func (a Accounts) settings(row savedAccount, adapter agent.AccountCLI, create bool) error {
+	source := adapter.AccountSettings(a.home, a.dir)
+	env := os.Environ()
+	if len(adapter.AccountMainEnv(env, a.home, a.dir)) < len(env) {
+		target, err := os.Readlink(filepath.Join(row.Folder, "settings.json"))
+		if err == nil && filepath.IsAbs(target) && filepath.Base(target) == "settings.json" {
+			rel, err := filepath.Rel(agent.Real(a.dir), agent.Real(filepath.Dir(target)))
+			if err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+				source = target
+			}
+		}
+	}
+	return accountSettings(source, row.Folder, create)
+}
+
 func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.AccountCLI) (accountView, error) {
 	view := accountView{CLI: row.CLI, Account: row.Alias, Use: row.Use, Status: "unavailable"}
 	for _, dir := range []string{filepath.Dir(row.Folder), row.Folder} {
@@ -262,7 +294,8 @@ func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.Acc
 			return view, fail("account_unusable", "Cannot use %q. Check that its account folder is private.", row.Alias)
 		}
 	}
-	if err := accountSettings(adapter.AccountSettings(a.home, a.dir), row.Folder, false); errors.Is(err, fs.ErrExist) {
+	if err := a.settings(row, adapter, false); errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrInvalid) {
+		view.advice = fmt.Sprintf("Move %s away before adding the account again.", filepath.Join(row.Folder, "settings.json"))
 		return view, settingsConflict(row)
 	} else if err != nil {
 		return view, fail("account_unusable", "Cannot use %q. Restore the link to the main settings.json with haro account add.", row.Alias)
@@ -271,11 +304,20 @@ func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.Acc
 	if err := accountVersion(main, adapter); err != nil {
 		return view, err
 	}
-	info, err := adapter.CheckAccount(a.query(ctx, row.CLI, row.Folder, adapter), row.Folder, main)
+	var info agent.AccountStatus
+	err := adapter.CheckAccountEnv(a.environment(row.CLI))
+	if err == nil {
+		if a.engine != nil {
+			main = agent.CLIQuery{} // execution needs sign-in status only
+		}
+		info, err = adapter.CheckAccount(a.query(ctx, row.CLI, row.Folder, adapter), row.Folder, main)
+	}
 	switch {
 	case errors.Is(err, agent.ErrAccountFixed):
+		view.advice = "Unset ANTHROPIC_API_KEY before using an additional account."
 		return view, fail("account_fixed", "ANTHROPIC_API_KEY already signs in Claude Code, so every folder would use that account.")
 	case errors.Is(err, agent.ErrAccountAuthMethod):
+		view.advice = "Disable the shared sign-in method in the environment or Claude Code settings."
 		return view, fail("account_fixed", "Claude Code is already using a shared sign-in method, so every folder would use that account.")
 	case err != nil:
 		return view, fail("account_unusable", "Cannot check whether %q is signed in. Run haro account add again.", row.Alias)
@@ -328,7 +370,7 @@ func (a Accounts) Add(parent context.Context, cli, alias string, use *string) (a
 			return nil, fail("account_unusable", "Cannot use %q. Check that its account folder is private.", row.Alias)
 		}
 	}
-	if err := accountSettings(adapter.AccountSettings(a.home, a.dir), row.Folder, true); errors.Is(err, fs.ErrExist) {
+	if err := a.settings(row, adapter, true); errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrInvalid) {
 		return nil, settingsConflict(row)
 	} else if err != nil {
 		return nil, fail("account_unusable", "Cannot link the main settings.json for %q. Check the account folder and try again.", row.Alias)

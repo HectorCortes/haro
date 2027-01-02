@@ -56,17 +56,23 @@ Doctor checks sign-in through Codex CLI and Claude Code 2.1.317 or later where t
 
 ### Claude Code accounts
 
-With Claude Code 2.1.317 or later, you can register an additional sign-in on this machine. **Steps do not use other accounts yet.**
+With Claude Code 2.1.317 or later, you can register an additional sign-in on this machine for agent steps.
 
 1. Run `haro account add claude work`, replacing `work` with an alias of up to 30 lowercase letters, digits or hyphens. The alias `main` refers to your usual sign-in.
 2. Run the printed `sign_in` command in your terminal and complete the Claude Code sign-in there. On Windows, run it in PowerShell.
 3. Run `haro account add claude work` again to finish registration. Haro warns if the sign-in is the same as `main` or may share an organization quota. A shared sign-in method such as `ANTHROPIC_API_KEY` prevents registration.
 
-`haro account` lists account aliases and sign-in status. `haro doctor` includes a check for each additional account and reports problems as warnings. If a folder is missing, run `haro account add` again to recreate it. If a sign-in expires, run the printed sign-in command. Use `haro account add claude work --use automatic` or `--use ask` to save your preference for future use. A new account defaults to `ask`.
+`haro account` lists account aliases and sign-in status. `haro doctor` includes a check for each additional account and reports problems as warnings. If a folder is missing, run `haro account add` again to recreate it. If a sign-in expires, run the printed sign-in command. Use `haro account add claude work --use automatic` or `--use ask` to change your preference. A new account defaults to `ask`.
+
+When Claude Code runs out of quota, approved accounts get a turn in registration order before the next declared agent. An `automatic` account is already approved. For an `ask` account, the orchestrator asks and the flow continues. After agreeing, start the next Claude Code step with `haro step run <execution> <step> --account work`. That choice also applies in the execution for the rest of the main account's exhausted window. Use `--account main` to start an individual run with the usual account. While the main account is known to be out, Haro can start with another approved account. It uses the main account again when quota resets, or if there is no usable replacement. For account selection, an unknown reset counts as one hour. A timeout, silence or ordinary error does not trigger another account. If no agent is left, the step fails and you can run it again after adding or choosing an account.
+
+Switching aliases starts a fresh session on the same work. Haro treats an alias and its folder as the same account if you sign in there again or remove and re-add it. Resuming after approval or consolidating with `consolidate: author` can continue only in the session's own account. Work already running continues under its original account.
 
 Claude Code keeps each sign-in in its own folder under `~/.local/state/haro/accounts` on Unix, or under Haro's state folder when `XDG_STATE_HOME` is set to an absolute path. On Windows, the default is under LocalAppData. On Unix, account folders have mode `0700` and `accounts.json` has mode `0600`. Haro keeps aliases, folders, use preferences and registration status in that file. Claude Code handles credentials. Haro compares sign-in identities in memory and keeps email addresses and organization IDs out of its output and files.
 
-When your main `settings.json` exists, Haro links it so the same deny rules and hooks apply. Other personal instructions, skills, plugins, MCP servers and memory need their own setup in the additional folder. `haro account remove claude work` removes the alias from Haro, keeps the folder, and prints Claude Code's sign-out command.
+When your main `settings.json` exists, Haro links it so the same deny rules and hooks apply. With `personal_setup: false`, the same limits on personal setup still apply, and skills or MCP servers allowed by name need to be present in the additional folder. With `true` or the default in older projects, set up any personal instructions, skills, plugins, MCP servers and memory you need in that folder. `haro account remove claude work` removes the alias from Haro, keeps the folder, and prints Claude Code's sign-out command.
+
+Check that the terms of your accounts allow this use. Additional accounts are supported for Claude Code.
 
 ### Workflows
 
@@ -322,12 +328,12 @@ Set `stop_silent_after_seconds` in `.haro/config.yaml` to change the 1200-second
 
 `haro quota` checks all supported agent CLIs in parallel for up to ten seconds without making an agent request. In the JSON response, `used_percent` is the percentage used, from 0 to 100, and `resets_at` is the reset time when reported. `obtained_at` and `age_seconds` tell you how recent the figure is. An unknown or expired window has a reason and a message in place of the percentage. The command succeeds even when figures are unavailable.
 
-- Claude Code uses the latest quota event found in the recent attempt logs for this project. The figure cannot reflect subsequent use elsewhere or a change of account. A CLI session without a plan quota may leave the figures unknown.
+- Claude Code uses the latest quota event found in the recent attempt logs for each account in this project. The figure cannot reflect subsequent use elsewhere. A CLI session without a plan quota may leave the figures unknown.
 - Codex CLI reads account rate limits from its app-server. API-key usage without a plan quota may leave the figures unknown.
 - Antigravity CLI 1.6.5 or later reads account usage and converts the fraction remaining to the percentage used.
 - OpenCode offers figures for the OpenCode Go plan. Save the key on one line in `$XDG_CONFIG_HOME/haro/opencode-go.key` when `XDG_CONFIG_HOME` is absolute, or in `~/.config/haro/opencode-go.key` otherwise. A nonempty `HARO_KEY_OPENCODE_GO` in Haro's environment takes precedence. Haro trims surrounding whitespace. Restrict the file to your user with `chmod 600`. Haro checks the target of a symbolic link and refuses files readable by group or others on Unix. Any program running as your user can read the file, including an agent with `commands.allow: all`. Haro uses the key only in the HTTPS request to `opencode.ai` and leaves it out of agent and command environments, execution records, and answers.
 
-With `show_usage: true`, `usage.quota` in the response when an agent step ends includes the CLIs used by its attempts. Codex and OpenCode Go checks take up to two seconds. Antigravity checks take several seconds, so the summary points to `haro quota`. An OpenCode step checks quota only if an attempt requested an `opencode-go/` model or no model at all. Quota only informs the user.
+With `show_usage: true`, `usage.quota` in the response when an agent step ends includes the CLIs and accounts used by its attempts. Codex and OpenCode Go checks take up to two seconds. Antigravity checks take several seconds, so the summary points to `haro quota`. An OpenCode step checks quota only if an attempt requested an `opencode-go/` model or no model at all. The figures are informational. Recorded Claude Code quota failures can change which approved account runs. Quota, usage and reports give the `account` alias for an additional account.
 
 `step run` and `step wait` include `quota_used_up` when a CLI ended an attempt with a recognized quota error. The answer lists the agents that ran out, their CLI messages, known reset times, and the attempts that took over. Detached runs expose the same details through `step wait`. Fallback continues automatically. If every agent tried ran out and the step fails, `earliest_reset` is the earliest known reset.
 

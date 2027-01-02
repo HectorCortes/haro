@@ -21,7 +21,7 @@ func (s *session) resolveQuotaReset(ctx context.Context, c workflow.Candidate, a
 		if reset := resetter.ResetFrom(c.Model, a.Message); reset != nil {
 			ctx, cancel := context.WithTimeout(ctx, quickQuotaTimeout)
 			defer cancel()
-			q.ResetsAt = reset(s.quota(ctx, c.Harness, []string{c.Model}, true).Windows)
+			q.ResetsAt = reset(s.quota(ctx, accountKey{c.Harness, c.Account}, []string{c.Model}, true).Windows)
 		}
 	}
 	if !q.ResetsAt.After(time.Now()) {
@@ -30,13 +30,15 @@ func (s *session) resolveQuotaReset(ctx context.Context, c workflow.Candidate, a
 }
 
 type QuotaUsedUpView struct {
-	Agents        []QuotaAgent `json:"agents"`
-	EarliestReset time.Time    `json:"earliest_reset,omitzero"`
+	Agents        []QuotaAgent        `json:"agents"`
+	EarliestReset time.Time           `json:"earliest_reset,omitzero"`
+	AccountOffer  *store.AccountOffer `json:"account_offer,omitempty"`
 }
 
 type AttemptRef struct {
 	Attempt int    `json:"attempt"`
 	Harness string `json:"harness"`
+	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
 }
 
@@ -53,7 +55,7 @@ type QuotaAgent struct {
 }
 
 func quotaCandidate(a store.Attempt) workflow.Candidate {
-	return workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort}
+	return attemptCandidate(&a)
 }
 
 func quotaAttemptRef(a store.Attempt) QuotaAttemptRef {
@@ -61,7 +63,7 @@ func quotaAttemptRef(a store.Attempt) QuotaAttemptRef {
 }
 
 func attemptRef(a store.Attempt) AttemptRef {
-	return AttemptRef{Attempt: a.Number, Harness: a.Harness, Model: a.Model}
+	return AttemptRef{Attempt: a.Number, Harness: a.Harness, Account: a.Account, Model: a.Model}
 }
 
 // latestRun finds the last chain of attempts in an ordered step history.
@@ -83,6 +85,9 @@ func quotaUsedUp(attempts []store.Attempt, status, reason string) *QuotaUsedUpVi
 	seen := map[workflow.Candidate]int{}
 	last := map[workflow.Candidate]*agent.QuotaUsedUp{}
 	for i, a := range attempts {
+		if a.AccountOffer != nil {
+			view.AccountOffer = a.AccountOffer
+		}
 		key := quotaCandidate(a)
 		last[key] = a.QuotaUsedUp
 		if a.QuotaUsedUp == nil {
@@ -122,6 +127,7 @@ func quotaUsedUp(attempts []store.Attempt, status, reason string) *QuotaUsedUpVi
 
 type QuotaWarning struct {
 	Harness  string    `json:"harness"`
+	Account  string    `json:"account,omitempty"`
 	Model    string    `json:"model,omitempty"`
 	Steps    []string  `json:"steps"`
 	RanOutAt string    `json:"ran_out_at"`
@@ -133,7 +139,7 @@ type quotaStep struct {
 	agents []workflow.Candidate
 }
 
-type quotaIdentity struct{ harness, model string }
+type quotaIdentity struct{ harness, model, account string }
 
 // stillWithoutQuota reports only the exhausted prefix of each offered step.
 func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Time) []QuotaWarning {
@@ -144,7 +150,7 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 	}
 	latest := map[quotaIdentity]history{}
 	for _, a := range attempts {
-		key := quotaIdentity{a.Harness, a.Model}
+		key := quotaIdentity{a.Harness, a.Model, a.Account}
 		h := latest[key]
 		if a.QuotaUsedUp != nil {
 			at, _ := time.Parse(time.RFC3339Nano, a.EndedAt)
@@ -163,7 +169,7 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 	rows := map[quotaIdentity]int{}
 	for _, step := range steps {
 		for _, a := range step.agents {
-			key := quotaIdentity{a.Harness, a.Model}
+			key := quotaIdentity{a.Harness, a.Model, a.Account}
 			h := latest[key]
 			q := h.failure.QuotaUsedUp
 			if q == nil || h.laterStart.After(h.ended) || !q.ResetsAt.IsZero() && !q.ResetsAt.After(now) {
@@ -173,7 +179,7 @@ func stillWithoutQuota(attempts []store.Attempt, steps []quotaStep, now time.Tim
 			if !exists {
 				i = len(warnings)
 				rows[key] = i
-				warnings = append(warnings, QuotaWarning{Harness: key.harness, Model: key.model, RanOutAt: h.failure.EndedAt, ResetsAt: q.ResetsAt})
+				warnings = append(warnings, QuotaWarning{Harness: key.harness, Model: key.model, Account: key.account, RanOutAt: h.failure.EndedAt, ResetsAt: q.ResetsAt})
 			}
 			if !slices.Contains(warnings[i].Steps, step.id) {
 				warnings[i].Steps = append(warnings[i].Steps, step.id)
@@ -208,14 +214,34 @@ func (s *session) quotaWarnings(ctx context.Context, offered []*workflow.Step, e
 	}
 	applyAttemptDetails(attempts, details)
 	var steps []quotaStep
+	local, _ := s.localRunAccounts()
+	var registered []savedAccount
+	if local.dir != "" {
+		registered, _ = local.snapshot(ctx)
+	}
+	accounts := &runAccounts{}
+	if len(registered) > 0 {
+		s.accountHistory(ctx, accounts)
+	}
 	for _, def := range offered {
 		st, _, err := s.work(def.ID)
 		if err != nil {
 			continue
 		}
-		plan, err := s.runCandidates(ctx, st, def, RunOptions{}, events)
+		plan, err := s.runCandidates(ctx, st, def, RunOptions{}, events, false)
 		if err == nil {
-			steps = append(steps, quotaStep{def.ID, plan.agents})
+			var candidates []workflow.Candidate
+			for _, c := range plan.agents {
+				candidates = append(candidates, c)
+				for _, row := range registered {
+					if c.Account == "" && row.CLI == c.Harness && accounts.permitted(row) {
+						alternate := c
+						alternate.Account = row.Alias
+						candidates = append(candidates, alternate)
+					}
+				}
+			}
+			steps = append(steps, quotaStep{def.ID, candidates})
 		}
 	}
 	return stillWithoutQuota(attempts, steps, time.Now()), nil
@@ -227,12 +253,17 @@ type attemptKey struct {
 }
 
 type attemptDetail struct {
-	Attempt     int                `json:"attempt"`
-	Warning     string             `json:"warning"`
-	CLIVersion  string             `json:"cli_version"`
-	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up"`
-	GaveWay     bool               `json:"gave_way"`
-	AgentExited bool               `json:"agent_exited"`
+	Attempt         int                    `json:"attempt"`
+	Harness         string                 `json:"harness"`
+	Account         string                 `json:"account"`
+	AccountChosen   bool                   `json:"account_chosen"`
+	AccountOffer    *store.AccountOffer    `json:"account_offer"`
+	AccountWarnings []store.AccountWarning `json:"account_warnings"`
+	Warning         string                 `json:"warning"`
+	CLIVersion      string                 `json:"cli_version"`
+	QuotaUsedUp     *agent.QuotaUsedUp     `json:"quota_used_up"`
+	GaveWay         bool                   `json:"gave_way"`
+	AgentExited     bool                   `json:"agent_exited"`
 }
 
 func readAttemptDetails(events []store.Event) map[attemptKey]attemptDetail {
@@ -244,6 +275,12 @@ func readAttemptDetails(events []store.Event) map[attemptKey]attemptDetail {
 		}
 		key := attemptKey{ev.Step, d.Attempt}
 		previous := details[key]
+		if ev.Type != "attempt_started" {
+			d.Account = previous.Account
+		}
+		if d.AccountOffer == nil {
+			d.AccountOffer = previous.AccountOffer
+		}
 		if d.Warning == "" {
 			d.Warning = previous.Warning
 		}
@@ -261,6 +298,8 @@ func applyAttemptDetails(attempts []store.Attempt, details map[attemptKey]attemp
 	for i := range attempts {
 		a := &attempts[i]
 		d := details[attemptKey{a.Step, a.Number}]
+		a.Account, a.AccountOffer = d.Account, d.AccountOffer
+		a.AccountWarnings = d.AccountWarnings
 		if a.Status != running {
 			a.CLIVersion, a.QuotaUsedUp, a.GaveWay = d.CLIVersion, d.QuotaUsedUp, d.GaveWay
 			a.AgentExited = d.AgentExited || a.Status == succeeded && a.Harness != ""

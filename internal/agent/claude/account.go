@@ -40,7 +40,14 @@ func (Adapter) AccountSettings(home, accounts string) string {
 }
 
 func (Adapter) AccountMainEnv(env []string, home, accounts string) []string {
-	if !haroAccountConfig(home, accounts, os.Getenv("CLAUDE_CONFIG_DIR")) {
+	var config string
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, "CLAUDE_CONFIG_DIR") {
+			config = value
+		}
+	}
+	if !haroAccountConfig(home, accounts, config) {
 		return env
 	}
 	var out []string
@@ -103,20 +110,31 @@ func readAuthStatus(q agent.CLIQuery, status any) error {
 	return nil
 }
 
-func (Adapter) CheckAccount(q agent.CLIQuery, folder string, main agent.CLIQuery) (agent.AccountStatus, error) {
-	if folder != "" {
-		if os.Getenv("ANTHROPIC_API_KEY") != "" {
-			return agent.AccountStatus{}, agent.ErrAccountFixed
+func (Adapter) CheckAccountEnv(env []string) error {
+	active := make(map[string]bool)
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if runtime.GOOS == "windows" {
+			name = strings.ToUpper(name)
 		}
-		if os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" {
-			return agent.AccountStatus{}, agent.ErrAccountAuthMethod
-		}
-		for _, name := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
-			if value := os.Getenv(name); value != "" && value != "0" && !strings.EqualFold(value, "false") {
-				return agent.AccountStatus{}, agent.ErrAccountAuthMethod
-			}
+		switch name {
+		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN":
+			active[name] = value != ""
+		case "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY":
+			active[name] = value != "" && value != "0" && !strings.EqualFold(value, "false")
 		}
 	}
+	if active["ANTHROPIC_API_KEY"] {
+		return agent.ErrAccountFixed
+	}
+	if active["ANTHROPIC_AUTH_TOKEN"] || active["CLAUDE_CODE_OAUTH_TOKEN"] ||
+		active["CLAUDE_CODE_USE_BEDROCK"] || active["CLAUDE_CODE_USE_VERTEX"] || active["CLAUDE_CODE_USE_FOUNDRY"] {
+		return agent.ErrAccountAuthMethod
+	}
+	return nil
+}
+
+func (Adapter) CheckAccount(q agent.CLIQuery, folder string, main agent.CLIQuery) (agent.AccountStatus, error) {
 	var status authStatus
 	if err := readAuthStatus(q, &status); err != nil || status.LoggedIn == nil {
 		return agent.AccountStatus{}, agent.ErrAccountStatus
@@ -135,7 +153,7 @@ func (Adapter) CheckAccount(q agent.CLIQuery, folder string, main agent.CLIQuery
 		return agent.AccountStatus{}, agent.ErrAccountStatus
 	}
 	var primary authStatus
-	if err := readAuthStatus(main, &primary); err == nil && primary.LoggedIn != nil && *primary.LoggedIn {
+	if main.Run != nil && readAuthStatus(main, &primary) == nil && primary.LoggedIn != nil && *primary.LoggedIn {
 		switch {
 		case status.Email != "" && strings.EqualFold(status.Email, primary.Email):
 			info.Warning = "This is the same account as main and shares its quota. Sign in again with the other one."

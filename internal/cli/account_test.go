@@ -303,10 +303,15 @@ func TestAccountMainFromAdditionalConfig(t *testing.T) {
 	if list[0].(map[string]any)["status"] != "ready" {
 		t.Fatalf("external main config: %v", list)
 	}
-	accountResponse(t, run, 0, "account", "add", "claude", "external")
+	add = accountResponse(t, run, 0, "account", "add", "claude", "external")
 	settings = filepath.Join(dir, "claude", "external", "settings.json")
 	if target, err := os.Readlink(settings); err != nil || target != filepath.Join(custom, "settings.json") {
 		t.Fatalf("external settings link: %q %v", target, err)
+	}
+	simulateAccountSignIn(t, add, "work")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(settings))
+	if ready := accountResponse(t, run, 0, "account", "add", "claude", "external"); ready["status"] != "ready" {
+		t.Fatalf("keep custom settings while inside the account: %v", ready)
 	}
 }
 
@@ -381,6 +386,23 @@ func TestAccountDoctorAdvice(t *testing.T) {
 	private := "chmod 700 '" + strings.ReplaceAll(folder, "'", "'\"'\"'") + "'"
 	if check := doctor(); check.Status != "warning" || !strings.Contains(check.Do, private) {
 		t.Errorf("private-folder advice: %+v", check)
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "simulated")
+	if check := doctor(); check.Status != "warning" || !strings.Contains(check.Do, "Unset ANTHROPIC_API_KEY") {
+		t.Errorf("shared sign-in advice: %+v", check)
+	}
+	settings := filepath.Join(folder, "settings.json")
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if check := doctor(); check.Status != "warning" || !strings.Contains(check.Do, "Move "+settings) {
+		t.Errorf("settings conflict advice: %+v", check)
 	}
 }
 
