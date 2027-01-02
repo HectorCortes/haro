@@ -13,3 +13,7 @@ The focused tests passed on Linux with `-race`, including the Haro binary and si
 - Codex plans, reasoning, messages and item errors count as activity without protecting the agent from a silence stop. The parser test also covers tool lifecycles and an unknown item type.
 - A user cancellation during the silence shutdown wins over fallback. A step deadline that expires during shutdown still preserves the silence reason. The end-to-end test cancels after the simulated CLI receives the stop signal.
 - The stop uses monotonic elapsed time. Go has no public clock-jump constructor, so the test adjusts the monotonic reading of a test-only timestamp and verifies forward and backward wall-clock jumps.
+
+**Confirmed with real CLIs.** Claude Code 2.1.358 (Haiku), Codex 0.180.0 (gpt-5.6-luna) and Antigravity 1.6.7 (gemini-helium-low) each ran a command that printed nothing for 60 seconds with a 40-second limit, and none was stopped. All three show the running command. The first run failed because the configuration of the check did not let the agent write its result; it now allows the same file tools as `haro init`. Cancelling a running command still works in the three. Antigravity's output during a provider retry and Claude Code's subagents remain untried.
+
+**Compared with v0.8.0.** 58 answers and prompts of a workflow without silences differ only in measured times, which the comparison now ignores.

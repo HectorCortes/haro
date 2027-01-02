@@ -103,9 +103,9 @@ done
 		p.write("hold.sh", body)
 		p.write(".haro/config.yaml", `version: 1
 `+silence+`harnesses:
-  claude: {allow: ['Bash(sh hold.sh)']}
-  codex: {allow: ['Bash(sh hold.sh)']}
-  antigravity: {allow: ['command(sh hold.sh)']}
+  claude: {allow: [Edit, Write, 'Bash(sh hold.sh)']}
+  codex: {allow: [apply_patch, 'Bash(sh hold.sh)']}
+  antigravity: {allow: [write_file, 'command(sh hold.sh)']}
 `)
 		p.write("opencode.json", `{"permission":{"bash":{"*":"ask","sh hold.sh":"allow"}}}`)
 	}

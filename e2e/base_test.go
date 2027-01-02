@@ -17,7 +17,7 @@ var baseBin = flag.String("base", "", "path of another build of haro, whose answ
 var executionID = regexp.MustCompile(`"execution_id": "(\w+)"`)
 
 // varying is what differs between two runs of the same build.
-var varying = regexp.MustCompile(`\d{4}-\d\d-\d\dT[\d:.]+Z|\b[0-9a-f]{40}\b|my-repo-[0-9a-f]{8}|"duration_seconds": [\d.]+`)
+var varying = regexp.MustCompile(`\d{4}-\d\d-\d\dT[\d:.]+Z|\b[0-9a-f]{40}\b|my-repo-[0-9a-f]{8}|"(?:duration|elapsed|active|idle)_seconds": [\d.]+`)
 var cliVersionField = regexp.MustCompile(`(?m)^ + "cli_version": "[\d.]+",\n`)
 
 // TestSameAnswersAsAnotherBuild compares every answer and prompt of a workflow
