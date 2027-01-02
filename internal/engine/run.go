@@ -1028,10 +1028,10 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 
 // execute runs the program of an attempt and fills in its outcome. It returns
 // the actions the agent was refused that the user cannot approve.
-func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) (refused, missingFolders []string) {
+func (s *session) execute(parent context.Context, def *workflow.Step, c workflow.Candidate, in agent.Invocation, prompt, dir string, a *store.Attempt) (refused, missingFolders []string) {
 	a.Status = failed
 	limit := timeLimit(def)
-	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTimeout)
+	ctx, cancel := context.WithTimeoutCause(parent, limit, errTimeout)
 	defer cancel()
 	ctx, stopBlocked := context.WithCancelCause(ctx)
 	defer stopBlocked(nil)
@@ -1196,10 +1196,11 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch {
+	// The timeout context may have expired while the agent was stopping.
+	case errors.Is(cause, errCancelled) || stoppedSilent && errors.Is(context.Cause(parent), errCancelled):
+		a.Status, a.Reason = cancelled, cancelled
 	case stoppedSilent:
 		a.Reason, a.Message = noActivity, strings.TrimSpace(fmt.Sprintf("stopped after %s without a sign of life\n%s", stopAfter, lastDiagnostic))
-	case errors.Is(cause, errCancelled):
-		a.Status, a.Reason = cancelled, cancelled
 	case errors.As(cause, &blocked):
 		a.Reason, a.Message = "agent_failed", string(blocked)
 	case errors.Is(cause, errTimeout):

@@ -28,14 +28,16 @@ func silenceAt(now, since, deadline time.Time, stopAfter time.Duration, tool str
 	if stopAfter > 0 {
 		noticeAfter = stopAfter / 2
 	}
-	if now.Sub(since) < noticeAfter {
+	elapsed := now.Sub(since)
+	if elapsed < noticeAfter {
 		return nil, false
 	}
 	v := &SilenceView{Since: since.UTC(), Tool: tool}
 	if stopAfter > 0 && tool == "" && since.Add(stopAfter).Before(deadline) && now.Before(deadline) {
 		v.StopsAt = since.Add(stopAfter).UTC()
+		return v, elapsed >= stopAfter
 	}
-	return v, !v.StopsAt.IsZero() && !now.Before(v.StopsAt)
+	return v, false
 }
 
 func (v *SilenceView) describe(now time.Time) string {

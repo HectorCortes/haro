@@ -109,6 +109,36 @@ steps:
 	contains(t, "approval kept", p.args("02-claude-implement"), "Read(/"+ext+")")
 }
 
+func TestSilenceStopHonorsCancellation(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `version: 1
+steps:
+  - {id: implement, type: agent, agents: [{harness: claude}, {harness: opencode}], instructions: steps/implement.md, timeout_seconds: 60}
+`)
+	p.write(".haro/config.yaml", "version: 1\nstop_silent_after_seconds: 4\n")
+	id, _, _ := p.start()
+	p.agent("implement", `if [ "$1" = run ]; then
+  touch "$FAKE/took-over"
+  exit 0
+fi
+trap 'touch "$FAKE/stopping"' INT
+sleep 50 &
+wait
+wait
+`)
+	p.ok("step", "run", id, "implement", "--detach")
+	waitFor(t, "the agent to receive the silence stop", func() bool { return isThere(p.fake + "/stopping") })
+	v := p.ok("step", "cancel", id, "implement")
+	want(t, "step reason", get(v, "steps.0.reason"), "cancelled")
+	v = p.ok("step", "output", id, "implement")
+	want(t, "attempt status", get(v, "attempts.0.status"), "cancelled")
+	want(t, "attempt reason", get(v, "attempts.0.reason"), "cancelled")
+	want(t, "no fallback attempt", get(v, "attempts.1.number"), "")
+	if isThere(p.fake + "/took-over") {
+		t.Fatal("the next agent started after cancellation")
+	}
+}
+
 func TestSilenceWatchesParallelStepsIndependently(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"read-only", "parts"} {

@@ -98,24 +98,26 @@ func (p *parser) Line(line []byte) {
 	case "error":
 		p.message = ev.Message
 	case "item.started", "item.completed":
-		if ev.Item != nil {
+		if it := ev.Item; it != nil {
 			if ev.Type == "item.completed" {
-				p.EndTool(ev.Item.ID)
+				p.EndTool(it.ID)
 			} else {
-				name := ev.Item.Type
-				switch name {
+				switch it.Type {
+				case "todo_list", "reasoning", "agent_message", "error":
+					// These count as activity without keeping a tool open.
 				case "command_execution":
-					name = "Bash"
+					p.StartTool(it.ID, "Bash")
 				case "file_change":
-					name = patchTool
+					p.StartTool(it.ID, patchTool)
 				default:
-					if ev.Item.Tool != "" {
-						name = ev.Item.Tool
+					name := it.Type
+					if it.Tool != "" {
+						name = it.Tool
 					}
+					p.StartTool(it.ID, name)
 				}
-				p.StartTool(ev.Item.ID, name)
 			}
-			p.item(*ev.Item, ev.Type == "item.completed")
+			p.item(*it, ev.Type == "item.completed")
 		}
 	}
 }

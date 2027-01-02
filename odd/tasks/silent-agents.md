@@ -9,3 +9,7 @@ The owner approved a notice after 10 minutes and automatic fallback after 20 min
 The focused tests passed on Linux with `-race`, including the Haro binary and simulators built by the end-to-end tests. Existing quota fallback, timeout process-tree cleanup and detached cancellation passed in the same run. The Windows end-to-end test compiled. Vet was disabled for these commands after vetting the SQLite dependency exceeded available memory. The whole suite was outside this step.
 
 **Still to confirm with real CLIs.** Antigravity's events during a long command and a provider retry, Claude Code's subagent activity and tool lifecycle, and whether any CLI emits what looks like activity while hung. `RealCheck` now includes a silent 60-second command with a 40-second silence limit for Claude Code, Codex and Antigravity. The OpenCode case is excluded because its CLI reports the command on completion.
+
+- Codex plans, reasoning, messages and item errors count as activity without protecting the agent from a silence stop. The parser test also covers tool lifecycles and an unknown item type.
+- A user cancellation during the silence shutdown wins over fallback. A step deadline that expires during shutdown still preserves the silence reason. The end-to-end test cancels after the simulated CLI receives the stop signal.
+- The stop uses monotonic elapsed time. Go has no public clock-jump constructor, so the test adjusts the monotonic reading of a test-only timestamp and verifies forward and backward wall-clock jumps.
