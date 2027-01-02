@@ -9,6 +9,29 @@ import (
 	"testing"
 )
 
+func TestSilenceConfig(t *testing.T) {
+	for line, want := range map[string]string{
+		"": "1200", "stop_silent_after_seconds: 0": "0",
+		"stop_silent_after_seconds: 3": "3", "stop_silent_after_seconds: -1": "error",
+	} {
+		root := t.TempDir()
+		dir := filepath.Join(root, ".haro")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("version: 1\n"+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := "error"
+		if cfg, err := Load(root); err == nil {
+			got = strconv.Itoa(cfg.StopSilentAfterSeconds)
+		}
+		if got != want {
+			t.Errorf("%q: want %q, got %q", line, want, got)
+		}
+	}
+}
+
 func TestShowUsage(t *testing.T) {
 	for line, want := range map[string]string{
 		"":                  "false",

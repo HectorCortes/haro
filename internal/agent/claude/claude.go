@@ -240,6 +240,7 @@ func (Adapter) AskToStop() {}
 func (Adapter) NewParser() agent.Parser { return &parser{} }
 
 type parser struct {
+	agent.ActivityTracker
 	res   agent.Result
 	calls map[string]call // file tools and commands used, by their identifier
 	rules []call          // the ones a rule denied
@@ -265,6 +266,7 @@ type call struct {
 }
 
 func (p *parser) Line(line []byte) {
+	p.Alive = false
 	var ev struct {
 		Type      string          `json:"type"`
 		Subtype   string          `json:"subtype"`
@@ -282,6 +284,8 @@ func (p *parser) Line(line []byte) {
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
+	p.Alive = ev.Type != "" && ev.Type != "rate_limit_event" && ev.Type != "api_retry" &&
+		(ev.Type != "system" || ev.Subtype != "api_retry")
 	if ev.SessionID != "" {
 		p.res.SessionID = ev.SessionID
 	}
@@ -413,8 +417,12 @@ func (p *parser) watch(message json.RawMessage) {
 		return // the content can also be plain text
 	}
 	for _, c := range m.Content {
+		if c.Type == "tool_result" {
+			p.EndTool(c.Use)
+		}
 		switch {
 		case c.Type == "tool_use":
+			p.StartTool(c.ID, c.Name)
 			used := call{Tool: c.Name, Input: c.Input}
 			if p.allCalls == nil {
 				p.allCalls = map[string]call{}
@@ -490,7 +498,7 @@ func (p *parser) answered(message json.RawMessage) {
 	p.res.Models = append(p.res.Models, m.Model)
 }
 
-func (p *parser) Diagnostic([]byte) {}
+func (p *parser) Diagnostic([]byte) { p.Alive = false }
 
 func (p *parser) Blocked() string { return "" }
 

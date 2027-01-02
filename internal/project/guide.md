@@ -136,6 +136,8 @@ Consult `haro quota` before choosing an agent or starting a long step, and tell 
 
 When `step run` or `step wait` returns `quota_used_up`, continue the workflow. In your next report to the user, name the agent that ran out of quota, who took over if there was a replacement, and any known reset. If the step failed because all agents ran out, report `earliest_reset` when present. When `still_without_quota` appears beside `next`, take its reset times into account when starting later steps. The notice follows the agent order of the offered command, including when a session resumes after approval. A missing reset time means the reset is unknown. Handle CLI billing errors through the ordinary failure flow.
 
+If a running step shows `silent` in `status` or under `execution.steps` in `step wait`, keep waiting. Do not cancel the step or ask the user. When `step run` or `step wait` returns `no_activity`, continue and name the stopped agent and any `took_over` agent in your next report. If the step is `failed` with reason `no_activity`, no agent was left. Run it once more without asking if `next` offers it. If it happens again, tell the user, who can choose another agent or skip the step.
+
 The result is in the execution's branch. Haro fast-forwards that branch when it joins a parallel part. The user decides when to merge the execution's branch into their own branch or push it.
 
 In a `parallel: true` group, start the writing parts that `steps next` offers, each with `--detach`. Their folders are separate, and `max_parallel` counts them alongside read-only steps. A part may wait on earlier items listed in its `after`. Close in list order and run each item's commands in turn so they see the joined code. `not_its_turn` lists the steps to finish first.

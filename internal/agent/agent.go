@@ -287,6 +287,43 @@ type Parser interface {
 	Result() Result
 }
 
+// ActivityParser reports whether the last output line was a sign of life and
+// the name of a tool still running, if any.
+type ActivityParser interface {
+	Activity() (alive bool, tool string)
+}
+
+// ActivityTracker is updated as the parser reads each line.
+type ActivityTracker struct {
+	Alive bool
+	tools map[string]string
+}
+
+func (a *ActivityTracker) Activity() (bool, string) {
+	var tool string
+	for _, name := range a.tools {
+		if tool == "" || name < tool {
+			tool = name
+		}
+	}
+	return a.Alive, tool
+}
+
+func (a *ActivityTracker) StartTool(id, name string) {
+	if id == "" {
+		return
+	}
+	if a.tools == nil {
+		a.tools = make(map[string]string)
+	}
+	if name == "" {
+		name = "tool"
+	}
+	a.tools[id] = name
+}
+
+func (a *ActivityTracker) EndTool(id string) { delete(a.tools, id) }
+
 // Noter is a parser that also receives the lines written to Invocation.Notes,
 // each before the output that the CLI printed after it.
 type Noter interface{ Note(line []byte) }

@@ -34,11 +34,15 @@ type QuotaUsedUpView struct {
 	EarliestReset time.Time    `json:"earliest_reset,omitzero"`
 }
 
-type QuotaAttemptRef struct {
+type AttemptRef struct {
 	Attempt int    `json:"attempt"`
 	Harness string `json:"harness"`
 	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
+}
+
+type QuotaAttemptRef struct {
+	AttemptRef
+	Effort string `json:"effort,omitempty"`
 }
 
 type QuotaAgent struct {
@@ -53,11 +57,15 @@ func quotaCandidate(a store.Attempt) workflow.Candidate {
 }
 
 func quotaAttemptRef(a store.Attempt) QuotaAttemptRef {
-	return QuotaAttemptRef{Attempt: a.Number, Harness: a.Harness, Model: a.Model, Effort: a.Effort}
+	return QuotaAttemptRef{AttemptRef: attemptRef(a), Effort: a.Effort}
 }
 
-// quotaUsedUp describes the latest run in an ordered history of one step.
-func quotaUsedUp(attempts []store.Attempt, status, reason string) *QuotaUsedUpView {
+func attemptRef(a store.Attempt) AttemptRef {
+	return AttemptRef{Attempt: a.Number, Harness: a.Harness, Model: a.Model}
+}
+
+// latestRun finds the last chain of attempts in an ordered step history.
+func latestRun(attempts []store.Attempt) []store.Attempt {
 	if len(attempts) == 0 {
 		return nil
 	}
@@ -65,7 +73,12 @@ func quotaUsedUp(attempts []store.Attempt, status, reason string) *QuotaUsedUpVi
 	for start > 0 && attempts[start-1].GaveWay {
 		start--
 	}
-	attempts = attempts[start:]
+	return attempts[start:]
+}
+
+// quotaUsedUp describes the latest run in an ordered history of one step.
+func quotaUsedUp(attempts []store.Attempt, status, reason string) *QuotaUsedUpView {
+	attempts = latestRun(attempts)
 	view := &QuotaUsedUpView{}
 	seen := map[workflow.Candidate]int{}
 	last := map[workflow.Candidate]*agent.QuotaUsedUp{}

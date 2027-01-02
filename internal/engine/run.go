@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -101,6 +102,7 @@ type StepResult struct {
 	State       *StatusView      `json:"execution"`
 	Usage       *UsageSummary    `json:"usage,omitempty"`
 	QuotaUsedUp *QuotaUsedUpView `json:"quota_used_up,omitempty"`
+	NoActivity  []NoActivityView `json:"no_activity,omitempty"`
 }
 
 // RunStep runs one attempt of a step, or several when an agent fails and the
@@ -113,6 +115,7 @@ func (e *Engine) RunStep(ctx context.Context, id, step string, o RunOptions) (*S
 			attempts = append(attempts, a.Attempt)
 		}
 		res.QuotaUsedUp = quotaUsedUp(attempts, res.Status, res.Reason)
+		res.NoActivity = stoppedForSilence(attempts)
 	}
 	if err == nil && res.Reason != interrupted {
 		e.addQuota(ctx, res.Usage)
@@ -755,7 +758,7 @@ func (e *Engine) binary(harness string) string {
 // giveWay reports whether the next declared agent should be tried. A missing
 // permission or a cancellation is for the orchestrator to resolve.
 func giveWay(a *store.Attempt) bool {
-	return a.Status == failed && a.Harness != "" && (a.Reason == "agent_failed" || a.Reason == "timeout")
+	return a.Status == failed && a.Harness != "" && (a.Reason == "agent_failed" || a.Reason == "timeout" || a.Reason == noActivity)
 }
 
 // following returns the agents to try after an attempt. One that continued a
@@ -764,7 +767,7 @@ func following(a *store.Attempt, continued bool, rest []workflow.Candidate) []wo
 	if !giveWay(a) {
 		return nil
 	}
-	if continued && a.Reason == "timeout" {
+	if continued && (a.Reason == "timeout" || a.Reason == noActivity) {
 		same := workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort}
 		return slices.DeleteFunc(slices.Clone(rest), func(c workflow.Candidate) bool { return c == same })
 	}
@@ -1050,6 +1053,10 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 	var parser agent.Parser
 	var reader, diagnostics *lines
 	var finish func()
+	var lastDiagnostic string
+	var watch func(time.Time, func())
+	stopAfter := time.Duration(s.cfg.StopSilentAfterSeconds) * time.Second
+	silence := silenceWatch{path: filepath.Join(dir, silenceNoticeFile)}
 	env := append(gitrepo.CleanEnv(), "HARO_EXECUTION="+s.exec.ID, "HARO_STEP="+def.ID, s.tag(def.ID, a.Number))
 	if s.flow.Compare != nil {
 		env = append(env, "HARO_COMPARE=1")
@@ -1106,29 +1113,68 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		}
 		// The two streams are read at the same time.
 		var mu sync.Mutex
+		var pending atomic.Int32
+		activity, _ := parser.(agent.ActivityParser)
+		observe := func(at time.Time) {
+			if activity != nil {
+				alive, tool := activity.Activity()
+				silence.observe(at, alive, tool)
+			}
+		}
+		if activity != nil {
+			deadline, _ := ctx.Deadline()
+			watch = func(started time.Time, stop func()) {
+				mu.Lock()
+				defer mu.Unlock()
+				if pending.Load() != 0 {
+					return
+				}
+				since := started
+				if silence.last.After(since) {
+					since = silence.last
+				}
+				v, due := silenceAt(time.Now(), since, deadline, stopAfter, silence.tool)
+				if due {
+					stop()
+				} else if v != nil {
+					silence.publish(v)
+				}
+			}
+		}
 		reader, diagnostics = &lines{each: func(line []byte) {
+			at := time.Now()
+			pending.Add(1)
 			mu.Lock()
 			defer mu.Unlock()
+			defer pending.Add(-1)
 			follow()
 			parser.Line(line)
+			observe(at)
 			stopIfBlocked()
 		}}, &lines{each: func(line []byte) {
+			at := time.Now()
+			pending.Add(1)
 			mu.Lock()
 			defer mu.Unlock()
+			defer pending.Add(-1)
+			lastDiagnostic = lastLine(string(line))
 			parser.Diagnostic(line)
+			observe(at)
 			stopIfBlocked()
 		}}
 		finish = follow
 		cmd.Stdin = strings.NewReader(prompt)
-		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderr, stderrLog, diagnostics)
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(stdoutLog, reader), io.MultiWriter(stderrLog, diagnostics)
 	}
 	// Some CLIs trust PWD over the directory they run in; an inherited value
 	// would send their work to the user's checkout.
 	workDir := s.active().Dir
 	cmd.Dir, cmd.Env = workDir, append(env, "PWD="+workDir)
 	_, ask := s.agents[c.Harness].(agent.Stopper)
-	runErr := process.Run(ctx, cmd, s.tag(def.ID, a.Number), ask)
+	runErr := process.RunWatched(ctx, cmd, s.tag(def.ID, a.Number), ask, watch)
 	ended := time.Now()
+	silence.clear()
+	stoppedSilent := errors.Is(runErr, process.ErrStopped)
 
 	var res agent.Result
 	if parser != nil {
@@ -1141,15 +1187,17 @@ func (s *session) execute(ctx context.Context, def *workflow.Step, c workflow.Ca
 		a.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 	}
 	cause := context.Cause(ctx)
-	a.AgentExited = parser != nil && cause == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && res.QuotaUsedUp == nil
+	a.AgentExited = parser != nil && cause == nil && !stoppedSilent && cmd.ProcessState != nil && cmd.ProcessState.Exited() && res.QuotaUsedUp == nil
 	if parser != nil {
 		// A CLI stopped before it finished was probably using more.
-		s.used(context.WithoutCancel(ctx), a, res, cause != nil && !res.Finished)
+		s.used(context.WithoutCancel(ctx), a, res, (cause != nil || stoppedSilent) && !res.Finished)
 	}
 	actions, places, missing, stopped := s.denied(c.Harness, res, in.Granted(), in.Scratch)
 	var exit *exec.ExitError
 	var blocked blockedError
 	switch {
+	case stoppedSilent:
+		a.Reason, a.Message = noActivity, strings.TrimSpace(fmt.Sprintf("stopped after %s without a sign of life\n%s", stopAfter, lastDiagnostic))
 	case errors.Is(cause, errCancelled):
 		a.Status, a.Reason = cancelled, cancelled
 	case errors.As(cause, &blocked):
@@ -1348,6 +1396,7 @@ type WaitView struct {
 	Usage       *UsageSummary    `json:"usage,omitempty"`
 	Warning     string           `json:"warning,omitempty"`
 	QuotaUsedUp *QuotaUsedUpView `json:"quota_used_up,omitempty"`
+	NoActivity  []NoActivityView `json:"no_activity,omitempty"`
 }
 
 // WaitStep waits until one of the steps stops running, or until the timeout.
@@ -1390,6 +1439,7 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 				recorded = append(recorded, attempts[i].Attempt)
 			}
 			v.QuotaUsedUp = quotaUsedUp(recorded, v.Status, chosen.Reason)
+			v.NoActivity = stoppedForSilence(recorded)
 			if err == nil {
 				v.Warning, err = e.waitDiscardWarnings(ctx, state, steps)
 			}

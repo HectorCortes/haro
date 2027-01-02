@@ -62,6 +62,8 @@ A user asks their agent to take a task through design, implementation and verifi
 
 21. Claude Code steps can omit personal instructions, auto memory, MCP servers and extra tools with `personal_setup: false`. The user's deny rules, hooks and sign-in still apply. New projects opt in at initialization. Existing projects choose it in their configuration.
 
+22. Each agent attempt tracks silence from CLI startup or its last sign of life. Recognized provider retries do not count. After 10 minutes, `status` and `step wait` show `silent` until work resumes. After 20 minutes, Haro stops the agent, records `no_activity` and continues with the next declared agent on the same files or fails the step if none is left. The stopped session is recorded. After an approval, the same agent is not retried in that run. `step run` and `step wait` identify the stop and any replacement. A tool the CLI reports as running protects the agent from a silence stop. OpenCode reports commands and subagents when they finish. The total step limit still applies to every attempt. Parallel steps are watched separately. The project setting `stop_silent_after_seconds` sets the stop and puts the notice halfway to it. Zero keeps the 10-minute notice and disables the silence stop. The feature applies to new attempts of v0.8.0 executions with the same workflows and state.
+
 ## Branches
 
 The worktree is where the agent works. The branch is where the result is kept.

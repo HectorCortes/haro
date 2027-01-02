@@ -41,6 +41,11 @@ func main() {
 			write("half.txt", "half\n")
 			time.Sleep(time.Minute)
 		}
+	case "silent":
+		if _, err := os.Stat("silent.txt"); err != nil {
+			write("silent.txt", "preserved\n")
+			time.Sleep(time.Minute)
+		}
 	}
 	write(filepath.Join(artifacts, "result.json"), fmt.Sprintf(`{"outcome":"pass","summary":"%d bytes read","findings":[]}`, len(prompt)))
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"c-1"}`)

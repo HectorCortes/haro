@@ -68,6 +68,11 @@ harnesses:
 # run one at a time.
 # max_parallel: 2
 
+# Tell after half this many seconds of silence and stop the agent after the
+# full time, unless a tool is still running. Set to 0 to keep only the
+# 10-minute notice.
+# stop_silent_after_seconds: 1200
+
 # How to prepare the folder where each execution works.
 worktree:
   # Git-ignored files to copy from your checkout, for example [.env].

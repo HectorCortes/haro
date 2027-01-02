@@ -294,6 +294,16 @@ The answer to the command that ends a step then has a `usage` field, with that s
 - `input` does not include the tokens read from or written to the cache. `reasoning` appears only when the CLI reports it apart from `output`.
 - OpenCode does not say which model answered, so its entries have the one you asked for (`requested_model`). What its subagents use may not be in the figures, so attempts that start one are marked as incomplete.
 
+### Silent agents
+
+Haro measures silence from the start of each agent CLI or its last sign of life, using the time Haro received the event. After 10 minutes, `status` and `step wait` show `silent` for that step. It contains `since`, a `message`, and `stops_at` if Haro can stop the agent for silence. When the CLI reports a running tool, the notice names it in `tool` and omits `stops_at`. The next sign of life clears the notice. `step wait` keeps its usual wait limit.
+
+After 20 minutes of silence, Haro stops the agent and tries the next one on the same files. The attempt records reason `no_activity`, and `step run` and `step wait` identify it and any replacement in a `no_activity` list. If no agent is left, the step fails. The stopped session is recorded and a replacement starts fresh. Parallel attempts each have their own watch.
+
+Provider retry events recognized by Haro do not reset the silence timer. The step's `timeout_seconds` still applies to busy agents and running tools. OpenCode reports commands and subagents only when they end, so they can be stopped for silence. Command steps are governed by their total timeout.
+
+Set `stop_silent_after_seconds` in `.haro/config.yaml` to change the 1200-second limit. The notice appears halfway to that limit. Set it to `0` for a notice after 10 minutes with no automatic stop. The default applies to new attempts of existing executions, without changing workflows or stored state. Haro v0.8.0 rejects the optional setting if it is present.
+
 ### Account quota
 
 `haro quota` checks all supported agent CLIs in parallel for up to ten seconds without making an agent request. In the JSON response, `used_percent` is the percentage used, from 0 to 100, and `resets_at` is the reset time when reported. `obtained_at` and `age_seconds` tell you how recent the figure is. An unknown or expired window has a reason and a message in place of the percentage. The command succeeds even when figures are unavailable.
@@ -520,7 +530,7 @@ Before releasing Haro and after updating an agent CLI, run the short compatibili
 HARO_REAL=1 go test ./e2e -run RealCheck -v -count=1 -timeout 30m
 ```
 
-Use `-run 'RealCheck/codex'` to check just Codex. The check exercises command approval, outside file refusals, step results, cancellation during a running command and usage. It retries either file case once if neither access nor a refusal was observed. Failures print attempt details and the last lines of the CLI logs. It uses Haiku, gpt-5.6-luna and gemini-helium-low by default, plus OpenCode with a free mock model. Set only `HARO_MOCK_MODEL=1` to check OpenCode alone. Update the adapter's declared tested version after all its cases pass at a newer recorded version.
+Use `-run 'RealCheck/codex'` to check just Codex. The check exercises command approval, outside file refusals, step results, cancellation during a running command and usage. For Claude Code, Codex and Antigravity, it also checks that a silent 60-second command survives a 40-second silence limit. It retries either file case once if neither access nor a refusal was observed. Failures print attempt details and the last lines of the CLI logs. It uses Haiku, gpt-5.6-luna and gemini-helium-low by default, plus OpenCode with a free mock model. Set only `HARO_MOCK_MODEL=1` to check OpenCode alone. Update the adapter's declared tested version after all its cases pass at a newer recorded version.
 
 CI runs `go build ./...`, `go vet ./...`, the distribution gate (`scripts/verify-distribution.sh`), `go test ./... -race`, golangci-lint and govulncheck on every push to `main` and on every pull request. It also builds and runs the tests on macOS, and on Windows the unit tests and one whole workflow. All of them use simulated agent CLIs: Haro has been used with the real ones only on Linux. Tagged releases additionally publish a static binary; see [Installation](#installation).
 

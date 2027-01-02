@@ -10,6 +10,7 @@ import (
 )
 
 type parser struct {
+	agent.ActivityTracker
 	res     agent.Result
 	message string // of the last error event
 	failed  string // of turn.failed
@@ -67,6 +68,7 @@ type item struct {
 
 // Line implements agent.Parser.
 func (p *parser) Line(line []byte) {
+	p.Alive = false
 	var ev struct {
 		Type     string          `json:"type"`
 		ThreadID string          `json:"thread_id"`
@@ -78,6 +80,7 @@ func (p *parser) Line(line []byte) {
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
+	p.Alive = ev.Type != "" && ev.Type != "error"
 	switch ev.Type {
 	case "thread.started":
 		p.res.SessionID = ev.ThreadID
@@ -96,6 +99,22 @@ func (p *parser) Line(line []byte) {
 		p.message = ev.Message
 	case "item.started", "item.completed":
 		if ev.Item != nil {
+			if ev.Type == "item.completed" {
+				p.EndTool(ev.Item.ID)
+			} else {
+				name := ev.Item.Type
+				switch name {
+				case "command_execution":
+					name = "Bash"
+				case "file_change":
+					name = patchTool
+				default:
+					if ev.Item.Tool != "" {
+						name = ev.Item.Tool
+					}
+				}
+				p.StartTool(ev.Item.ID, name)
+			}
 			p.item(*ev.Item, ev.Type == "item.completed")
 		}
 	}
@@ -203,6 +222,7 @@ var refusals = []*regexp.Regexp{
 
 // Diagnostic records the refusals of the user's own hooks, which leave no note.
 func (p *parser) Diagnostic(line []byte) {
+	p.Alive = false
 	for _, refusal := range refusals {
 		m := refusal.FindSubmatch(line)
 		if m == nil || strings.HasPrefix(string(m[1]), haroPrefix) {
