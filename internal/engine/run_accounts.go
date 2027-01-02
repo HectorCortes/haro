@@ -158,6 +158,13 @@ func (r *runAccounts) hasRegistered(harness string) bool {
 
 func (r *runAccounts) selectCandidates(ctx context.Context, candidates []workflow.Candidate, o RunOptions) error {
 	alias := o.Account
+	first := -1
+	if alias != "" {
+		first = slices.IndexFunc(candidates, func(c workflow.Candidate) bool {
+			_, ok := r.local.agents[c.Harness].(agent.AccountCLI)
+			return ok
+		})
+	}
 	if alias != "" && alias != "main" {
 		if err := checkAccountAlias(alias); err != nil {
 			return err
@@ -167,19 +174,16 @@ func (r *runAccounts) selectCandidates(ctx context.Context, candidates []workflo
 		}
 		// --account goes to the first agent that can have accounts, unless
 		// the user also chose how the first one runs.
-		i := slices.IndexFunc(candidates, func(c workflow.Candidate) bool {
-			_, ok := r.local.agents[c.Harness].(agent.AccountCLI)
-			return ok
-		})
-		if i < 0 || i > 0 && (o.Harness != "" || o.Model != "" || o.Effort != "") {
+		if first < 0 || first > 0 && (o.Harness != "" || o.Model != "" || o.Effort != "") {
 			return fail("invalid_argument", "--account %s needs --harness claude.", alias)
 		}
-		chosen := candidates[i]
-		copy(candidates[1:i+1], candidates[:i])
+		chosen := candidates[first]
+		copy(candidates[1:first+1], candidates[:first])
 		candidates[0] = chosen
+		first = 0
 	}
 	for i, c := range candidates {
-		if i != 0 || alias == "" {
+		if i != first {
 			candidates[i] = r.selectCandidate(ctx, c)
 			continue
 		}
@@ -338,11 +342,14 @@ func (s *session) nextAccounts(ctx context.Context, a *store.Attempt, continued 
 			following = append(following, next)
 		} else {
 			s.offerAccount(ctx, a, c)
-			next.Account = ""
 		}
 		for _, other := range rest {
 			if other.Harness == c.Harness {
-				other.Account = next.Account
+				// The retry belongs to this model. Only move a remaining
+				// model if its own starting account just ran out.
+				if other.Account == c.Account {
+					other.Account = ""
+				}
 				if r.quotaTried[other] || switchAccount && other == next {
 					continue
 				}

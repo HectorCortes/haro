@@ -219,6 +219,107 @@ func TestStepAccountsExplicitMainResumesClaude(t *testing.T) {
 	want(t, "keep the paused session", get(run, "attempts.0.session_id"), get(paused, "attempts.0.session_id"))
 }
 
+func TestStepAccountsAttemptOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, use, flag, agents string
+		mainOut, paused, fails  bool
+		mainM1, workM1, order   string
+	}{
+		{name: "no_account", agents: "two", mainM1: "quota", order: "m1/main m2/main"},
+		{name: "ask", use: "ask", agents: "two", mainM1: "quota", order: "m1/main m2/main"},
+		{name: "automatic_work_error", use: "automatic", agents: "two", mainM1: "quota", workM1: "ordinary", order: "m1/main m1/work m2/main"},
+		{name: "automatic_both_out", use: "automatic", agents: "two", mainM1: "quota", workM1: "quota", order: "m1/main m1/work m2/main"},
+		{name: "ordinary_main_error", use: "automatic", agents: "two", mainM1: "ordinary", order: "m1/main m2/main"},
+		{name: "known_out", use: "automatic", agents: "two", mainOut: true, workM1: "ordinary", order: "m1/work m2/work"},
+		{name: "known_out_ask", use: "ask", agents: "codex_first", mainOut: true, fails: true, mainM1: "quota", order: "codex m1/main"},
+		{name: "known_out_codex_first", use: "automatic", agents: "codex_first", mainOut: true, order: "codex m1/work"},
+		{name: "main_codex_first", use: "automatic", flag: "main", agents: "codex_first", mainOut: true, mainM1: "quota", order: "codex m1/main m1/work"},
+		{name: "main_codex_first_two_models", use: "automatic", flag: "main", agents: "codex_then_two", mainOut: true, mainM1: "quota", workM1: "ordinary", order: "codex m1/main m1/work m2/main"},
+		{name: "main_claude_first", use: "automatic", flag: "main", mainOut: true, mainM1: "quota", order: "m1/main m1/work"},
+		{name: "both_out_no_more_agents", use: "automatic", fails: true, mainM1: "quota", workM1: "quota", order: "m1/main m1/work"},
+		{name: "explicit_work", use: "ask", flag: "work", agents: "two", workM1: "ordinary", order: "m1/work m2/work"},
+		{name: "resume_work", use: "ask", agents: "two", paused: true, order: "m2/work"},
+		{name: "explicit_resume_work", use: "ask", flag: "work", agents: "two", paused: true, order: "m2/work"},
+		{name: "explicit_switch_from_pause", use: "ask", flag: "main", agents: "two", paused: true, order: "m1/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents := "{harness: claude, model: m1}"
+			if tc.agents == "two" || tc.agents == "codex_then_two" {
+				agents += ", {harness: claude, model: m2}"
+			}
+			if tc.agents == "codex_first" || tc.agents == "codex_then_two" {
+				agents = "{harness: codex}, " + agents
+			}
+			flow := strings.Replace(accountFlow, "agents: [{harness: claude}, {harness: codex}], instructions: steps/implement.md",
+				"agents: ["+agents+"], instructions: steps/implement.md", 1)
+			p := newProject(t, flow)
+			if tc.use != "" {
+				addStepAccount(t, p, tc.use)
+			}
+			id, _, _ := p.start()
+			if tc.mainOut {
+				p.agent("design", `case "$0" in */claude) [ -n "$CLAUDE_CONFIG_DIR" ] || FAIL="You’ve hit your weekly limit";; esac`)
+			}
+			p.closed(id, "design")
+			var session string
+			if tc.paused {
+				p.agent("implement", `DENY_READ="`+p.folder("ext")+`/note.txt"`+needsAccess)
+				pause := p.step("awaiting_approval", id, "implement", "--harness", "claude", "--model", "m2", "--account", "work")
+				session = get(pause, "attempts.0.session_id")
+				p.ok("step", "allow", id, "implement")
+			}
+			p.agent("implement", fmt.Sprintf(`
+case "$0" in
+  */codex) FAIL="Try the next agent";;
+  */claude)
+    previous=''
+    model=''
+    for arg; do
+      if [ "$previous" = --model ]; then model="$arg"; break; fi
+      previous="$arg"
+    done
+    if [ "$model" = m1 ]; then
+      if [ -z "$CLAUDE_CONFIG_DIR" ]; then reason=%q; else reason=%q; fi
+      case "$reason" in
+        quota) FAIL="You’ve hit your weekly limit";;
+        ordinary) FAIL="Try the next agent";;
+      esac
+    fi;;
+esac`, tc.mainM1, tc.workM1))
+			var flags []string
+			if tc.flag != "" {
+				flags = []string{"--account", tc.flag}
+			}
+			status := "awaiting_close"
+			if tc.fails {
+				status = "failed"
+			}
+			run := p.step(status, id, "implement", flags...)
+			var order []string
+			for i := 0; ; i++ {
+				attempt := fmt.Sprintf("attempts.%d.", i)
+				harness := get(run, attempt+"harness")
+				if harness == "" {
+					break
+				}
+				if harness == "claude" {
+					account := get(run, attempt+"account")
+					if account == "" {
+						account = "main"
+					}
+					order = append(order, get(run, attempt+"model")+"/"+account)
+				} else {
+					order = append(order, harness)
+				}
+			}
+			want(t, "attempt order", strings.Join(order, " "), tc.order)
+			if tc.paused && tc.flag != "main" {
+				want(t, "keep the paused session", get(run, "attempts.0.session_id"), session)
+			}
+		})
+	}
+}
+
 func TestStepAccountsApprovalKeepsAlias(t *testing.T) {
 	p := newProject(t, accountFlow)
 	addStepAccount(t, p, "ask")

@@ -531,9 +531,15 @@ func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidate
 	same := attemptCandidate(before)
 	_, accountCLI := s.agents[same.Harness].(agent.AccountCLI)
 	chosen := o.Harness != "" || o.Model != "" || o.Effort != "" ||
-		o.Account != "" && (o.Account != "main" || !accountCLI)
-	if o.Account != "" && candidates[0].Account != same.Account {
-		return nil, candidates, nil
+		o.Account != "" && !accountCLI
+	if o.Account != "" {
+		alias := o.Account
+		if alias == "main" {
+			alias = ""
+		}
+		if alias != same.Account {
+			return nil, candidates, nil
+		}
 	}
 	if accounts != nil {
 		if !accounts.available(ctx, same) {
@@ -542,7 +548,7 @@ func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidate
 		// A session whose account ran out is only dropped for another account
 		// that takes the step, and never against --account.
 		first := candidates[0]
-		if accounts.out(same) && (o.Account == "" || first.Account != same.Account) &&
+		if o.Account == "" && accounts.out(same) &&
 			first.Harness == same.Harness && first.Account != same.Account && !accounts.out(first) {
 			return nil, candidates, nil
 		}
