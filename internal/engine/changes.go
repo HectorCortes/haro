@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
 
@@ -29,7 +30,7 @@ func (s *session) changesSoFar(ctx context.Context, def *workflow.Step, continui
 	var outside []OutsideCommit
 	var earlier int
 	if s.flow != nil && s.flow.Compare != nil {
-		data, err := os.ReadFile(s.runDir(s.exec.ID, "changes.diff"))
+		data, err := statefile.Read(s.runDir(s.exec.ID, "changes.diff"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fail("worktree_failed", "the diff for the agent could not be prepared: %v", err)
 		}

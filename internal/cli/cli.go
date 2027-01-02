@@ -25,6 +25,7 @@ import (
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/process"
 	"github.com/HectorCortes/haro/internal/project"
+	"github.com/HectorCortes/haro/internal/statefile"
 )
 
 // agents lists the supported CLIs. Supporting another one means adding it here.
@@ -532,7 +533,7 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 			return nil, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-		data, err := os.ReadFile(started)
+		data, err := statefile.Read(started)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
@@ -558,7 +559,7 @@ func (a *App) detach(ctx context.Context, e *engine.Engine, id, step string, o e
 // it answers when the run ends.
 func writeStarted(path string, attempt int) {
 	if err := os.WriteFile(path+".new", []byte(fmt.Sprint(attempt)), 0o600); err == nil {
-		_ = os.Rename(path+".new", path)
+		_ = statefile.Rename(path+".new", path)
 	}
 }
 

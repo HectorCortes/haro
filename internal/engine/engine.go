@@ -17,6 +17,7 @@ import (
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/lock"
 	"github.com/HectorCortes/haro/internal/process"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -1782,7 +1783,7 @@ func (e *Engine) cancelStep(ctx context.Context, id, step string) (*CancelView, 
 		if !isCode(err, "execution_busy") {
 			return nil, err
 		}
-		if preparing, _ := os.ReadFile(e.runDir(id, "preparing")); string(preparing) != step {
+		if preparing, _ := statefile.Read(e.runDir(id, "preparing")); string(preparing) != step {
 			return nil, notRunning
 		}
 	}

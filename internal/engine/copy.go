@@ -15,6 +15,7 @@ import (
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/lock"
 	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -62,7 +63,7 @@ func (s *session) copyMarker(step string) string {
 }
 
 func (s *session) copyCommit(step string) (string, bool) {
-	data, err := os.ReadFile(s.copyMarker(step))
+	data, err := statefile.Read(s.copyMarker(step))
 	if err != nil {
 		return "", false
 	}
@@ -361,7 +362,7 @@ func (s *session) restorePreviousProduced(ctx context.Context, st *store.Step, d
 			if !slices.Contains(def.Produces, rec.Name) || restored[rec.Name] {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(s.artifactStore(st.ID, n), filepath.FromSlash(rec.Name)))
+			data, err := statefile.Read(filepath.Join(s.artifactStore(st.ID, n), filepath.FromSlash(rec.Name)))
 			if err != nil {
 				continue
 			}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/lock"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -259,7 +260,7 @@ func (s *session) saveRetiredPart(step string, retired retiredPart) error {
 }
 
 func (s *session) retiredPart(step string) (*retiredPart, error) {
-	data, err := os.ReadFile(s.partRetiredPath(step))
+	data, err := statefile.Read(s.partRetiredPath(step))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -424,7 +425,7 @@ func (s *session) hasJoin(step string) bool {
 
 func (s *session) readJoin(step string) (partJoin, error) {
 	var join partJoin
-	data, err := os.ReadFile(s.joinPath(step))
+	data, err := statefile.Read(s.joinPath(step))
 	if err != nil {
 		return join, err
 	}
@@ -645,7 +646,7 @@ func writeAttemptPatchWithLink(ctx context.Context, lockPath, dir, name, patch s
 			}
 			return err
 		}
-		return os.Rename(tmp, file)
+		return statefile.Rename(tmp, file)
 	}
 	read := func(file string) ([]byte, error) {
 		// Windows refuses to open a file while it is being renamed.
@@ -654,7 +655,7 @@ func writeAttemptPatchWithLink(ctx context.Context, lockPath, dir, name, patch s
 			return nil, err
 		}
 		defer held.Release()
-		return os.ReadFile(file)
+		return statefile.Read(file)
 	}
 	for n := 1; ; {
 		file := filepath.Join(dir, name+".patch")
