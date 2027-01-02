@@ -71,6 +71,7 @@ esac`)
 	want(t, "main has its own quota", get(quota, "clis.1.windows.0.used_percent"), "100")
 	want(t, "work has its own quota", get(quota, "clis.2.windows.0.used_percent"), "25")
 	p.ok("step", "complete", id, "design")
+	want(t, "next starts with an account that has quota", get(p.ok("status", id), "still_without_quota"), "")
 	result = p.step("awaiting_close", id, "implement")
 	want(t, "start with work while main is out", get(result, "attempts.0.account"), "work")
 	p.ok("step", "complete", id, "implement")
@@ -80,6 +81,65 @@ esac`)
 	contains(t, "report records account", report, `"account": "work"`)
 	lacks(t, "report omits identities", report, "main@example.invalid", "work@example.invalid")
 	contains(t, "quota has an account row", dump(p.ok("quota")), `"account": "work"`)
+}
+
+func TestStepAccountsPersonalInstructions(t *testing.T) {
+	p := newProject(t, accountFlow)
+	folder := addStepAccount(t, p, "ask")
+	p.write(".haro/config.yaml", "version: 1\nharnesses:\n  claude:\n    personal_setup: false\n")
+	id, _, _ := p.start()
+	p.step("awaiting_close", id, "design", "--account", "work")
+	args := p.args("00-claude-design")
+	contains(t, "work exclusions", args, folder+"/CLAUDE.md", folder+"/rules/**")
+	p.env = append(p.env, "CLAUDE_CONFIG_DIR="+folder)
+	p.step("awaiting_close", id, "design", "--account", "main")
+	args = p.args("01-claude-design")
+	main := filepath.Join(filepath.Dir(p.dir), ".claude")
+	contains(t, "main exclusions", args, main+"/CLAUDE.md", main+"/rules/**")
+	lacks(t, "main does not exclude work instructions", args, folder+"/CLAUDE.md", folder+"/rules/**")
+}
+
+func TestStepAccountsPausedWithExhaustedQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name, use                    string
+		explicit, signedOut, replace bool
+	}{
+		{name: "ask", use: "ask"},
+		{name: "signed_out", use: "automatic", signedOut: true},
+		{name: "explicit_main", use: "automatic", explicit: true},
+		{name: "automatic", use: "automatic", replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow := strings.Replace(accountFlow, "id: implement, type: agent", "id: implement, type: agent, read_only: true", 1)
+			p := newProject(t, flow)
+			folder := addStepAccount(t, p, tc.use)
+			id, _, _ := p.start()
+			p.closed(id, "design")
+			p.agent("implement", `DENY_READ="`+p.folder("ext")+`/note.txt"`+needsAccess)
+			paused := p.step("awaiting_approval", id, "implement")
+			p.ok("step", "allow", id, "implement")
+			if tc.signedOut {
+				if err := os.Remove(filepath.Join(folder, "sim-signed-in")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Only main runs out; an automatic account finishes the step.
+			p.agent("verify", `[ -n "$CLAUDE_CONFIG_DIR" ] || FAIL="You’ve hit your weekly limit"`)
+			p.ok("step", "run", id, "verify", "--account", "main")
+			p.agent("implement", "")
+			var flags []string
+			if tc.explicit {
+				flags = []string{"--account", "main"}
+			}
+			run := p.step("awaiting_close", id, "implement", flags...)
+			if tc.replace {
+				want(t, "permitted replacement takes over", get(run, "attempts.0.account"), "work")
+				return
+			}
+			want(t, "resume main", get(run, "attempts.0.account"), "")
+			want(t, "keep paused session", get(run, "attempts.0.session_id"), get(paused, "attempts.0.session_id"))
+		})
+	}
 }
 
 func TestStepAccountsAsk(t *testing.T) {
@@ -236,4 +296,40 @@ func TestStepAccountsSignedOutFallback(t *testing.T) {
 	signIn := get(p.ok("account"), "accounts.1.sign_in")
 	contains(t, "wait prints the command", get(run, "unavailable.0"), signIn)
 	lacks(t, "report stores no sign-in folder or command", dump(p.ok("report", id)), folder, "claude auth login")
+}
+
+func TestStepAccountsExplicitAliasPicksClaude(t *testing.T) {
+	flow := `version: 1
+steps:
+  - {id: design, type: agent, agents: [{harness: codex}, {harness: claude}], instructions: steps/design.md}
+  - {id: implement, type: agent, agents: [{harness: codex}], instructions: steps/implement.md}
+`
+	p := newProject(t, flow)
+	addStepAccount(t, p, "ask")
+	id, _, _ := p.start()
+	run := p.step("awaiting_close", id, "design", "--account", "work")
+	want(t, "first Claude Code agent", get(run, "attempts.0.harness")+" "+get(run, "attempts.0.account"), "claude work")
+	p.ok("step", "complete", id, "design")
+	failure := p.fails("invalid_argument", "step", "run", id, "implement", "--account", "work")
+	contains(t, "says how to use it", dump(failure), "--harness claude")
+}
+
+func TestStepAccountsNoQuestionWhenRegistered(t *testing.T) {
+	p := newProject(t, accountFlow)
+	addStepAccount(t, p, "automatic")
+	id, _, _ := p.start()
+	p.agent("design", `case "$0" in */claude) FAIL="You’ve hit your weekly limit";; esac`)
+	run := p.step("awaiting_close", id, "design")
+	want(t, "both accounts ran out", get(run, "quota_used_up.agents.1.account"), "work")
+	want(t, "no question about another account", get(run, "quota_used_up.account_offer"), "")
+}
+
+func TestStepAccountsTimeLimitDuringCheck(t *testing.T) {
+	flow := strings.Replace(accountFlow, "instructions: steps/design.md}", "instructions: steps/design.md, timeout_seconds: 1}", 1)
+	p := newProject(t, flow)
+	addStepAccount(t, p, "ask")
+	id, _, _ := p.start()
+	p.write(filepath.Join(p.fake, "slow-account-check"), "")
+	run := p.step("awaiting_close", id, "design", "--account", "work")
+	want(t, "the time limit is the reason", get(run, "attempts.0.reason"), "timeout")
 }

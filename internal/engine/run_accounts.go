@@ -30,6 +30,7 @@ type runAccounts struct {
 	accountWarnings []store.AccountWarning
 	explicit        string
 	registryErr     error
+	unchecked       bool // take sign-ins for granted, to answer status
 }
 
 func (e *Engine) localRunAccounts() (Accounts, error) {
@@ -73,7 +74,11 @@ func (r *runAccounts) refresh(parent context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	r.rows, r.registryErr = r.local.snapshot(ctx)
+	rows, err := r.local.snapshot(ctx)
+	if parent.Err() != nil {
+		return // stopped: this says nothing about the registry
+	}
+	r.rows, r.registryErr = rows, err
 	if err := r.registryErr; err != nil && !slices.Contains(r.warnings, err.Error()) {
 		r.warnings = append(r.warnings, err.Error())
 		r.accountWarnings = append(r.accountWarnings, store.AccountWarning{Status: "registry"})
@@ -83,14 +88,14 @@ func (r *runAccounts) refresh(parent context.Context) {
 // Account decisions use completed attempt events, serialized by the execution
 // lock. Running attempts keep their account even if a parallel part runs out.
 func (s *session) accountHistory(ctx context.Context, r *runAccounts) {
+	r.exhausted = make(map[accountKey]quotaExhaustion)
+	r.allowed = make(map[accountKey]time.Time)
+	r.offered = make(map[accountKey]time.Time)
 	events, err := s.st.AttemptEvents(ctx, s.exec.ID, "")
 	if err != nil {
 		r.warnings = append(r.warnings, "Haro could not read the recorded account choices.")
 		return
 	}
-	r.exhausted = make(map[accountKey]quotaExhaustion)
-	r.allowed = make(map[accountKey]time.Time)
-	r.offered = make(map[accountKey]time.Time)
 	type recordedStart struct {
 		key accountKey
 		at  time.Time
@@ -150,24 +155,36 @@ func (r *runAccounts) hasRegistered(harness string) bool {
 	})
 }
 
-func (r *runAccounts) selectCandidates(ctx context.Context, candidates []workflow.Candidate, explicit string) error {
+func (r *runAccounts) selectCandidates(ctx context.Context, candidates []workflow.Candidate, o RunOptions) error {
+	alias := o.Account
+	if alias != "" && alias != "main" {
+		if err := checkAccountAlias(alias); err != nil {
+			return err
+		}
+		if r.registryErr != nil {
+			return r.registryErr
+		}
+		// --account goes to the first agent that can have accounts, unless
+		// the user also chose how the first one runs.
+		i := slices.IndexFunc(candidates, func(c workflow.Candidate) bool {
+			_, ok := r.local.agents[c.Harness].(agent.AccountCLI)
+			return ok
+		})
+		if i < 0 || i > 0 && (o.Harness != "" || o.Model != "" || o.Effort != "") {
+			return fail("invalid_argument", "--account %s needs --harness claude.", alias)
+		}
+		chosen := candidates[i]
+		copy(candidates[1:i+1], candidates[:i])
+		candidates[0] = chosen
+	}
 	for i, c := range candidates {
-		if i != 0 || explicit == "" {
+		if i != 0 || alias == "" {
 			candidates[i] = r.selectCandidate(ctx, c)
 			continue
 		}
 		c.Account = ""
-		if explicit != "main" {
-			if err := checkAccountAlias(explicit); err != nil {
-				return err
-			}
-			if r.registryErr != nil {
-				return r.registryErr
-			}
-			if _, err := r.local.adapter(c.Harness); err != nil {
-				return err
-			}
-			c.Account = explicit
+		if alias != "main" {
+			c.Account = alias
 			if _, err := r.usable(ctx, c); err != nil {
 				return err
 			}
@@ -206,6 +223,9 @@ func (r *runAccounts) usable(ctx context.Context, c workflow.Candidate) (string,
 }
 
 func (r *runAccounts) available(ctx context.Context, c workflow.Candidate) bool {
+	if r.unchecked {
+		return true
+	}
 	if _, err := r.usable(ctx, c); err != nil {
 		r.warn(c, err)
 		return false
@@ -346,10 +366,11 @@ func (s *session) offerAccount(ctx context.Context, a *store.Attempt, c workflow
 		if r.out(next) || !r.available(ctx, next) {
 			continue
 		}
-		a.AccountOffer = &store.AccountOffer{Harness: row.CLI, Account: row.Alias, Message: fmt.Sprintf("Use the Claude Code account %q? After the user agrees, run the next Claude Code step with --account %s.", row.Alias, row.Alias)}
+		a.AccountOffer = &store.AccountOffer{Harness: row.CLI, Account: row.Alias, Message: fmt.Sprintf("Use the Claude Code account %q? After the user agrees, run the next step that uses Claude Code with --account %s.", row.Alias, row.Alias)}
 		return
 	}
-	if r.offered[accountKey{c.Harness, ""}].IsZero() {
+	// Who has one is not asked for another: the notice says which ran out.
+	if !r.hasRegistered(c.Harness) && r.offered[accountKey{c.Harness, ""}].IsZero() {
 		a.AccountOffer = &store.AccountOffer{Harness: c.Harness, Message: "Do you have another Claude Code account? If so, should Haro use it automatically or ask each time?"}
 	}
 }

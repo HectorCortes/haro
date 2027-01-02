@@ -107,6 +107,10 @@ type Invocation struct {
 	Scratch string
 	// Env is what the project adds to the environment.
 	Env map[string]string
+	// Environ is what the program of the attempt gets, once an account is
+	// applied, or nil before that is known. Where an entry repeats, the last one
+	// counts.
+	Environ []string
 	// NoPersonalSetup selects the adapter's reduced personal context.
 	NoPersonalSetup bool
 	// Session is the one to continue, or "" for a new one.

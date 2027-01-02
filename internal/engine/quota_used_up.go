@@ -214,13 +214,13 @@ func (s *session) quotaWarnings(ctx context.Context, offered []*workflow.Step, e
 	}
 	applyAttemptDetails(attempts, details)
 	var steps []quotaStep
-	local, _ := s.localRunAccounts()
-	var registered []savedAccount
-	if local.dir != "" {
-		registered, _ = local.snapshot(ctx)
+	// The same selection as a run, without asking the CLI about sign-ins.
+	accounts := &runAccounts{unchecked: true}
+	if local, err := s.localRunAccounts(); err == nil {
+		accounts.local = local
+		accounts.rows, _ = local.snapshot(ctx)
 	}
-	accounts := &runAccounts{}
-	if len(registered) > 0 {
+	if len(accounts.rows) > 0 {
 		s.accountHistory(ctx, accounts)
 	}
 	for _, def := range offered {
@@ -228,20 +228,9 @@ func (s *session) quotaWarnings(ctx context.Context, offered []*workflow.Step, e
 		if err != nil {
 			continue
 		}
-		plan, err := s.runCandidates(ctx, st, def, RunOptions{}, events, false)
+		plan, err := s.runCandidates(ctx, st, def, RunOptions{}, events, accounts)
 		if err == nil {
-			var candidates []workflow.Candidate
-			for _, c := range plan.agents {
-				candidates = append(candidates, c)
-				for _, row := range registered {
-					if c.Account == "" && row.CLI == c.Harness && accounts.permitted(row) {
-						alternate := c
-						alternate.Account = row.Alias
-						candidates = append(candidates, alternate)
-					}
-				}
-			}
-			steps = append(steps, quotaStep{def.ID, candidates})
+			steps = append(steps, quotaStep{def.ID, plan.agents})
 		}
 	}
 	return stillWithoutQuota(attempts, steps, time.Now()), nil

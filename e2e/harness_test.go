@@ -63,6 +63,11 @@ if [ NAME = claude ] && [ "$SIM_STEP_ACCOUNTS" = 1 ] && [ "$1" = auth ]; then
   case "$2" in
     login) printf '%s\n' "${SIM_ACCOUNT_ID:-work}" > "$folder/sim-signed-in"; exit;;
     status)
+      if [ "$folder" != "$HOME/.claude" ] && [ -f "$FAKE/slow-account-check" ]; then
+        # The selection asks first; the attempt asks again.
+        if [ -f "$FAKE/account-checked" ]; then exec sleep 3; fi
+        touch "$FAKE/account-checked"
+      fi
       case "$folder" in
         "$HOME/.claude") identity=main;;
         *) [ -f "$folder/sim-signed-in" ] || { echo '{"loggedIn":false}'; exit 1; }

@@ -166,7 +166,7 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if hasOwnLock(def) {
 		return s.runIndependentStep(ctx, st, def, o)
 	}
-	plan, err := s.runCandidates(ctx, st, def, o, nil, true)
+	plan, err := s.runCandidates(ctx, st, def, o, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 			return nil, err
 		}
 	}
-	plan, err := s.runCandidates(ctx, st, def, o, nil, true)
+	plan, err := s.runCandidates(ctx, st, def, o, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -428,8 +428,9 @@ type runCandidatePlan struct {
 }
 
 // runCandidates resolves the agents the run would try without preparing a
-// worktree or invoking a CLI. Status uses it with the default run options.
-func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions, events []store.Event, forRun bool) (*runCandidatePlan, error) {
+// worktree. Status uses it with the default run options and recorded, the
+// accounts it selects from without checking their sign-in; a run passes nil.
+func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions, events []store.Event, recorded *runAccounts) (*runCandidatePlan, error) {
 	def, author, err := s.consolidationDefinition(ctx, def, events)
 	if err != nil {
 		return nil, err
@@ -438,15 +439,18 @@ func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workfl
 	if err != nil {
 		return nil, err
 	}
-	var accounts *runAccounts
-	if forRun && def.Type == workflow.Agent {
-		accounts = s.loadRunAccounts(ctx, o.Account)
-		s.runAccounts = accounts
-		if err := accounts.selectCandidates(ctx, agents, o.Account); err != nil {
-			return nil, err
-		}
-	} else if forRun {
+	accounts := recorded
+	if recorded == nil {
 		s.runAccounts = &runAccounts{}
+		if def.Type == workflow.Agent {
+			accounts = s.loadRunAccounts(ctx, o.Account)
+			s.runAccounts = accounts
+		}
+	}
+	if def.Type != workflow.Agent {
+		accounts = nil
+	} else if err := accounts.selectCandidates(ctx, agents, o); err != nil {
+		return nil, err
 	}
 	before, agents, err := s.resumeFromPause(ctx, st, agents, o, accounts)
 	if err != nil {
@@ -526,8 +530,17 @@ func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidate
 	if o.Account != "" && candidates[0].Account != same.Account {
 		return nil, candidates, nil
 	}
-	if accounts != nil && (!accounts.available(ctx, same) || accounts.out(same) && accounts.hasRegistered(same.Harness)) {
-		return nil, candidates, nil
+	if accounts != nil {
+		if !accounts.available(ctx, same) {
+			return nil, candidates, nil
+		}
+		// A session whose account ran out is only dropped for another account
+		// that takes the step, and never against --account.
+		first := candidates[0]
+		if accounts.out(same) && (o.Account == "" || first.Account != same.Account) &&
+			first.Harness == same.Harness && first.Account != same.Account && !accounts.out(first) {
+			return nil, candidates, nil
+		}
 	}
 	if !chosen && slices.ContainsFunc(candidates, func(c workflow.Candidate) bool { return sameAgent(c, same) }) || chosen && sameAgent(candidates[0], same) {
 		// If its session cannot continue, the agents start again.
@@ -1147,11 +1160,15 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		}
 		folder, err := s.runAccounts.usable(ctx, c)
 		if err != nil {
+			if stoppedBefore(ctx, a, limit) {
+				return nil, nil
+			}
 			s.runAccounts.warn(c, err)
 			a.Reason, a.Message = "agent_failed", fmt.Sprintf("Cannot use %q. See haro account.", c.Account)
 			return nil, nil
 		}
 		env = s.accountEnv(c.Harness, folder, env)
+		in.Environ = slices.Clone(env)
 		if in.Scratch != "" {
 			env = append(env, ceiling(in))
 		}
@@ -1163,14 +1180,7 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		finishVersion := probeVersion(ctx, binary, workDir, tag, slices.Clone(env))
 		defer func() { a.CLIVersion = finishVersion() }()
 		if err != nil {
-			switch cause := context.Cause(ctx); {
-			case errors.Is(cause, errCancelled):
-				a.Status, a.Reason = cancelled, cancelled
-			case cause != nil && !errors.Is(cause, errTimeout):
-				a.Status, a.Reason = interrupted, interrupted
-			case cause != nil:
-				a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
-			default:
+			if !stoppedBefore(ctx, a, limit) {
 				a.Reason, a.Message = "agent_failed", err.Error()
 			}
 			return nil, nil
@@ -1308,6 +1318,22 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		s.resolveQuotaReset(ctx, c, a, ended)
 	}
 	return actions, missing
+}
+
+// stoppedBefore records why an attempt ended before its agent started, if it was
+// stopped: by a cancellation, by its time limit or with this process.
+func stoppedBefore(ctx context.Context, a *store.Attempt, limit time.Duration) bool {
+	switch cause := context.Cause(ctx); {
+	case cause == nil:
+		return false
+	case errors.Is(cause, errCancelled):
+		a.Status, a.Reason = cancelled, cancelled
+	case errors.Is(cause, errTimeout):
+		a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
+	default:
+		a.Status, a.Reason = interrupted, interrupted
+	}
+	return true
 }
 
 // probeVersion runs beside the agent and gives it at most one extra second.
