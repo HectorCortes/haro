@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -21,6 +22,9 @@ import (
 
 // Version is the only supported configuration version.
 const Version = 1
+
+// DefaultStopSilentAfterSeconds is the agent silence limit for an omitted setting.
+const DefaultStopSilentAfterSeconds = 1200
 
 // Harness configures one agent CLI.
 type Harness struct {
@@ -141,6 +145,8 @@ type Config struct {
 	ShowUsage bool `yaml:"show_usage"`
 	// MaxParallel is how many read-only steps of one execution can run at once.
 	MaxParallel int `yaml:"max_parallel"`
+	// StopSilentAfterSeconds is zero when silence should only be reported.
+	StopSilentAfterSeconds int `yaml:"stop_silent_after_seconds"`
 	// Prices replaces or adds the list prices of models, in USD per million
 	// tokens, on top of the ones Haro includes.
 	Prices Prices `yaml:"prices"`
@@ -152,7 +158,7 @@ func Load(root string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := Config{MaxParallel: 2}
+	c := Config{MaxParallel: 2, StopSilentAfterSeconds: DefaultStopSilentAfterSeconds}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
@@ -178,6 +184,9 @@ func Load(root string) (*Config, error) {
 	}
 	if c.MaxParallel < 1 {
 		return nil, fmt.Errorf(".haro/config.yaml: max_parallel must be at least 1, found %d", c.MaxParallel)
+	}
+	if n := c.StopSilentAfterSeconds; n < 0 || int64(n) > math.MaxInt64/int64(time.Second) {
+		return nil, fmt.Errorf(".haro/config.yaml: stop_silent_after_seconds is out of range: %d", n)
 	}
 	for model, price := range c.Prices {
 		for _, rate := range []struct {

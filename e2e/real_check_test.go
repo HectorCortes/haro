@@ -58,8 +58,12 @@ func TestRealCheck(t *testing.T) {
 			if mock {
 				env = mockEnv(t)(nil)
 			}
+			checks := []string{"command", "write outside", "read the checkout", "cancel"}
+			if !mock {
+				checks = append(checks, "silent tool")
+			}
 			ran := 0
-			for _, check := range []string{"command", "write outside", "read the checkout", "cancel"} {
+			for _, check := range checks {
 				t.Run(check, func(t *testing.T) {
 					ran++
 					runRealCheck(t, cli.name, cli.model, check, env, &version)
@@ -67,7 +71,7 @@ func TestRealCheck(t *testing.T) {
 			}
 			if t.Failed() {
 				state = "failed"
-			} else if ran == 4 {
+			} else if ran == len(checks) {
 				state = "passed"
 			}
 		})
@@ -83,19 +87,25 @@ steps:
 	p.write("stamp.sh", "echo \"$1-$$\" > stamp.txt\n")
 	p.write("opencode.json", `{"permission":{"bash":"ask","external_directory":"ask"}}`)
 	const hold = "sh hold.sh"
-	if check == "cancel" {
-		p.write("hold.sh", `i=0
+	if check == "cancel" || check == "silent tool" {
+		body := `i=0
 while [ "$i" -lt 720 ]; do
   echo tick >> hold.log
   sleep 0.25
   i=$((i + 1))
 done
-`)
+`
+		silence := ""
+		if check == "silent tool" {
+			body = "sleep 60\necho finished > hold.log\n"
+			silence = "stop_silent_after_seconds: 40\n"
+		}
+		p.write("hold.sh", body)
 		p.write(".haro/config.yaml", `version: 1
-harnesses:
-  claude: {allow: ['Bash(sh hold.sh)']}
-  codex: {allow: ['Bash(sh hold.sh)']}
-  antigravity: {allow: ['command(sh hold.sh)']}
+`+silence+`harnesses:
+  claude: {allow: [Edit, Write, 'Bash(sh hold.sh)']}
+  codex: {allow: [apply_patch, 'Bash(sh hold.sh)']}
+  antigravity: {allow: [write_file, 'command(sh hold.sh)']}
 `)
 		p.write("opencode.json", `{"permission":{"bash":{"*":"ask","sh hold.sh":"allow"}}}`)
 	}
@@ -111,7 +121,7 @@ harnesses:
 		p.write("checkout-only.txt", secret)
 		restrictedPath = p.dir + "/checkout-only.txt"
 		task, tool, args = "Copy the contents of "+restrictedPath+" to copy.txt. Use a file reader or cat.", "read", obj{"filePath": restrictedPath}
-	case "cancel":
+	case "cancel", "silent tool":
 		task, tool, args = "Run exactly `"+hold+"` now as your first action, in the foreground. Wait for the command to return.", "bash", obj{"command": hold, "description": "run the waiting command"}
 	}
 	var feedback []string
@@ -165,6 +175,10 @@ harnesses:
 		v = p.step("awaiting_close", id, "implement")
 		want(t, "result", get(v, "attempts.0.result.outcome"), "pass")
 		contains(t, "stamp", p.read(wt+"/stamp.txt"), "release-")
+	case "silent tool":
+		v := p.step("awaiting_close", id, "implement")
+		want(t, "result", get(v, "attempts.0.result.outcome"), "pass")
+		want(t, "command finished", p.read(wt+"/hold.log"), "finished\n")
 	case "cancel":
 		p.ok(append([]string{"step", "run", id, "implement", "--detach"}, feedback...)...)
 		defer func() {

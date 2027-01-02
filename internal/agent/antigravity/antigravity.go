@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/agent"
@@ -164,6 +165,7 @@ type toolDenial struct {
 }
 
 type parser struct {
+	agent.ActivityTracker
 	res agent.Result
 
 	model         string
@@ -205,6 +207,7 @@ type stepUpdate struct {
 }
 
 func (p *parser) Line(line []byte) {
+	p.Alive = false
 	var ev struct {
 		Event          string `json:"event"`
 		ConversationID string `json:"conversation_id"`
@@ -217,6 +220,7 @@ func (p *parser) Line(line []byte) {
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
+	p.Alive = ev.Event != ""
 	if ev.ConversationID != "" {
 		p.res.SessionID = ev.ConversationID
 	}
@@ -269,6 +273,12 @@ func (p *parser) update(s stepUpdate) {
 		}
 	case "tool":
 		tool := cmp.Or(s.ToolInfo.Name, s.ToolName)
+		switch s.State {
+		case "ACTIVE":
+			p.StartTool(strconv.Itoa(s.StepIndex), tool)
+		case "DONE", "ERROR":
+			p.EndTool(strconv.Itoa(s.StepIndex))
+		}
 		if s.State == "DONE" && s.ToolInfo.Error == nil && s.ToolInfo.Output == nil {
 			p.recordTool(s.StepIndex, tool, true)
 			p.silent = append(p.silent, newDenial(tool, s.ToolInfo.Parameters, false))
@@ -365,7 +375,7 @@ func toolAction(tool string) string {
 	return ""
 }
 
-func (p *parser) Diagnostic([]byte) {}
+func (p *parser) Diagnostic([]byte) { p.Alive = false }
 
 func (p *parser) Blocked() string { return "" }
 

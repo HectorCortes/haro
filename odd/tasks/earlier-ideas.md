@@ -8,7 +8,6 @@ Review of 2026-12-30, requested by the project owner. It compares `docs/referenc
 |---|---|---|
 | `haro doctor` | Roadmap in `PROJECT_CONTEXT.md` | Today a person learns that a CLI is missing or too old when a step fails. It is the first friction of a new user. |
 | Nested workflows | Constitution X, `v2-composicion` | To write a review once and use it in several workflows. See [the approved design and implementation progress](nested-workflows.md). |
-| Stop an agent that shows no activity | RN-030 in `CONTEXTO_NEGOCIO.md` | A step has only a total time limit. An agent that hangs holds its step until then. It has to be measured with each CLI first: some are silent while they think. |
 | Rebuild a lost artifact with what the agent answered | RN-052 | Not checked against the current `resume`. Low value: artifacts are now kept as evidence. |
 
 ## Already covered in another way

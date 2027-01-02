@@ -374,6 +374,7 @@ func (Adapter) Args(in agent.Invocation) []string {
 func (Adapter) NewParser() agent.Parser { return &parser{} }
 
 type parser struct {
+	agent.ActivityTracker
 	res   agent.Result
 	texts []string
 
@@ -453,6 +454,7 @@ func (p *parser) usage() (list []agent.Usage, partial bool) {
 func (p *parser) Blocked() string { return p.blocked }
 
 func (p *parser) Diagnostic(line []byte) {
+	p.Alive = false
 	if m := exhausted.FindSubmatch(line); m != nil && p.blocked == "" {
 		p.blocked = string(m[1])
 	}
@@ -468,7 +470,9 @@ func (p *parser) Diagnostic(line []byte) {
 	if m := rejection.FindSubmatch(line); m != nil {
 		p.requested = append(p.requested, string(m[1])+"(")
 		p.open, text = true, string(m[2])
+		p.Alive = true
 	} else if p.open {
+		p.Alive = !bytes.Contains(bytes.ToLower(line), []byte("stream error"))
 		text = "\n" + string(line)
 	}
 	if p.open {
@@ -482,6 +486,7 @@ func (p *parser) Diagnostic(line []byte) {
 }
 
 func (p *parser) Line(line []byte) {
+	p.Alive = false
 	var ev struct {
 		Type      string          `json:"type"`
 		SessionID string          `json:"sessionID"`
@@ -502,6 +507,7 @@ func (p *parser) Line(line []byte) {
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
+	p.Alive = ev.Type != "" && ev.Type != "error"
 	if ev.SessionID != "" {
 		p.res.SessionID = ev.SessionID
 	}

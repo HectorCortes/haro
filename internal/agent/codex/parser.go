@@ -10,6 +10,7 @@ import (
 )
 
 type parser struct {
+	agent.ActivityTracker
 	res     agent.Result
 	message string // of the last error event
 	failed  string // of turn.failed
@@ -67,6 +68,7 @@ type item struct {
 
 // Line implements agent.Parser.
 func (p *parser) Line(line []byte) {
+	p.Alive = false
 	var ev struct {
 		Type     string          `json:"type"`
 		ThreadID string          `json:"thread_id"`
@@ -78,6 +80,7 @@ func (p *parser) Line(line []byte) {
 	if json.Unmarshal(line, &ev) != nil {
 		return
 	}
+	p.Alive = ev.Type != "" && ev.Type != "error"
 	switch ev.Type {
 	case "thread.started":
 		p.res.SessionID = ev.ThreadID
@@ -95,8 +98,26 @@ func (p *parser) Line(line []byte) {
 	case "error":
 		p.message = ev.Message
 	case "item.started", "item.completed":
-		if ev.Item != nil {
-			p.item(*ev.Item, ev.Type == "item.completed")
+		if it := ev.Item; it != nil {
+			if ev.Type == "item.completed" {
+				p.EndTool(it.ID)
+			} else {
+				switch it.Type {
+				case "todo_list", "reasoning", "agent_message", "error":
+					// These count as activity without keeping a tool open.
+				case "command_execution":
+					p.StartTool(it.ID, "Bash")
+				case "file_change":
+					p.StartTool(it.ID, patchTool)
+				default:
+					name := it.Type
+					if it.Tool != "" {
+						name = it.Tool
+					}
+					p.StartTool(it.ID, name)
+				}
+			}
+			p.item(*it, ev.Type == "item.completed")
 		}
 	}
 }
@@ -203,6 +224,7 @@ var refusals = []*regexp.Regexp{
 
 // Diagnostic records the refusals of the user's own hooks, which leave no note.
 func (p *parser) Diagnostic(line []byte) {
+	p.Alive = false
 	for _, refusal := range refusals {
 		m := refusal.FindSubmatch(line)
 		if m == nil || strings.HasPrefix(string(m[1]), haroPrefix) {

@@ -647,6 +647,7 @@ type StepView struct {
 	// the step of an item is done: every answer has the status, and there can be
 	// many. The report has it.
 	Result *store.Result `json:"result,omitempty"`
+	Silent *SilenceView  `json:"silent,omitempty"`
 }
 
 // StatusView is the public state of an execution.
@@ -835,6 +836,9 @@ func (s *session) view(ctx context.Context) (*StatusView, error) {
 		}
 		def := s.flow.Step(st.ID)
 		step := StepView{ID: st.ID, Type: def.Type, Status: s.stateOf(st), Reason: st.Reason, DependsOn: def.DependsOn, Attempts: st.Attempt, Commit: st.Commit, ReadOnly: def.ReadOnly}
+		if step.Status == running && def.Type == workflow.Agent {
+			step.Silent = readSilence(s.evidenceDir(st.ID, st.Attempt), time.Now())
+		}
 		if def.Item != nil {
 			step.Item = def.Item.ID
 		}

@@ -19,6 +19,7 @@ steps:
   - {id: test, type: command, depends_on: [implement], run: 'if exist "feature.txt" (echo "it works") else (exit 1)'}
   - {id: review, type: agent, read_only: true, depends_on: [test], agents: [{harness: claude}], instructions: steps/do.md, produces: [review.md]}
   - {id: long, type: agent, depends_on: [review], agents: [{harness: claude}], instructions: steps/do.md}
+  - {id: silent, type: agent, depends_on: [long], agents: [{harness: claude}], instructions: steps/do.md, timeout_seconds: 90}
 `
 
 // TestWindows runs a whole execution: the other end-to-end tests are not built
@@ -116,8 +117,23 @@ func TestWindows(t *testing.T) {
 	stopped("long", "awaiting_close")
 	haro("step", "complete", id, "long")
 
+	configPath := filepath.Join(repo, ".haro", "config.yaml")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(".haro/config.yaml", string(config)+"\nstop_silent_after_seconds: 6\n")
+	haro("step", "run", id, "silent", "--detach")
+	v := haro("step", "wait", id, "silent", "--timeout", "60")
+	if v["status"] != "failed" || v["last_attempt"].(map[string]any)["reason"] != "no_activity" {
+		t.Fatalf("silent agent did not stop: %v", v)
+	}
+	haro("step", "run", id, "silent")
+	haro("step", "complete", id, "silent")
+	write(".haro/config.yaml", string(config))
+
 	report := haro("report", id)
-	if report["status"] != "completed" || report["cost_usd"] != 2.0 {
+	if report["status"] != "completed" || report["cost_usd"] != 2.5 {
 		t.Fatalf("unexpected report: %v", report)
 	}
 	if got := git("show", report["branch"].(string)+":feature.txt"); got != "done" {

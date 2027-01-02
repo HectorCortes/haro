@@ -647,6 +647,15 @@ func writeAttemptPatchWithLink(ctx context.Context, lockPath, dir, name, patch s
 		}
 		return os.Rename(tmp, file)
 	}
+	read := func(file string) ([]byte, error) {
+		// Windows refuses to open a file while it is being renamed.
+		held, err := lock.Wait(ctx, lockPath)
+		if err != nil {
+			return nil, err
+		}
+		defer held.Release()
+		return os.ReadFile(file)
+	}
 	for n := 1; ; {
 		file := filepath.Join(dir, name+".patch")
 		if n > 1 {
@@ -665,7 +674,7 @@ func writeAttemptPatchWithLink(ctx context.Context, lockPath, dir, name, patch s
 			return "", err
 		}
 		if info.Mode().IsRegular() {
-			data, err := os.ReadFile(file)
+			data, err := read(file)
 			if err != nil {
 				return "", err
 			}
