@@ -8,4 +8,6 @@ The owner approved local registration and doctor checks as the first change. The
 
 The engine, agent, and CLI package tests and golangci-lint passed on Linux. The first doctor test also ran diagnostics for installed Codex and OpenCode with a fresh test home. The final test isolates PATH to the simulated Claude CLI.
 
-**Still to confirm.** Real accounts are needed to confirm separate quotas, the first agent run in an additional folder, deny rules through the settings link and the CLI's response to expired sign-in. Registration was exercised with simulated Claude Code on Linux.
+**Review fixes.** The simulated regressions reproduced the wrong main sign-in through an additional account's config directory, rejection of account-local settings when the main file is absent, and unusable doctor advice. The engine, agent, CLI and statefile package tests passed after the fixes. The registry now uses the shared statefile read and rename functions for Windows. The command response identifies PowerShell on Windows.
+
+**Still to confirm.** A real sign-in must confirm the value of `authMethod` from `claude auth status --json`. Real accounts are also needed to confirm separate quotas, the first agent run in an additional folder, deny rules through the settings link and the CLI's response to expired sign-in. Registration was exercised with simulated Claude Code on Linux.

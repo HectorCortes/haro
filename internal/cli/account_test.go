@@ -35,6 +35,7 @@ func accountCLI(t *testing.T) (string, func(...string) (int, []byte)) {
 	t.Setenv("SIM_CLAUDE_VERSION", "")
 	t.Setenv("SIM_CLAUDE_HELPER", "")
 	t.Setenv("SIM_CLAUDE_STATUS_ERROR", "")
+	t.Setenv("SIM_CLAUDE_MAIN_SIGNED_OUT", "")
 	script := `#!/bin/sh
 case "$*" in
   --version) printf '%s (Claude Code)\n' "${SIM_CLAUDE_VERSION:-2.1.358}"; exit;;
@@ -43,10 +44,12 @@ folder=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
 case "$*" in
   "auth login") : > "$folder/${SIM_CLAUDE_ID:-work}";;
   "auth status --json")
-    if [ -n "$CLAUDE_CONFIG_DIR" ] && [ -n "$CLAUDE_CODE_USER_EMAIL" ]; then
-      printf 'unexpected main@example.invalid\n' >&2
-      exit 2
-    fi
+    case "$folder" in
+      */haro/accounts/*) if [ -n "$CLAUDE_CODE_USER_EMAIL" ]; then
+        printf 'unexpected main@example.invalid\n' >&2
+        exit 2
+      fi;;
+    esac
     if [ -n "$CLAUDE_CONFIG_DIR" ] && [ -n "$SIM_CLAUDE_STATUS_ERROR" ]; then
       printf 'unexpected private@example.invalid\n' >&2
       exit 2
@@ -56,7 +59,11 @@ case "$*" in
       exit
     fi
     case "$folder" in
-      "$HOME/.claude") identity=main; org=primary;;
+      "$HOME/.claude")
+        if [ -n "$SIM_CLAUDE_MAIN_SIGNED_OUT" ]; then
+          printf '{"loggedIn":false}\n'; exit 1
+        fi
+        identity=main; org=primary;;
       *) for identity in main colleague work; do [ -f "$folder/$identity" ] && break; done
          if [ ! -f "$folder/$identity" ]; then
            printf '{"loggedIn":false}\n'; exit 1
@@ -118,7 +125,7 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatalf("listing created the account store: %v", err)
 	}
 	add := accountResponse(t, run, 0, "account", "add", "claude", "work", "--use", "automatic")
-	if add["status"] != "waiting_for_sign_in" || add["use"] != "automatic" || add["note"] == nil {
+	if add["status"] != "waiting_for_sign_in" || add["use"] != "automatic" || add["note"] == nil || add["shell"] != nil {
 		t.Fatalf("add: %v", add)
 	}
 	folder := filepath.Join(dir, "claude", "work")
@@ -245,6 +252,135 @@ func TestAccountWarningsAndErrors(t *testing.T) {
 	_, report := run("doctor")
 	if !bytes.Contains(report, []byte(`"check": "accounts"`)) || bytes.Contains(report, []byte("@example.invalid")) {
 		t.Fatalf("doctor: %s", report)
+	}
+}
+
+func TestAccountMainFromAdditionalConfig(t *testing.T) {
+	dir, run := accountCLI(t)
+	add := accountResponse(t, run, 0, "account", "add", "claude", "work")
+	simulateAccountSignIn(t, add, "work")
+	accountResponse(t, run, 0, "account", "add", "claude", "work")
+	folder := filepath.Join(dir, "claude", "work")
+	home := os.Getenv("HOME")
+	link := filepath.Join(home, "config-link")
+	if err := os.Symlink(folder, link); err != nil {
+		t.Fatal(err)
+	}
+	// Both the literal path and a symlink to it are ignored for main.
+	for _, config := range []string{folder, link} {
+		t.Setenv("CLAUDE_CONFIG_DIR", config)
+		t.Setenv("SIM_CLAUDE_MAIN_SIGNED_OUT", "1")
+		list := accountResponse(t, run, 0, "account")["accounts"].([]any)
+		main, work := list[0].(map[string]any), list[1].(map[string]any)
+		if main["status"] != "signed_out" || work["status"] != "ready" || work["warning"] != nil {
+			t.Fatalf("list with %q: %v", config, list)
+		}
+	}
+	t.Setenv("SIM_CLAUDE_MAIN_SIGNED_OUT", "")
+	add = accountResponse(t, run, 0, "account", "add", "claude", "other")
+	settings := filepath.Join(dir, "claude", "other", "settings.json")
+	if target, err := os.Readlink(settings); err != nil || target != filepath.Join(home, ".claude", "settings.json") {
+		t.Fatalf("settings link: %q %v", target, err)
+	}
+	simulateAccountSignIn(t, add, "colleague")
+	ready := accountResponse(t, run, 0, "account", "add", "claude", "other")
+	if ready["warning"] != "This account is in the same organization as main and may share its quota." {
+		t.Fatalf("warning against main: %v", ready)
+	}
+
+	custom := filepath.Join(home, "custom-config")
+	if err := os.Mkdir(custom, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"work": "", "settings.json": "{}"} {
+		if err := os.WriteFile(filepath.Join(custom, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", custom)
+	t.Setenv("SIM_CLAUDE_MAIN_SIGNED_OUT", "1")
+	list := accountResponse(t, run, 0, "account")["accounts"].([]any)
+	if list[0].(map[string]any)["status"] != "ready" {
+		t.Fatalf("external main config: %v", list)
+	}
+	accountResponse(t, run, 0, "account", "add", "claude", "external")
+	settings = filepath.Join(dir, "claude", "external", "settings.json")
+	if target, err := os.Readlink(settings); err != nil || target != filepath.Join(custom, "settings.json") {
+		t.Fatalf("external settings link: %q %v", target, err)
+	}
+}
+
+func TestAccountOwnSettingsWithoutMainFile(t *testing.T) {
+	dir, run := accountCLI(t)
+	main := filepath.Join(os.Getenv("HOME"), ".claude", "settings.json")
+	if err := os.Remove(main); err != nil {
+		t.Fatal(err)
+	}
+	add := accountResponse(t, run, 0, "account", "add", "claude", "work")
+	settings := filepath.Join(dir, "claude", "work", "settings.json")
+	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	simulateAccountSignIn(t, add, "work")
+	list := accountResponse(t, run, 0, "account")["accounts"].([]any)
+	if list[1].(map[string]any)["status"] != "waiting_for_sign_in" || list[1].(map[string]any)["sign_in"] != nil {
+		t.Fatalf("signed-in account with its own settings: %v", list)
+	}
+	ready := accountResponse(t, run, 0, "account", "add", "claude", "work")
+	if ready["status"] != "ready" {
+		t.Fatalf("add: %v", ready)
+	}
+	if err := os.WriteFile(main, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflict := accountResponse(t, run, 1, "account", "add", "claude", "work")["error"].(map[string]any)
+	if conflict["code"] != "account_unusable" || !strings.Contains(conflict["message"].(string), settings) {
+		t.Fatalf("settings conflict: %v", conflict)
+	}
+	list = accountResponse(t, run, 0, "account")["accounts"].([]any)
+	work := list[1].(map[string]any)
+	if work["status"] != "unavailable" || !strings.Contains(work["warning"].(string), settings) {
+		t.Fatalf("settings conflict in list: %v", work)
+	}
+}
+
+func TestAccountDoctorAdvice(t *testing.T) {
+	dir, run := accountCLI(t)
+	doctor := func() engine.DoctorCheck {
+		t.Helper()
+		_, raw := run("doctor")
+		var report engine.DoctorReport
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatalf("doctor: %s", raw)
+		}
+		for _, check := range report.Checks {
+			if check.Check == "account" && check.Name == "claude (work)" {
+				return check
+			}
+		}
+		t.Fatalf("missing doctor account check: %s", raw)
+		return engine.DoctorCheck{}
+	}
+	add := accountResponse(t, run, 0, "account", "add", "claude", "work")
+	command := add["sign_in"].(string)
+	if check := doctor(); !strings.Contains(check.Do, "haro account add") || !strings.HasSuffix(check.Do, command) {
+		t.Errorf("finish-registration advice: %+v", check)
+	}
+	simulateAccountSignIn(t, add, "work")
+	accountResponse(t, run, 0, "account", "add", "claude", "work")
+	folder := filepath.Join(dir, "claude", "work")
+	if err := os.Remove(filepath.Join(folder, "work")); err != nil {
+		t.Fatal(err)
+	}
+	if check := doctor(); !strings.HasSuffix(check.Do, command) && !strings.Contains(check.Do, "`"+command+"`") {
+		t.Errorf("signed-out advice: %+v", check)
+	}
+	if err := os.Chmod(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	private := "chmod 700 '" + strings.ReplaceAll(folder, "'", "'\"'\"'") + "'"
+	if check := doctor(); check.Status != "warning" || !strings.Contains(check.Do, private) {
+		t.Errorf("private-folder advice: %+v", check)
 	}
 }
 

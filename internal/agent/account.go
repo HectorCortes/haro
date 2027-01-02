@@ -6,7 +6,8 @@ import "errors"
 // Account checks return only a status and a warning safe to show to the caller.
 type AccountCLI interface {
 	AccountMinimum() string
-	AccountSettings(dir string) string
+	AccountSettings(home, accounts string) string
+	AccountMainEnv(env []string, home, accounts string) []string
 	AccountCommand(folder string, signIn bool) string
 	AccountEnv(env []string, folder string) []string
 	CheckAccount(query CLIQuery, folder string, main CLIQuery) (AccountStatus, error)

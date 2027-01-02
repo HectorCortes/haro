@@ -59,7 +59,7 @@ Doctor checks sign-in through Codex CLI and Claude Code 2.1.317 or later where t
 With Claude Code 2.1.317 or later, you can register an additional sign-in on this machine. **Steps do not use other accounts yet.**
 
 1. Run `haro account add claude work`, replacing `work` with an alias of up to 30 lowercase letters, digits or hyphens. The alias `main` refers to your usual sign-in.
-2. Run the printed `sign_in` command in your terminal and complete the Claude Code sign-in there.
+2. Run the printed `sign_in` command in your terminal and complete the Claude Code sign-in there. On Windows, run it in PowerShell.
 3. Run `haro account add claude work` again to finish registration. Haro warns if the sign-in is the same as `main` or may share an organization quota. A shared sign-in method such as `ANTHROPIC_API_KEY` prevents registration.
 
 `haro account` lists account aliases and sign-in status. `haro doctor` includes a check for each additional account and reports problems as warnings. If a folder is missing, run `haro account add` again to recreate it. If a sign-in expires, run the printed sign-in command. Use `haro account add claude work --use automatic` or `--use ask` to save your preference for future use. A new account defaults to `ask`.

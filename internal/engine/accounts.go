@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/HectorCortes/haro/internal/agent"
 	"github.com/HectorCortes/haro/internal/gitrepo"
 	"github.com/HectorCortes/haro/internal/lock"
+	"github.com/HectorCortes/haro/internal/statefile"
 )
 
 const (
@@ -40,9 +42,18 @@ type accountView struct {
 	Status  string `json:"status"`
 	Use     string `json:"use,omitempty"`
 	SignIn  string `json:"sign_in,omitempty"`
+	Shell   string `json:"shell,omitempty"`
 	Note    string `json:"note,omitempty"`
 	Setup   string `json:"setup,omitempty"`
 	Warning string `json:"warning,omitempty"`
+	advice  string
+}
+
+func accountCommandShell() string {
+	if runtime.GOOS == "windows" {
+		return "PowerShell"
+	}
+	return ""
 }
 
 type Accounts struct {
@@ -89,7 +100,12 @@ func (a Accounts) query(ctx context.Context, cli, folder string, adapter agent.A
 		for name, value := range overrides {
 			env = append(env, name+"="+value)
 		}
-		return runCLI(ctx, a.agents[cli].Binary(), a.home, adapter.AccountEnv(env, folder), args, talk)
+		if folder == "" {
+			env = adapter.AccountMainEnv(env, a.home, a.dir)
+		} else {
+			env = adapter.AccountEnv(env, folder)
+		}
+		return runCLI(ctx, a.agents[cli].Binary(), a.home, env, args, talk)
 	}}
 }
 
@@ -101,6 +117,8 @@ func accountVersion(query agent.CLIQuery, adapter agent.AccountCLI) error {
 	return nil
 }
 
+var errAccountDirectoryMode = errors.New("account folder must have mode 0700")
+
 func privateDirectory(path string, create bool) error {
 	if create {
 		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -111,8 +129,11 @@ func privateDirectory(path string, create bool) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+	if !info.IsDir() {
 		return fs.ErrPermission
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		return errAccountDirectoryMode
 	}
 	return nil
 }
@@ -158,7 +179,7 @@ func (a Accounts) readRegistry() ([]savedAccount, error) {
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		return nil, accountStoreError()
 	}
-	data, err := os.ReadFile(name)
+	data, err := statefile.Read(name)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +204,7 @@ func (a Accounts) readRegistry() ([]savedAccount, error) {
 func (a Accounts) save(rows []savedAccount) error {
 	data, err := json.MarshalIndent(rows, "", "  ")
 	if err == nil {
-		err = writeAtomic(filepath.Join(a.dir, "accounts.json"), string(data)+"\n", os.Rename)
+		err = writeAtomic(filepath.Join(a.dir, "accounts.json"), string(data)+"\n", statefile.Rename)
 	}
 	if err != nil {
 		return accountStoreError()
@@ -191,8 +212,7 @@ func (a Accounts) save(rows []savedAccount) error {
 	return nil
 }
 
-// accountSettings links only the primary settings file. An existing custom
-// file is left alone and blocks registration so the main deny rules still apply.
+// A local settings file is allowed when there are no main settings to link.
 func accountSettings(source, folder string, create bool) error {
 	if filepath.Dir(source) == folder {
 		return fs.ErrInvalid
@@ -202,19 +222,30 @@ func accountSettings(source, folder string, create bool) error {
 	if err == nil && target == source {
 		return nil
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return fs.ErrInvalid
-	}
-	if _, err := os.Stat(source); err != nil {
+	_, sourceErr := os.Stat(source)
+	if errors.Is(sourceErr, fs.ErrNotExist) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return err
+		if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() {
+			return nil
+		}
+		return fs.ErrInvalid
+	}
+	if sourceErr != nil {
+		return sourceErr
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fs.ErrExist
 	}
 	if !create {
 		return fs.ErrNotExist
 	}
 	return os.Symlink(source, dest)
+}
+
+func settingsConflict(row savedAccount) *Error {
+	return fail("account_unusable", "Cannot link the main settings.json for %q. Move %s away, then run haro account add again.", row.Alias, filepath.Join(row.Folder, "settings.json"))
 }
 
 func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.AccountCLI) (accountView, error) {
@@ -225,10 +256,15 @@ func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.Acc
 				view.Status = accountMissing
 				return view, nil
 			}
+			if errors.Is(err, errAccountDirectoryMode) {
+				view.advice = fmt.Sprintf("Make this folder private with `chmod 700 '%s'`.", strings.ReplaceAll(dir, "'", "'\"'\"'"))
+			}
 			return view, fail("account_unusable", "Cannot use %q. Check that its account folder is private.", row.Alias)
 		}
 	}
-	if err := accountSettings(adapter.AccountSettings(a.home), row.Folder, false); err != nil {
+	if err := accountSettings(adapter.AccountSettings(a.home, a.dir), row.Folder, false); errors.Is(err, fs.ErrExist) {
+		return view, settingsConflict(row)
+	} else if err != nil {
 		return view, fail("account_unusable", "Cannot use %q. Restore the link to the main settings.json with haro account add.", row.Alias)
 	}
 	main := a.query(ctx, row.CLI, "", adapter)
@@ -246,6 +282,7 @@ func (a Accounts) check(ctx context.Context, row savedAccount, adapter agent.Acc
 	}
 	if !info.SignedIn {
 		view.Status, view.SignIn = accountOut, adapter.AccountCommand(row.Folder, true)
+		view.Shell = accountCommandShell()
 		return view, nil
 	}
 	view.Status, view.Warning = accountReady, info.Warning
@@ -291,7 +328,9 @@ func (a Accounts) Add(parent context.Context, cli, alias string, use *string) (a
 			return nil, fail("account_unusable", "Cannot use %q. Check that its account folder is private.", row.Alias)
 		}
 	}
-	if err := accountSettings(adapter.AccountSettings(a.home), row.Folder, true); err != nil {
+	if err := accountSettings(adapter.AccountSettings(a.home, a.dir), row.Folder, true); errors.Is(err, fs.ErrExist) {
+		return nil, settingsConflict(row)
+	} else if err != nil {
 		return nil, fail("account_unusable", "Cannot link the main settings.json for %q. Check the account folder and try again.", row.Alias)
 	}
 	view, err := a.check(ctx, row, adapter)
@@ -343,7 +382,11 @@ func (a Accounts) Remove(parent context.Context, cli, alias string) (any, error)
 	if err := a.save(slices.Delete(rows, index, index+1)); err != nil {
 		return nil, err
 	}
-	return map[string]string{"cli": cli, "removed": alias, "folder": folder, "sign_out": adapter.AccountCommand(folder, false)}, nil
+	answer := map[string]string{"cli": cli, "removed": alias, "folder": folder, "sign_out": adapter.AccountCommand(folder, false)}
+	if shell := accountCommandShell(); shell != "" {
+		answer["shell"] = shell
+	}
+	return answer, nil
 }
 
 func (a Accounts) snapshot(ctx context.Context) ([]savedAccount, error) {
@@ -428,10 +471,16 @@ func doctorAccounts(parent context.Context, agents map[string]agent.Adapter) []D
 		view := accounts.registeredView(ctx, row)
 		status := doctorWarning
 		var advice string
-		if view.SignIn != "" && view.Status == accountWaiting {
-			advice = "Run " + view.SignIn + ", then finish adding the account with haro account add."
+		run := "Run"
+		if view.Shell != "" {
+			run += " in " + view.Shell
+		}
+		if view.advice != "" {
+			advice = view.advice
+		} else if view.SignIn != "" && view.Status == accountWaiting {
+			advice = "After signing in, finish adding the account with haro account add. " + run + " " + view.SignIn
 		} else if view.SignIn != "" {
-			advice = "Run " + view.SignIn + "."
+			advice = run + " " + view.SignIn
 		} else {
 			advice = fmt.Sprintf("Run haro account add %s %s.", row.CLI, row.Alias)
 		}

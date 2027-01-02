@@ -15,14 +15,42 @@ import (
 
 func (Adapter) AccountMinimum() string { return authMinimum }
 
-func (Adapter) AccountSettings(dir string) string {
-	config := os.Getenv("CLAUDE_CONFIG_DIR")
-	if config == "" {
-		config = filepath.Join(dir, ".claude")
-	} else if !filepath.IsAbs(config) {
-		config = filepath.Join(dir, config)
+func accountConfigPath(home, config string) string {
+	if !filepath.IsAbs(config) {
+		return filepath.Join(home, config)
 	}
+	return config
+}
+
+func haroAccountConfig(home, accounts, config string) bool {
+	if config == "" {
+		return false
+	}
+	rel, err := filepath.Rel(agent.Real(accounts), agent.Real(filepath.Clean(accountConfigPath(home, config))))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (Adapter) AccountSettings(home, accounts string) string {
+	config := os.Getenv("CLAUDE_CONFIG_DIR")
+	if config == "" || haroAccountConfig(home, accounts, config) {
+		config = ".claude"
+	}
+	config = accountConfigPath(home, config)
 	return filepath.Join(config, "settings.json")
+}
+
+func (Adapter) AccountMainEnv(env []string, home, accounts string) []string {
+	if !haroAccountConfig(home, accounts, os.Getenv("CLAUDE_CONFIG_DIR")) {
+		return env
+	}
+	var out []string
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(name, "CLAUDE_CONFIG_DIR") {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 func (Adapter) AccountCommand(folder string, signIn bool) string {
