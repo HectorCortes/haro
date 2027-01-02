@@ -58,6 +58,25 @@ if [ "$1" = --version ]; then
     opencode) echo "${DOCTOR_OPENCODE_VERSION:-1.19.6}"; exit 0;;
   esac
 fi
+if [ NAME = claude ] && [ "$SIM_STEP_ACCOUNTS" = 1 ] && [ "$1" = auth ]; then
+  folder=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
+  case "$2" in
+    login) printf '%s\n' "${SIM_ACCOUNT_ID:-work}" > "$folder/sim-signed-in"; exit;;
+    status)
+      if [ "$folder" != "$HOME/.claude" ] && [ -f "$FAKE/slow-account-check" ]; then
+        # The selection asks first; the attempt asks again.
+        if [ -f "$FAKE/account-checked" ]; then exec sleep 3; fi
+        touch "$FAKE/account-checked"
+      fi
+      case "$folder" in
+        "$HOME/.claude") identity=main;;
+        *) [ -f "$folder/sim-signed-in" ] || { echo '{"loggedIn":false}'; exit 1; }
+           read -r identity < "$folder/sim-signed-in";;
+      esac
+      printf '{"loggedIn":true,"authMethod":"claude.ai","email":"%s@example.invalid","configDirectory":"%s"}\n' "$identity" "$folder"
+      exit;;
+  esac
+fi
 if [ NAME = claude ] && [ "$1" = auth ] && [ "$2" = status ]; then
   [ "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1 ] || exit 2
   touch "$FAKE/claude-auth-asked"

@@ -48,6 +48,7 @@ func (e blockedError) Error() string { return string(e) }
 // RunOptions changes how one attempt runs.
 type RunOptions struct {
 	Harness, Model, Effort, Feedback string
+	Account                          string
 	// AcceptChanges lets the step continue on uncommitted changes that
 	// another unfinished step left.
 	AcceptChanges bool
@@ -165,7 +166,7 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 	if hasOwnLock(def) {
 		return s.runIndependentStep(ctx, st, def, o)
 	}
-	plan, err := s.runCandidates(ctx, st, def, o, nil)
+	plan, err := s.runCandidates(ctx, st, def, o, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +185,7 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 		if plan.before == nil {
 			attempts++
 		}
+		attempts += len(s.runAccounts.rows)
 		if scratch, err = s.prepareScratch(ctx, step, time.Duration(attempts)*timeLimit(def)); err != nil {
 			err = s.stopped(ctx, fail("scratch_failed", "preparing the scratch folder of %s: %v", step, err))
 		}
@@ -208,12 +210,12 @@ func (e *Engine) runStep(ctx context.Context, id, step string, o RunOptions) (*S
 		if i > 0 {
 			before = nil
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], nil, nil)
+		rest = rest[1:]
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, &rest, nil, nil)
 		if err != nil {
 			return nil, err
 		}
 		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
-		rest = following(a, before != nil, rest[1:])
 	}
 	if err := s.closeCommandStep(ctx, st, def, res); err != nil {
 		return nil, err
@@ -240,7 +242,7 @@ func (s *session) runIndependentStep(ctx context.Context, st *store.Step, def *w
 			return nil, err
 		}
 	}
-	plan, err := s.runCandidates(ctx, st, def, o, nil)
+	plan, err := s.runCandidates(ctx, st, def, o, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +332,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, plan *runC
 		}
 		s.reusedCopy = true
 	} else if hasOwnFolder(def) {
-		if err := s.ensureCopy(ctx, st, def, forceNew, before != nil, start); err != nil {
+		if err := s.ensureCopy(ctx, st, def, forceNew, plan.keepCopy, start); err != nil {
 			return abort(err)
 		}
 	}
@@ -339,7 +341,7 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, plan *runC
 	}
 	var scratch string
 	if def.Type == workflow.Agent {
-		if scratch, err = s.prepareScratch(ctx, def.ID, time.Duration(len(candidates)+1)*timeLimit(def)); err != nil {
+		if scratch, err = s.prepareScratch(ctx, def.ID, time.Duration(len(candidates)+1+len(s.runAccounts.rows))*timeLimit(def)); err != nil {
 			return abort(s.stopped(ctx, fail("scratch_failed", "preparing the scratch folder of %s: %v", def.ID, err)))
 		}
 	}
@@ -377,7 +379,8 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, plan *runC
 				return nil, err
 			}
 		}
-		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, rest[1:], pre, author)
+		rest = rest[1:]
+		a, err := s.attempt(ctx, st, def, c, scratch, feedback, before, &rest, pre, author)
 		if err != nil {
 			if def.Consolidator && a == nil && pre != nil {
 				return s.failAttempt(ctx, st, pre, s.evidenceDir(step, pre.Number), fail("setup_failed", "%v", err), res)
@@ -386,7 +389,9 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, plan *runC
 		}
 		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
 		sessionFailed = sessionFailed || before != nil && giveWay(a)
-		rest = following(a, before != nil, rest[1:])
+		if author != nil && before != nil && author.attempt != nil && c == attemptCandidate(author.attempt) && a.QuotaUsedUp != nil {
+			author.accountOut = true
+		}
 		if def.Consolidator {
 			fresh, _, err := s.step(step)
 			if err != nil {
@@ -421,12 +426,14 @@ type runCandidatePlan struct {
 	unavailable []string
 	before      *store.Attempt
 	paused      bool
+	keepCopy    bool
 	warning     string
 }
 
 // runCandidates resolves the agents the run would try without preparing a
-// worktree or invoking a CLI. Status uses it with the default run options.
-func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions, events []store.Event) (*runCandidatePlan, error) {
+// worktree. Status uses it with the default run options and recorded, the
+// accounts it selects from without checking their sign-in; a run passes nil.
+func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workflow.Step, o RunOptions, events []store.Event, recorded *runAccounts) (*runCandidatePlan, error) {
 	def, author, err := s.consolidationDefinition(ctx, def, events)
 	if err != nil {
 		return nil, err
@@ -435,7 +442,20 @@ func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workfl
 	if err != nil {
 		return nil, err
 	}
-	before, agents, err := s.resumeFromPause(ctx, st, agents, o)
+	accounts := recorded
+	if recorded == nil {
+		s.runAccounts = &runAccounts{}
+		if def.Type == workflow.Agent {
+			accounts = s.loadRunAccounts(ctx, o.Account)
+			s.runAccounts = accounts
+		}
+	}
+	if def.Type != workflow.Agent {
+		accounts = nil
+	} else if err := accounts.selectCandidates(ctx, agents, o); err != nil {
+		return nil, err
+	}
+	before, agents, err := s.resumeFromPause(ctx, st, agents, o, accounts)
 	if err != nil {
 		return nil, err
 	}
@@ -452,11 +472,16 @@ func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workfl
 			agents = agents[1:]
 		}
 	}
-	plan := &runCandidatePlan{def: def, author: author, agents: agents, unavailable: unavailable, before: before, paused: before != nil}
+	keepCopy := before != nil
+	if accounts != nil && (o.Account != "" || len(accounts.rows) > 0) {
+		keepCopy = keepCopy || st.Reason == accessNeeded || st.Reason == accessDecided || st.Reason == folderMissing
+	}
+	plan := &runCandidatePlan{def: def, author: author, agents: agents, unavailable: unavailable, before: before, paused: before != nil, keepCopy: keepCopy}
 	if author != nil {
 		if a := author.attempt; a != nil {
 			author.overridden = o.Harness != "" && o.Harness != a.Harness ||
 				o.Model != "" && o.Model != a.Model || o.Effort != "" && o.Effort != a.Effort
+			author.accountOut = accounts != nil && accounts.hasRegistered(a.Harness) && accounts.out(attemptCandidate(a))
 			if !author.repair {
 				repo, err := s.existingStepRepo(author.writer)
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -466,25 +491,69 @@ func (s *session) runCandidates(ctx context.Context, st *store.Step, def *workfl
 			}
 		}
 		choice := author.choose(def.ID, agents[0], before, false)
+		if accounts != nil && o.Account == "" && choice.before == nil && author.attempt != nil &&
+			choice.agent.Account != "" && choice.agent == attemptCandidate(author.attempt) {
+			// The writer's alias can be kept to resume its session. A fresh
+			// repair or consolidation follows the usual account policy.
+			c := choice.agent
+			c.Account = ""
+			choice.agent = accounts.selectCandidate(ctx, c)
+		}
 		plan.agents[0], plan.before, plan.warning = choice.agent, choice.before, choice.warning
 		if plan.before != nil && !plan.paused {
 			// If the author's session fails, retry the candidate in a new session.
 			plan.agents = append([]workflow.Candidate{choice.agent}, plan.agents...)
 		}
 	}
+	if accounts != nil {
+		// Ordinary failover can change models or CLIs. Within a CLI it
+		// takes a quota failure to switch away from the selected account.
+		selected := make(map[string]string)
+		for i, c := range plan.agents {
+			if alias, ok := selected[c.Harness]; ok {
+				plan.agents[i].Account = alias
+			} else {
+				selected[c.Harness] = c.Account
+			}
+		}
+		plan.unavailable = accounts.appendWarnings(plan.unavailable)
+	}
 	return plan, nil
 }
 
 // resumeFromPause picks the agent session that can continue after an approval
 // and puts its candidate first.
-func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidates []workflow.Candidate, o RunOptions) (*store.Attempt, []workflow.Candidate, error) {
+func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidates []workflow.Candidate, o RunOptions, accounts *runAccounts) (*store.Attempt, []workflow.Candidate, error) {
 	before, err := s.paused(ctx, st)
 	if err != nil || before == nil {
 		return before, candidates, err
 	}
 	same := attemptCandidate(before)
-	chosen := o.Harness != "" || o.Model != "" || o.Effort != ""
-	if !chosen && slices.Contains(candidates, same) || chosen && candidates[0] == same {
+	_, accountCLI := s.agents[same.Harness].(agent.AccountCLI)
+	chosen := o.Harness != "" || o.Model != "" || o.Effort != "" ||
+		o.Account != "" && !accountCLI
+	if o.Account != "" {
+		alias := o.Account
+		if alias == "main" {
+			alias = ""
+		}
+		if alias != same.Account {
+			return nil, candidates, nil
+		}
+	}
+	if accounts != nil {
+		if !accounts.available(ctx, same) {
+			return nil, candidates, nil
+		}
+		// A session whose account ran out is only dropped for another account
+		// that takes the step, and never against --account.
+		first := candidates[0]
+		if o.Account == "" && accounts.out(same) &&
+			first.Harness == same.Harness && first.Account != same.Account && !accounts.out(first) {
+			return nil, candidates, nil
+		}
+	}
+	if !chosen && slices.ContainsFunc(candidates, func(c workflow.Candidate) bool { return sameAgent(c, same) }) || chosen && sameAgent(candidates[0], same) {
 		// If its session cannot continue, the agents start again.
 		return before, append([]workflow.Candidate{same}, candidates...), nil
 	}
@@ -518,14 +587,14 @@ func (s *session) closeCommandStep(ctx context.Context, st *store.Step, def *wor
 // so a preparation that fails leaves an attempt with no cost. commit and
 // warning, when not empty, say where the copy starts and what it leaves out.
 func (s *session) beginAttempt(ctx context.Context, st *store.Step, c workflow.Candidate, feedback, commit, warning string) (*store.Attempt, string, error) {
-	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: warning}
+	a := &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Account: c.Account, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: warning}
 	dir := s.evidenceDir(st.ID, a.Number)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", err
 	}
 	id := s.exec.ID
 	st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
-	detail := map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model}
+	detail := s.runAccounts.startDetail(c, a.Number)
 	if commit != "" {
 		detail["commit"] = commit
 	}
@@ -656,6 +725,9 @@ func startedAfter(a, b store.Attempt) bool {
 
 func (s *session) result(ctx context.Context, st *store.Step, res *StepResult) (*StepResult, error) {
 	res.Status, res.Reason, res.Commit = shown(*st), st.Reason, st.Commit
+	if s.runAccounts != nil {
+		res.Unavailable = s.runAccounts.appendWarnings(res.Unavailable)
+	}
 	var err error
 	res.State, err = s.finish(ctx)
 	res.NotInBranch = append(res.NotInBranch, s.partExcluded...)
@@ -702,6 +774,9 @@ func (s *session) watchCancelFile(parent context.Context, path string, clear boo
 func (s *session) candidates(def *workflow.Step, o RunOptions) ([]workflow.Candidate, []string, error) {
 	overridden := o.Harness != "" || o.Model != "" || o.Effort != ""
 	if def.Type == workflow.Command {
+		if o.Account != "" {
+			return nil, nil, fail("invalid_argument", "%s is a command step; account does not apply", def.ID)
+		}
 		if overridden {
 			return nil, nil, fail("invalid_argument", "%s is a command step; harness, model and effort do not apply", def.ID)
 		}
@@ -768,8 +843,8 @@ func following(a *store.Attempt, continued bool, rest []workflow.Candidate) []wo
 		return nil
 	}
 	if continued && (a.Reason == "timeout" || a.Reason == noActivity) {
-		same := workflow.Candidate{Harness: a.Harness, Model: a.Model, Effort: a.Effort}
-		return slices.DeleteFunc(slices.Clone(rest), func(c workflow.Candidate) bool { return c == same })
+		same := attemptCandidate(a)
+		return slices.DeleteFunc(slices.Clone(rest), func(c workflow.Candidate) bool { return sameAgent(c, same) })
 	}
 	return rest
 }
@@ -837,7 +912,7 @@ func timeLimit(def *workflow.Step) time.Duration {
 
 // attempt runs a step once and records the outcome. A prior attempt supplies
 // the session after an approval pause or when the writer solves its conflict.
-func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest []workflow.Candidate, started *store.Attempt, author *consolidationSession) (*store.Attempt, error) {
+func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Step, c workflow.Candidate, scratch, feedback string, before *store.Attempt, rest *[]workflow.Candidate, started *store.Attempt, author *consolidationSession) (*store.Attempt, error) {
 	// Recording an attempt must not be cut short; execute sees the cancellation.
 	record := context.WithoutCancel(ctx)
 	// An independent step does not hold the execution's lock while it builds its
@@ -852,6 +927,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	var prompt string
 	var in agent.Invocation
 	if def.Type == workflow.Agent {
+		if before != nil && before.Account != c.Account {
+			before = nil
+		}
 		access, err := s.access(record, def, c.Harness)
 		if err != nil {
 			return nil, err
@@ -887,7 +965,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 			}
 			st, def = fresh, freshDef
 		}
-		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: s.copyWarning}
+		a = &store.Attempt{Step: st.ID, Number: st.Attempt + 1, Status: running, Harness: c.Harness, Account: c.Account, Model: c.Model, Effort: c.Effort, Feedback: feedback, Warning: s.copyWarning}
 	}
 	dir := s.evidenceDir(st.ID, a.Number)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -927,7 +1005,7 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 	id := s.exec.ID
 	if started == nil {
 		st.Status, st.Reason, st.Attempt, st.Feedback = running, "", a.Number, ""
-		detail := map[string]any{"attempt": a.Number, "harness": c.Harness, "model": c.Model}
+		detail := s.runAccounts.startDetail(c, a.Number)
 		if hasOwnFolder(def) {
 			if a.Warning != "" {
 				detail["warning"] = a.Warning
@@ -979,7 +1057,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 		st = fresh
 	}
-	alternative := len(following(a, before != nil, rest)) > 0
+	*rest = s.nextAccounts(record, a, before != nil, *rest)
+	a.AccountWarnings = slices.Clone(s.runAccounts.accountWarnings)
+	alternative := len(*rest) > 0
 	var uses bool
 	if def.Consolidator {
 		uses = usesConsolidationAttempt(a, alternative)
@@ -990,6 +1070,9 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		if uses && budget.Used+1 >= budget.Allowed {
 			alternative = false
 		}
+	}
+	if !alternative {
+		*rest = nil
 	}
 	a.GaveWay = alternative
 	switch {
@@ -1015,6 +1098,12 @@ func (s *session) attempt(ctx context.Context, st *store.Step, def *workflow.Ste
 		}
 		if a.QuotaUsedUp != nil {
 			detail["quota_used_up"] = a.QuotaUsedUp
+		}
+		if a.AccountOffer != nil {
+			detail["account_offer"] = a.AccountOffer
+		}
+		if len(a.AccountWarnings) > 0 {
+			detail["account_warnings"] = a.AccountWarnings
 		}
 		if a.GaveWay {
 			detail["gave_way"] = true
@@ -1077,6 +1166,20 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		for k, v := range in.Env {
 			env = append(env, k+"="+v)
 		}
+		if c.Account != "" {
+			s.runAccounts.refresh(ctx)
+		}
+		folder, err := s.runAccounts.usable(ctx, c)
+		if err != nil {
+			if stoppedBefore(ctx, a, limit) {
+				return nil, nil
+			}
+			s.runAccounts.warn(c, err)
+			a.Reason, a.Message = "agent_failed", fmt.Sprintf("Cannot use %q. See haro account.", c.Account)
+			return nil, nil
+		}
+		env = s.accountEnv(c.Harness, folder, env)
+		in.Environ = slices.Clone(env)
 		if in.Scratch != "" {
 			env = append(env, ceiling(in))
 		}
@@ -1088,14 +1191,7 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		finishVersion := probeVersion(ctx, binary, workDir, tag, slices.Clone(env))
 		defer func() { a.CLIVersion = finishVersion() }()
 		if err != nil {
-			switch cause := context.Cause(ctx); {
-			case errors.Is(cause, errCancelled):
-				a.Status, a.Reason = cancelled, cancelled
-			case cause != nil && !errors.Is(cause, errTimeout):
-				a.Status, a.Reason = interrupted, interrupted
-			case cause != nil:
-				a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
-			default:
+			if !stoppedBefore(ctx, a, limit) {
 				a.Reason, a.Message = "agent_failed", err.Error()
 			}
 			return nil, nil
@@ -1233,6 +1329,22 @@ func (s *session) execute(parent context.Context, def *workflow.Step, c workflow
 		s.resolveQuotaReset(ctx, c, a, ended)
 	}
 	return actions, missing
+}
+
+// stoppedBefore records why an attempt ended before its agent started, if it was
+// stopped: by a cancellation, by its time limit or with this process.
+func stoppedBefore(ctx context.Context, a *store.Attempt, limit time.Duration) bool {
+	switch cause := context.Cause(ctx); {
+	case cause == nil:
+		return false
+	case errors.Is(cause, errCancelled):
+		a.Status, a.Reason = cancelled, cancelled
+	case errors.Is(cause, errTimeout):
+		a.Reason, a.Message = "timeout", fmt.Sprintf("stopped after %s", limit)
+	default:
+		a.Status, a.Reason = interrupted, interrupted
+	}
+	return true
 }
 
 // probeVersion runs beside the agent and gives it at most one extra second.
@@ -1396,6 +1508,7 @@ type WaitView struct {
 	State       *StatusView      `json:"execution"`
 	Usage       *UsageSummary    `json:"usage,omitempty"`
 	Warning     string           `json:"warning,omitempty"`
+	Unavailable []string         `json:"unavailable,omitempty"`
 	QuotaUsedUp *QuotaUsedUpView `json:"quota_used_up,omitempty"`
 	NoActivity  []NoActivityView `json:"no_activity,omitempty"`
 }
@@ -1440,6 +1553,14 @@ func (e *Engine) WaitStep(ctx context.Context, id string, steps []string, timeou
 				recorded = append(recorded, attempts[i].Attempt)
 			}
 			v.QuotaUsedUp = quotaUsedUp(recorded, v.Status, chosen.Reason)
+			for _, a := range latestRun(recorded) {
+				for _, accountWarning := range a.AccountWarnings {
+					warning := e.accountWarning(accountWarning)
+					if !slices.Contains(v.Unavailable, warning) {
+						v.Unavailable = append(v.Unavailable, warning)
+					}
+				}
+			}
 			v.NoActivity = stoppedForSilence(recorded)
 			if err == nil {
 				v.Warning, err = e.waitDiscardWarnings(ctx, state, steps)

@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -42,9 +43,20 @@ func personalInstructions(in agent.Invocation) []string {
 			}
 		}
 	}
-	configDir, ok := in.Env["CLAUDE_CONFIG_DIR"]
-	if !ok {
-		configDir = os.Getenv("CLAUDE_CONFIG_DIR")
+	// The account of the attempt decides which folder Claude Code reads.
+	environ := in.Environ
+	if environ == nil {
+		environ = os.Environ()
+		for name, value := range in.Env {
+			environ = append(environ, name+"="+value)
+		}
+	}
+	var configDir string
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == "CLAUDE_CONFIG_DIR" || runtime.GOOS == "windows" && strings.EqualFold(name, "CLAUDE_CONFIG_DIR") {
+			configDir = value
+		}
 	}
 	if configDir == "" {
 		home, _ := os.UserHomeDir()

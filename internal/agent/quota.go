@@ -99,6 +99,7 @@ func ExhaustedReset(windows []QuotaWindow, now time.Time) time.Time {
 // Quota describes the account windows a CLI can report.
 type Quota struct {
 	Harness    string        `json:"harness"`
+	Account    string        `json:"account,omitempty"`
 	Source     string        `json:"source,omitempty"`
 	ObtainedAt time.Time     `json:"obtained_at,omitzero"`
 	AgeSeconds *int64        `json:"age_seconds,omitempty"`

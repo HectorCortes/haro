@@ -111,6 +111,7 @@ type Attempt struct {
 	Number  int    `json:"number"`
 	Status  string `json:"status"`
 	Harness string `json:"harness,omitempty"`
+	Account string `json:"account,omitempty"` // from the attempt_started event
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	// ModelsUsed lists the models that answered, if the CLI says so. Model is
@@ -123,12 +124,14 @@ type Attempt struct {
 	Feedback   string   `json:"feedback,omitempty"`
 	// Warning explains a worktree limitation or why consolidation needed a
 	// new session. It is kept in the attempt events.
-	Warning     string             `json:"warning,omitempty"`
-	CLIVersion  string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
-	QuotaUsedUp *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
-	GaveWay     bool               `json:"-"` // the next attempt belongs to this run
-	AgentExited bool               `json:"-"` // the CLI exited on its own without exhausting a quota
-	Denials     []string           `json:"denied_permissions,omitempty"`
+	Warning         string             `json:"warning,omitempty"`
+	CLIVersion      string             `json:"cli_version,omitempty"` // kept in the event that ends the attempt
+	QuotaUsedUp     *agent.QuotaUsedUp `json:"quota_used_up,omitempty"`
+	GaveWay         bool               `json:"-"` // the next attempt belongs to this run
+	AgentExited     bool               `json:"-"` // the CLI exited on its own without exhausting a quota
+	AccountOffer    *AccountOffer      `json:"-"`
+	AccountWarnings []AccountWarning   `json:"-"`
+	Denials         []string           `json:"denied_permissions,omitempty"`
 	// Access lists what the agent needs the user to approve.
 	Access    []agent.Access `json:"access_requested,omitempty"`
 	CostUSD   float64        `json:"cost_usd,omitempty"`
@@ -139,6 +142,20 @@ type Attempt struct {
 	// Usage is nil for commands, while the attempt runs, if its process died and
 	// in attempts of earlier versions.
 	Usage *Usage `json:"-"`
+}
+
+// AccountOffer is recorded with the quota failure that prompted it.
+type AccountOffer struct {
+	Harness string `json:"harness"`
+	Account string `json:"account,omitempty"`
+	Message string `json:"message"`
+}
+
+// AccountWarning keeps local sign-in paths and commands out of attempt events.
+type AccountWarning struct {
+	Harness string `json:"harness,omitempty"`
+	Account string `json:"account,omitempty"`
+	Status  string `json:"status"`
 }
 
 // Usage is what the CLI said that an attempt used. The cost of the whole
@@ -466,13 +483,22 @@ func (s *Store) Steps(ctx context.Context, execution string) ([]Step, error) {
 	}, `SELECT id,status,reason,feedback,commit_id,attempt,item FROM steps WHERE execution_id=? ORDER BY position`, execution)
 }
 
+// Only additional accounts have an alias in the start event.
+const accountStarts = `WITH account_starts AS MATERIALIZED (
+	SELECT execution_id,step_id,json_extract(detail,'$.attempt') AS number,
+		json_extract(detail,'$.account') AS account
+	FROM events WHERE type='attempt_started' AND json_type(detail,'$.account')='text'`
+
+const joinAccount = ` LEFT JOIN account_starts s ON
+	s.execution_id=a.execution_id AND s.step_id=a.step_id AND s.number=a.number`
+
 // Attempts returns the attempts of a step, oldest first.
 func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (Attempt, error) {
 		var a Attempt
 		var denials, result, models, access, usage string
 		if err := scan(&a.Step, &a.Number, &a.Status, &a.Harness, &a.Model, &a.Effort, &a.SessionID, &a.Reason, &a.Message,
-			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models, &access, &usage); err != nil {
+			&a.Output, &a.Feedback, &denials, &a.CostUSD, &a.StartedAt, &a.EndedAt, &result, &models, &access, &usage, &a.Account); err != nil {
 			return a, err
 		}
 		if err := json.Unmarshal([]byte(models), &a.ModelsUsed); err != nil {
@@ -492,8 +518,9 @@ func (s *Store) Attempts(ctx context.Context, execution, step string) ([]Attempt
 			}
 		}
 		return a, json.Unmarshal([]byte(denials), &a.Denials)
-	}, `SELECT step_id,number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used,access,usage
-		FROM attempts WHERE execution_id=? AND step_id=? ORDER BY number`, execution, step)
+	}, accountStarts+` AND execution_id=? AND step_id=?)
+		SELECT a.step_id,a.number,status,harness,model,effort,session_id,reason,message,output,feedback,denials,cost_usd,started_at,ended_at,result,models_used,access,usage,coalesce(s.account,'')
+		FROM attempts a`+joinAccount+` WHERE a.execution_id=? AND a.step_id=? ORDER BY a.number`, execution, step, execution, step)
 }
 
 // QuotaAttempt locates the evidence and times of a recent attempt.
@@ -506,13 +533,14 @@ type QuotaAttempt struct {
 }
 
 // QuotaAttempts returns the latest attempts of a harness, including running ones.
-func (s *Store) QuotaAttempts(ctx context.Context, harness string) ([]QuotaAttempt, error) {
+func (s *Store) QuotaAttempts(ctx context.Context, harness, account string) ([]QuotaAttempt, error) {
 	return query(ctx, s, func(scan func(...any) error) (QuotaAttempt, error) {
 		var a QuotaAttempt
 		err := scan(&a.Execution, &a.Step, &a.Number, &a.StartedAt, &a.EndedAt)
 		return a, err
-	}, `SELECT execution_id,step_id,number,started_at,ended_at FROM attempts
-		WHERE harness=? ORDER BY rtrim(started_at,'Z') DESC LIMIT 20`, harness)
+	}, accountStarts+`)
+		SELECT a.execution_id,a.step_id,a.number,started_at,ended_at FROM attempts a`+joinAccount+`
+		WHERE harness=? AND coalesce(s.account,'')=? ORDER BY rtrim(started_at,'Z') DESC LIMIT 20`, harness, account)
 }
 
 // Approvals returns what the user approved for an execution, oldest first.

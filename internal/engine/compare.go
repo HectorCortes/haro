@@ -538,6 +538,7 @@ type OtherTools struct {
 type CompareResult struct {
 	ID             string `json:"id"`
 	Harness        string `json:"harness"`
+	Account        string `json:"account,omitempty"`
 	Model          string `json:"model,omitempty"`
 	RequestedModel string `json:"requested_model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
@@ -613,11 +614,13 @@ func (s *session) comparisonReport(ctx context.Context) (*ComparisonReport, erro
 			total.add(u)
 		}
 		ident := modelIdentity{harness: def.Agents[0].Harness, id: def.Agents[0].Model, effort: def.Agents[0].Effort}
+		var account string
 		if len(attempts) > 0 {
 			last := attempts[len(attempts)-1]
 			ident = identifyAttempt(last)
+			account = last.Account
 		}
-		res := CompareResult{ID: def.Compare.Ref, Harness: ident.harness, Effort: ident.effort, UsageView: total,
+		res := CompareResult{ID: def.Compare.Ref, Harness: ident.harness, Account: account, Effort: ident.effort, UsageView: total,
 			Checks: checks, LeftOut: leftOut}
 		if ident.id != "" {
 			if ident.answered {

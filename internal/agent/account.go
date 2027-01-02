@@ -10,6 +10,7 @@ type AccountCLI interface {
 	AccountMainEnv(env []string, home, accounts string) []string
 	AccountCommand(folder string, signIn bool) string
 	AccountEnv(env []string, folder string) []string
+	CheckAccountEnv(env []string) error
 	CheckAccount(query CLIQuery, folder string, main CLIQuery) (AccountStatus, error)
 }
 

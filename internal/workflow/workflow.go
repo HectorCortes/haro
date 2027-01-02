@@ -45,6 +45,7 @@ const (
 
 // Candidate is one agent CLI, and optionally a model, able to run a step.
 type Candidate struct {
+	Account string `yaml:"-" json:"-"`
 	Harness string `yaml:"harness" json:"harness"`
 	Model   string `yaml:"model" json:"model,omitempty"`
 	Effort  string `yaml:"effort" json:"effort,omitempty"`

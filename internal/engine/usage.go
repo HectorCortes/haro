@@ -41,6 +41,7 @@ type Incomplete struct {
 // does not say which one answered; without either, the CLI used its default.
 type ModelUsage struct {
 	Harness        string `json:"harness"`
+	Account        string `json:"account,omitempty"`
 	Model          string `json:"model,omitempty"`
 	RequestedModel string `json:"requested_model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
@@ -55,7 +56,7 @@ type StepUsage struct {
 	UsageView
 	wallTime
 	Models          []ModelUsage `json:"models,omitempty"`
-	requestedModels map[string][]string
+	requestedModels map[accountKey][]string
 }
 
 // ItemUsage is what all the steps of an item used, also after it was removed
@@ -117,11 +118,11 @@ func plus(a, b *float64) *float64 {
 
 func addModel(list []ModelUsage, m ModelUsage) []ModelUsage {
 	i := slices.IndexFunc(list, func(o ModelUsage) bool {
-		return o.Harness == m.Harness && o.Model == m.Model && o.RequestedModel == m.RequestedModel && o.Effort == m.Effort
+		return o.Harness == m.Harness && o.Account == m.Account && o.Model == m.Model && o.RequestedModel == m.RequestedModel && o.Effort == m.Effort
 	})
 	if i < 0 {
 		i = len(list)
-		list = append(list, ModelUsage{Harness: m.Harness, Model: m.Model, RequestedModel: m.RequestedModel, Effort: m.Effort})
+		list = append(list, ModelUsage{Harness: m.Harness, Account: m.Account, Model: m.Model, RequestedModel: m.RequestedModel, Effort: m.Effort})
 	}
 	list[i].add(m.UsageView)
 	return list
@@ -182,7 +183,7 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 	}
 	var models []ModelUsage
 	for _, m := range known.Models {
-		one := ModelUsage{Harness: a.Harness, Model: m.Model, UsageView: whole}
+		one := ModelUsage{Harness: a.Harness, Account: a.Account, Model: m.Model, UsageView: whole}
 		if m.Model == "" {
 			one.RequestedModel = a.Model
 		}
@@ -199,7 +200,7 @@ func attemptUsage(a store.Attempt) (UsageView, []ModelUsage) {
 		models = append(models, one)
 	}
 	if len(models) == 0 {
-		models = []ModelUsage{{Harness: a.Harness, RequestedModel: a.Model, UsageView: v}}
+		models = []ModelUsage{{Harness: a.Harness, Account: a.Account, RequestedModel: a.Model, UsageView: v}}
 	}
 	return v, models
 }
@@ -232,7 +233,7 @@ func (s *session) ofThisAttempt(ctx context.Context, a *store.Attempt, session s
 	}
 	earlier := agent.Tokens{}
 	for _, b := range attempts {
-		if b.SessionID != session || b.Harness != a.Harness || b.Usage == nil {
+		if b.SessionID != session || b.Harness != a.Harness || b.Account != a.Account || b.Usage == nil {
 			continue
 		}
 		for _, m := range b.Usage.Models {
@@ -370,9 +371,10 @@ func (e *Engine) usage(ctx context.Context, state *StatusView, timing *execution
 			v, models := attemptUsage(a)
 			if e.cfg.ShowUsage && a.Harness != "" {
 				if step.requestedModels == nil {
-					step.requestedModels = make(map[string][]string)
+					step.requestedModels = make(map[accountKey][]string)
 				}
-				step.requestedModels[a.Harness] = append(step.requestedModels[a.Harness], a.Model)
+				key := accountKey{a.Harness, a.Account}
+				step.requestedModels[key] = append(step.requestedModels[key], a.Model)
 			}
 			step.add(v)
 			u.Total.add(v)

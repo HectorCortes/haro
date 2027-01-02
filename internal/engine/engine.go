@@ -259,6 +259,7 @@ type session struct {
 	joinErrors   map[string]error
 	replacedPart *retiredPart
 	started      func(attempt int) // RunOptions.Started, until it is called
+	runAccounts  *runAccounts
 }
 
 // active returns the folder a step is working in.
