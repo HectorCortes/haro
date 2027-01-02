@@ -162,6 +162,63 @@ func TestStepAccountsAsk(t *testing.T) {
 	p.fails("account_unusable", "step", "run", id, "verify", "--account", "work")
 }
 
+func TestStepAccountsQuotaKeepsDeclaredModels(t *testing.T) {
+	flow := strings.Replace(accountFlow, "{harness: claude}, {harness: codex}", "{harness: claude, model: m1}, {harness: claude, model: m2}", 1)
+	for _, tc := range []struct {
+		name, use string
+		fallback  string
+	}{
+		{name: "no_account", fallback: "m2 main"},
+		{name: "ask", use: "ask", fallback: "m2 main"},
+		{name: "automatic", use: "automatic", fallback: "m1 work, m2 main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProject(t, flow)
+			if tc.use != "" {
+				addStepAccount(t, p, tc.use)
+			}
+			id, _, _ := p.start()
+			// Only m1 is out on main. The work account has no quota.
+			p.agent("design", `
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then FAIL="You’ve hit your weekly limit"; fi
+previous=''
+for arg; do
+  if [ "$previous" = --model ] && [ "$arg" = m1 ]; then FAIL="You’ve hit your weekly limit"; fi
+  previous="$arg"
+done`)
+			run := p.step("awaiting_close", id, "design")
+			var order []string
+			for i := 0; ; i++ {
+				attempt := fmt.Sprintf("attempts.%d.", i)
+				model := get(run, attempt+"model")
+				if model == "" {
+					break
+				}
+				account := get(run, attempt+"account")
+				if account == "" {
+					account = "main"
+				}
+				order = append(order, model+" "+account)
+			}
+			want(t, "attempt order", strings.Join(order, ", "), "m1 main, "+tc.fallback)
+		})
+	}
+}
+
+func TestStepAccountsExplicitMainResumesClaude(t *testing.T) {
+	flow := strings.Replace(accountFlow, "{harness: claude}, {harness: codex}", "{harness: codex}, {harness: claude}", 1)
+	p := newProject(t, flow)
+	addStepAccount(t, p, "automatic")
+	id, _, _ := p.start()
+	p.agent("design", `DENY_READ="`+p.folder("ext")+`/note.txt"`+needsAccess)
+	paused := p.step("awaiting_approval", id, "design", "--harness", "claude")
+	p.ok("step", "allow", id, "design")
+	p.agent("design", "")
+	run := p.step("awaiting_close", id, "design", "--account", "main")
+	want(t, "resume main Claude Code", get(run, "attempts.0.harness")+" "+get(run, "attempts.0.account"), "claude ")
+	want(t, "keep the paused session", get(run, "attempts.0.session_id"), get(paused, "attempts.0.session_id"))
+}
+
 func TestStepAccountsApprovalKeepsAlias(t *testing.T) {
 	p := newProject(t, accountFlow)
 	addStepAccount(t, p, "ask")
@@ -223,6 +280,26 @@ fi`)
 	want(t, "main takes over", get(run, "attempts.1.harness")+" "+get(run, "attempts.1.account"), "claude ")
 	contains(t, "new session warning", get(run, "attempts.1.warning"), "A new session was started.")
 	want(t, "one consolidation attempt charged", get(getStep(p.ok("status", id), "consolidate@t2"), "consolidation.attempts_used"), "1")
+}
+
+func TestStepAccountsAuthorQuotaWarning(t *testing.T) {
+	flow := strings.Replace(itemsFlow, "for_each: tasks.json", "for_each: tasks.json\n    parallel: true"+authorPolicy, 1)
+	p := newProject(t, flow)
+	addStepAccount(t, p, "automatic")
+	p.list(items("t1", "t2"))
+	p.writer("t1", "echo first > app.txt")
+	p.writer("t2", "echo second > app.txt")
+	id, _, _ := p.startParts()
+	p.step("awaiting_close", id, "implement@t2", "--harness", "claude", "--account", "main")
+	p.item(id, "t1")
+	p.fails("join_conflict", "step", "complete", id, "implement@t2")
+	p.agent("consolidate@t2", `
+if [ -z "$CLAUDE_CONFIG_DIR" ]; then FAIL="You’ve hit your weekly limit"
+else echo solution > app.txt
+fi`)
+	run := p.step("awaiting_close", id, "consolidate@t2")
+	want(t, "work takes over", get(run, "attempts.1.account"), "work")
+	contains(t, "warning explains the switch", get(run, "attempts.1.warning"), "the writer's account ran out of quota", "A new session was started.")
 }
 
 func TestStepAccountsComparison(t *testing.T) {

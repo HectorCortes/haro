@@ -50,9 +50,10 @@ func (c *consolidationSession) choose(step string, chosen workflow.Candidate, pa
 	if pause != nil && !failed {
 		return consolidationInvocation{agent: attemptCandidate(pause), before: pause, warning: pause.Warning}
 	}
+	quotaSwitch := c.accountOut && chosen.Harness == c.attempt.Harness && chosen.Account != c.attempt.Account
 	var reason string
 	switch {
-	case failed:
+	case failed && !quotaSwitch:
 		reason = "it could not continue"
 	case c.repair:
 		reason = "the repair works in a new folder"
@@ -60,7 +61,7 @@ func (c *consolidationSession) choose(step string, chosen workflow.Candidate, pa
 		reason = fmt.Sprintf("attempt %d recorded no session", c.number)
 	case !c.installed:
 		reason = c.attempt.Harness + " is not installed"
-	case c.overridden || chosen != attemptCandidate(c.attempt):
+	case !quotaSwitch && (c.overridden || chosen != attemptCandidate(c.attempt)):
 		reason = "another agent was chosen"
 	case c.accountOut:
 		reason = "the writer's account ran out of quota"

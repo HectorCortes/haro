@@ -389,6 +389,9 @@ func (s *session) runIndependent(ctx context.Context, st *store.Step, plan *runC
 		}
 		res.Attempts = append(res.Attempts, newAttemptView(*a, s.evidenceDir(step, a.Number)))
 		sessionFailed = sessionFailed || before != nil && giveWay(a)
+		if author != nil && before != nil && author.attempt != nil && c == attemptCandidate(author.attempt) && a.QuotaUsedUp != nil {
+			author.accountOut = true
+		}
 		if def.Consolidator {
 			fresh, _, err := s.step(step)
 			if err != nil {
@@ -526,7 +529,9 @@ func (s *session) resumeFromPause(ctx context.Context, st *store.Step, candidate
 		return before, candidates, err
 	}
 	same := attemptCandidate(before)
-	chosen := o.Harness != "" || o.Model != "" || o.Effort != "" || o.Account != ""
+	_, accountCLI := s.agents[same.Harness].(agent.AccountCLI)
+	chosen := o.Harness != "" || o.Model != "" || o.Effort != "" ||
+		o.Account != "" && (o.Account != "main" || !accountCLI)
 	if o.Account != "" && candidates[0].Account != same.Account {
 		return nil, candidates, nil
 	}

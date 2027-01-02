@@ -26,6 +26,7 @@ type runAccounts struct {
 	exhausted       map[accountKey]quotaExhaustion
 	allowed         map[accountKey]time.Time
 	offered         map[accountKey]time.Time
+	quotaTried      map[workflow.Candidate]bool
 	warnings        []string
 	accountWarnings []store.AccountWarning
 	explicit        string
@@ -282,7 +283,7 @@ func (r *runAccounts) permitted(row savedAccount) bool {
 func (r *runAccounts) replacement(ctx context.Context, c workflow.Candidate) workflow.Candidate {
 	main := c
 	main.Account = ""
-	if !r.out(main) {
+	if !r.out(main) && !r.quotaTried[main] {
 		return main
 	}
 	for _, row := range r.rows {
@@ -291,7 +292,7 @@ func (r *runAccounts) replacement(ctx context.Context, c workflow.Candidate) wor
 		}
 		next := main
 		next.Account = row.Alias
-		if !r.out(next) && r.available(ctx, next) {
+		if !r.out(next) && !r.quotaTried[next] && r.available(ctx, next) {
 			return next
 		}
 	}
@@ -323,23 +324,32 @@ func (s *session) nextAccounts(ctx context.Context, a *store.Attempt, continued 
 	if _, ok := s.agents[c.Harness].(agent.AccountCLI); !ok {
 		return rest
 	}
-	if giveWay(a) && r.hasRegistered(c.Harness) {
+	if giveWay(a) && (c.Account != "" || r.hasRegistered(c.Harness)) {
+		// A reset can arrive mid-run. Keep quota retries finite for each model
+		// while leaving the other declared models in the queue.
+		if r.quotaTried == nil {
+			r.quotaTried = make(map[workflow.Candidate]bool)
+		}
+		r.quotaTried[c] = true
 		next := r.replacement(ctx, c)
-		if next != c && !isCompareAgent(s.flow.Step(a.Step)) {
-			following := []workflow.Candidate{next}
-			for _, other := range rest {
-				if other.Harness == c.Harness {
-					other.Account = next.Account
-				}
-				if other != next {
-					following = append(following, other)
+		switchAccount := next != c && !isCompareAgent(s.flow.Step(a.Step))
+		var following []workflow.Candidate
+		if switchAccount {
+			following = append(following, next)
+		} else {
+			s.offerAccount(ctx, a, c)
+			next.Account = ""
+		}
+		for _, other := range rest {
+			if other.Harness == c.Harness {
+				other.Account = next.Account
+				if r.quotaTried[other] || switchAccount && other == next {
+					continue
 				}
 			}
-			return following
+			following = append(following, other)
 		}
-		rest = slices.DeleteFunc(slices.Clone(rest), func(other workflow.Candidate) bool {
-			return other.Harness == c.Harness && r.out(other)
-		})
+		return following
 	}
 	s.offerAccount(ctx, a, c)
 	return rest
