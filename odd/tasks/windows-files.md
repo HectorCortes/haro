@@ -9,4 +9,4 @@ CI failed twice on Windows after the change for silent agents, each time in code
 
 **Change.** `internal/statefile` reads and renames, and on Windows insists for up to two seconds when another process is using the file. The engine and the start of detached steps use it. Other systems behave as before. Errors of any other kind are returned at once, except a lack of permission when replacing a file on Windows, which looks the same as a file in use.
 
-**Evidence.** A test reads one file from four goroutines while it is replaced 300 times. It can only fail on Windows, so CI is what confirms it.
+**Evidence.** A test reads one file from four goroutines while it is replaced 300 times. It can only fail on Windows, so CI is what confirms it. Its first version read without a pause, which left no moment to replace the file and failed once in `main`; the readers now pause for 2 ms, still far more often than Haro reads.
