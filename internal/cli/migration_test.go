@@ -21,7 +21,12 @@ import (
 
 func migrationProject(t *testing.T) (string, string, func(...string) map[string]any) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "owner's project")
+	// Git reports the real path: Windows runners have a short name in TEMP.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "owner's project")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
