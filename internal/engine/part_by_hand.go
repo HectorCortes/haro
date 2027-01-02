@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 )
 
@@ -55,7 +56,7 @@ func (s *session) partConflictPath(step string) string {
 }
 
 func (s *session) readPartConflict(step string) (*partConflictRecord, error) {
-	data, err := os.ReadFile(s.partConflictPath(step))
+	data, err := statefile.Read(s.partConflictPath(step))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

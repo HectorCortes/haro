@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -125,7 +126,7 @@ func attemptFolder(folder string) string {
 const attemptFolderFile = "worktree.identity"
 
 func (s *session) sameAttemptFolder(a *store.Attempt, folder string) bool {
-	saved, err := os.ReadFile(filepath.Join(s.evidenceDir(a.Step, a.Number), attemptFolderFile))
+	saved, err := statefile.Read(filepath.Join(s.evidenceDir(a.Step, a.Number), attemptFolderFile))
 	return err == nil && len(saved) > 0 && string(saved) == attemptFolder(folder)
 }
 

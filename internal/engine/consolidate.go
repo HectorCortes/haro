@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -846,7 +847,7 @@ func (s *session) consolidationContext(ctx context.Context, def *workflow.Step, 
 		section("Part: "+step, body.String())
 		return nil
 	}
-	patch, err := os.ReadFile(r.agentPatch(s.evidenceDir(writer.ID, r.Attempt)))
+	patch, err := statefile.Read(r.agentPatch(s.evidenceDir(writer.ID, r.Attempt)))
 	if err != nil {
 		return err
 	}

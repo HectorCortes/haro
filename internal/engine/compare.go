@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/HectorCortes/haro/internal/agent"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -376,7 +377,7 @@ func (s *session) compareStartInputs(ctx context.Context, originalID string, def
 				return nil, nil, fail("missing_artifact", "%s had no record of %s before the first attempt of %s", producer.ID, source, def.ID)
 			}
 			file := filepath.Join(s.runDir(originalID, "artifacts", producer.ID, strconv.Itoa(attempt)), filepath.FromSlash(source))
-			content, err := os.ReadFile(file)
+			content, err := statefile.Read(file)
 			if err != nil {
 				return nil, nil, fail("missing_artifact", "the saved input %s cannot be read: %v", source, err)
 			}
@@ -683,7 +684,7 @@ func failedReason(reason string) string {
 }
 
 func hasPatch(file string) bool {
-	data, err := os.ReadFile(file)
+	data, err := statefile.Read(file)
 	return err == nil && len(strings.TrimSpace(string(data))) > 0
 }
 
@@ -786,7 +787,7 @@ func (s *session) restoreJudgeResults(ctx context.Context, root *os.Root) error 
 		if !s.flow.Compare.Review {
 			patch := filepath.Join(s.evidenceDir(cdef.ID, st.Attempt), "changes.patch")
 			if hasPatch(patch) {
-				data, err := os.ReadFile(patch)
+				data, err := statefile.Read(patch)
 				if err != nil {
 					return fail("missing_artifact", "the patch of %s cannot be read: %v", cdef.ID, err)
 				}
@@ -1452,7 +1453,7 @@ func (s *session) resultTexts(ctx context.Context, cdef *workflow.Step, st *stor
 		}
 	} else {
 		patch := filepath.Join(s.evidenceDir(cdef.ID, st.Attempt), "changes.patch")
-		if data, err := os.ReadFile(patch); err == nil {
+		if data, err := statefile.Read(patch); err == nil {
 			for _, line := range strings.Split(string(data), "\n") {
 				if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 					texts = append(texts, line[1:])
