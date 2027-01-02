@@ -81,6 +81,11 @@ type Engine struct {
 
 // Open prepares the engine for the project that contains dir.
 func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*Engine, error) {
+	return OpenWaiting(ctx, dir, agents, openWait)
+}
+
+// OpenWaiting prepares the engine, giving older state up to wait for live locks.
+func OpenWaiting(ctx context.Context, dir string, agents map[string]agent.Adapter, wait time.Duration) (*Engine, error) {
 	root, err := gitrepo.Root(ctx, dir)
 	if err != nil {
 		return nil, fail("not_a_repository", "Haro needs a git repository: %v", err)
@@ -101,13 +106,7 @@ func Open(ctx context.Context, dir string, agents map[string]agent.Adapter) (*En
 	if err := os.WriteFile(e.state(".gitignore"), []byte("*\n"), 0o600); err != nil {
 		return nil, err
 	}
-	// Creating the database is not safe from several processes at once.
-	l, err := lock.Wait(ctx, e.state("open.lock"))
-	if err != nil {
-		return nil, err
-	}
-	defer l.Release()
-	if e.st, err = store.Open(ctx, e.state("haro.db")); err != nil {
+	if err := e.openState(ctx, wait); err != nil {
 		return nil, err
 	}
 	return e, nil

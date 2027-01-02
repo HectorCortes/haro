@@ -220,15 +220,33 @@ type Store struct{ db *sql.DB }
 
 // Open opens the database at path, creating it if needed.
 func Open(ctx context.Context, path string) (*Store, error) {
-	q := url.Values{"_txlock": {"immediate"}, "_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)"}}
+	return OpenGuarded(ctx, path, nil)
+}
+
+func openDB(path string, q url.Values) (*sql.DB, error) {
 	dsn := url.URL{Scheme: "file", Opaque: (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath(), RawQuery: q.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+// RunningStep looks up a recorded running step of an execution in older state.
+// It is valid only during the migration guard.
+type RunningStep func(execution string) string
+
+// OpenGuarded checks guard before taking the writer lock and again inside the
+// migration transaction before adapting old state.
+func OpenGuarded(ctx context.Context, path string, guard func(RunningStep) error) (*Store, error) {
+	q := url.Values{"_txlock": {"immediate"}, "_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)"}}
+	db, err := openDB(path, q)
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{db}
-	if err := s.migrate(ctx); err != nil {
+	if err := s.migrate(ctx, path, guard); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open state: %w", err)
 	}
@@ -238,31 +256,78 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() { _ = s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) migrate(ctx context.Context, path string, guard func(RunningStep) error) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	if version > schemaVersion {
+		return incompatibleState(ctx, path, version)
+	}
+	if version > 0 {
+		if err := checkMigrationGuard(ctx, s.db.QueryRowContext, guard); err != nil {
+			return err
+		}
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var version int
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	switch {
-	case version == schemaVersion:
+	if version == schemaVersion {
 		return nil
-	case version >= 0 && version < schemaVersion:
-		change := schema
-		if version > 0 {
-			change = strings.Join(upgrades[version:], "\n")
-		}
-		if _, err := tx.ExecContext(ctx, change+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
+	}
+	if version > schemaVersion {
+		return incompatibleState(ctx, path, version)
+	}
+	if version < 0 {
+		return fmt.Errorf("invalid state format %d", version)
+	}
+
+	change := schema
+	hasState := version > 0
+	if hasState {
+		change = strings.Join(upgrades[version:], "\n")
+	} else if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&hasState); err != nil {
+		return err
+	}
+	if hasState {
+		if err := checkMigrationGuard(ctx, tx.QueryRowContext, guard); err != nil {
 			return err
 		}
-		return tx.Commit()
-	default:
-		return fmt.Errorf("state version %d was written by another version of haro", version)
+		if err := copyState(ctx, path, version); err != nil {
+			return &CopyError{Path: backupPath(path, version), Err: err}
+		}
 	}
+	if _, err := tx.ExecContext(ctx, change+fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if hasState {
+		pruneBackups(path, version)
+	}
+	return nil
+}
+
+func checkMigrationGuard(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, guard func(RunningStep) error) error {
+	if guard == nil {
+		return nil
+	}
+	return guard(func(execution string) string {
+		var step string
+		// Only columns present from format 1 onward are used here.
+		_ = queryRow(ctx, "SELECT id FROM steps WHERE execution_id=? AND status='running' ORDER BY position LIMIT 1", execution).Scan(&step)
+		return step
+	})
 }
 
 // Tx is a transaction. After the first error every write is a no-op and

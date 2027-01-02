@@ -27,6 +27,11 @@ func Rename(from, to string) error {
 	return insist(renameBlocked, func() error { return os.Rename(from, to) })
 }
 
+// RenameDurable publishes a file whose contents have already been flushed.
+func RenameDurable(from, to string) error {
+	return insist(renameBlocked, func() error { return renameDurable(from, to) })
+}
+
 func insist(blocked func(error) bool, do func() error) error {
 	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
 		if err := do(); !blocked(err) || time.Now().After(end) {

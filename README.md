@@ -32,6 +32,14 @@ chmod +x haro
 
 `haro init` works offline inside a git repository. It creates missing configuration and skills files in `.haro/`. If `.haro/workflows/` is absent or empty, it installs `feature` for small changes and `complete` for large ones. It leaves existing files alone.
 
+When a newer Haro first opens a project with an older state format, it saves a consistent copy in `.haro/state/haro.db.v<N>`, where `<N>` is the old format. It adapts the database only after saving the copy and removes superseded older copies after the change is committed. If saving fails, Haro reports `state_copy_failed` and leaves the original format available. New projects and projects already using the current format open without making a copy.
+
+If an earlier Haro is still running a step in that project, commands wait up to two seconds before returning `state_in_use`. `haro step wait` uses its own `--timeout`. The answer names the step when available. Wait for the earlier process to finish and retry.
+
+If you reinstall an earlier Haro and get `state_too_new`, the answer gives the usable copy, its date and a restore command for your system. Close all Haro commands for that project first. The restore preserves the database and any SQLite sidecars as `.newer` files, then copies the saved state into place. The restored state omits execution and step activity after the copy was taken. Git branches remain available. If Haro finds no usable copy, install a version that can open the project's state.
+
+Older releases may only say that another Haro version wrote the state. With every Haro command for the project closed, find the copy matching the older release's format, for example `haro.db.v10` for v0.7.0. In `.haro/state/`, rename `haro.db`, `haro.db-wal` and `haro.db-shm` if present by appending `.newer`. Preserve any existing files with those names before renaming. Copy the matching saved database to `haro.db` and retry.
+
 ## Use
 
 1. Run `haro init`, review the permissions in `.haro/config.yaml`, and commit `.haro/`.

@@ -8,6 +8,10 @@ The first time in a project, run `haro doctor`. Exit code 1 with a report means 
 
 Mention “not tested yet” for a newer CLI and proceed if the checks allow work. When a previously working step fails, check `cli_version` in the attempt history.
 
+For `state_in_use`, tell the user which earlier Haro command or step is still using the project. Follow the suggested `haro step wait` if the answer names a step, then retry. Other commands wait up to two seconds. This build cannot cancel the earlier step while it is using older state. For `state_copy_failed`, relay the reason and the copy path. The earlier build can still open the original state.
+
+For `state_too_new`, relay the available copy and its date. Ask the user before restoring it. Close all Haro commands for the project before using `restore_command` in the shell named in `restore_shell`. Keep the preserved `.newer` files. Explain that the restored database omits execution and step activity after the copy, and Git branches remain available. If there is no usable copy, use a Haro version that can open the project.
+
 When the user asks to register another Claude Code account, run `haro account add claude <alias>` and give them the printed `sign_in` command. They sign in themselves. Run the add command again when they confirm, and relay any warning about a shared account or organization. `haro account` shows registered aliases, and `haro account remove claude <alias>` forgets one while keeping its sign-in folder. An account warning in `doctor` allows work to proceed. Steps use an added account only after a recognized quota error, as described under Finish.
 
     haro workflows list

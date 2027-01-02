@@ -12,6 +12,29 @@ import (
 
 type hook struct{ base, worktree, scratch string }
 
+func TestHookAcceptsV080Policy(t *testing.T) {
+	// The argument was emitted by hookArg from the v0.8.0 tag.
+	fixture, err := os.ReadFile("testdata/hook-policy-v0.8.0.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]string{
+		"git push unapproved": "deny",
+		"git push approved":   "allow",
+		"echo hello":          "allow",
+	} {
+		input, err := json.Marshal(map[string]any{
+			"cwd": "/worktree", "tool_name": "Bash", "tool_input": map[string]string{"command": command},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (Adapter{}).Hook(strings.TrimSpace(string(fixture)), input); !strings.Contains(string(got), `"permissionDecision":"`+want+`"`) {
+			t.Errorf("%q: want %s, got %s", command, want, got)
+		}
+	}
+}
+
 func newHook(t *testing.T) hook {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
