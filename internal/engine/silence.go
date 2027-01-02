@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/HectorCortes/haro/internal/redact"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 )
 
@@ -96,7 +97,7 @@ func (w *silenceWatch) publish(v *SilenceView) {
 	}
 	tmp := w.path + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) == nil {
-		w.published = os.Rename(tmp, w.path) == nil
+		w.published = statefile.Rename(tmp, w.path) == nil
 	}
 	if !w.published {
 		_ = os.Remove(tmp)
@@ -104,7 +105,7 @@ func (w *silenceWatch) publish(v *SilenceView) {
 }
 
 func readSilence(dir string, now time.Time) *SilenceView {
-	data, err := os.ReadFile(filepath.Join(dir, silenceNoticeFile))
+	data, err := statefile.Read(filepath.Join(dir, silenceNoticeFile))
 	if err != nil {
 		return nil
 	}

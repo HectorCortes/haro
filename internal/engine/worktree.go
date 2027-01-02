@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/HectorCortes/haro/internal/statefile"
 )
 
 // ownerFile says, next to the worktrees of a project, which checkout they
@@ -94,10 +96,10 @@ func (e *Engine) claim(worktree string) error {
 // writeOnce leaves a file with this content, never a partial one that another
 // process could read.
 func writeOnce(path, content string) error {
-	if data, err := os.ReadFile(path); err == nil && string(data) == content {
+	if data, err := statefile.Read(path); err == nil && string(data) == content {
 		return nil
 	}
-	return writeAtomic(path, content, os.Rename)
+	return writeAtomic(path, content, statefile.Rename)
 }
 
 func writeAtomic(path, content string, publish func(string, string) error) error {
@@ -116,7 +118,7 @@ func writeAtomic(path, content string, publish func(string, string) error) error
 // worktree returns where the worktree of an execution is. Executions without a
 // recorded place come from a version that kept it in the checkout.
 func (e *Engine) worktree(id string) (string, error) {
-	data, err := os.ReadFile(e.runDir(id, "worktree.path"))
+	data, err := statefile.Read(e.runDir(id, "worktree.path"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return e.runDir(id, "worktree"), nil
 	}
@@ -131,7 +133,7 @@ func (e *Engine) worktree(id string) (string, error) {
 func checkoutOf(root string) (string, error) {
 	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
 		file := filepath.Join(dir, ownerFile)
-		owner, err := os.ReadFile(file)
+		owner, err := statefile.Read(file)
 		if err == nil && filepath.IsAbs(string(owner)) {
 			return string(owner), nil
 		}
@@ -184,7 +186,7 @@ func move(from, to string) error {
 		}
 	case info.Mode().IsRegular():
 		var data []byte
-		if data, err = os.ReadFile(from); err == nil {
+		if data, err = statefile.Read(from); err == nil {
 			err = os.WriteFile(partial, data, info.Mode().Perm())
 		}
 	}

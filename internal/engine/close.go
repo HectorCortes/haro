@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -555,7 +556,7 @@ func (s *session) artifactAt(ctx context.Context, step string, attempt int, name
 		if r.Name != name {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(s.artifactStore(step, attempt), filepath.FromSlash(name)))
+		data, err := statefile.Read(filepath.Join(s.artifactStore(step, attempt), filepath.FromSlash(name)))
 		if err != nil {
 			return nil, fail("missing_artifact", "the saved copy of %s cannot be read: %v", name, err)
 		}
@@ -617,7 +618,7 @@ func (s *session) compareInputs() ([]input, error) {
 		case ci.Skipped != "":
 			in.skipped = &store.Step{ID: ci.Producer, Reason: ci.Skipped}
 		default:
-			data, err := os.ReadFile(filepath.Join(s.runDir(s.exec.ID, "inputs"), filepath.FromSlash(ci.Name)))
+			data, err := statefile.Read(filepath.Join(s.runDir(s.exec.ID, "inputs"), filepath.FromSlash(ci.Name)))
 			if err != nil {
 				return nil, fail("missing_artifact", "the saved input %s cannot be read: %v", ci.Name, err)
 			}
@@ -725,7 +726,7 @@ func (s *session) unsaved(ctx context.Context) (string, error) {
 		return "these repositories inside it have work that exists nowhere else: " + brief(nested), nil
 	}
 	before := map[string]string{}
-	data, err := os.ReadFile(s.runDir(s.exec.ID, "copied.json"))
+	data, err := statefile.Read(s.runDir(s.exec.ID, "copied.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil // it was never prepared, so nothing ran in it
 	}

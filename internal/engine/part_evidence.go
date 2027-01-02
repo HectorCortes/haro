@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/HectorCortes/haro/internal/gitrepo"
+	"github.com/HectorCortes/haro/internal/statefile"
 	"github.com/HectorCortes/haro/internal/store"
 	"github.com/HectorCortes/haro/internal/workflow"
 )
@@ -27,7 +28,7 @@ func (s *session) partEvidenceErrorPath(step string) string {
 }
 
 func (s *session) partKeepReason(ctx context.Context, step string, repo gitrepo.Repo) (string, error) {
-	failure, err := os.ReadFile(s.partEvidenceErrorPath(step))
+	failure, err := statefile.Read(s.partEvidenceErrorPath(step))
 	if err == nil {
 		return string(failure), nil
 	}
@@ -42,7 +43,7 @@ func (s *session) partKeepReason(ctx context.Context, step string, repo gitrepo.
 		return "these repositories inside it have work that exists nowhere else: " + brief(nested), nil
 	}
 	before := map[string]string{}
-	data, err := os.ReadFile(s.partCopiedPath(step))
+	data, err := statefile.Read(s.partCopiedPath(step))
 	if err == nil {
 		if err := json.Unmarshal(data, &before); err != nil {
 			return "", err
@@ -210,7 +211,7 @@ func (s *session) savedPartArtifacts(st *store.Step, def *workflow.Step) ([]stor
 	var artifacts []store.Artifact
 	contents := map[string][]byte{}
 	for _, name := range def.Produces {
-		data, err := os.ReadFile(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)))
+		data, err := statefile.Read(filepath.Join(s.artifactStore(st.ID, st.Attempt), filepath.FromSlash(name)))
 		if err != nil {
 			return nil, nil, err
 		}
